@@ -355,6 +355,17 @@ class ChatController extends StateNotifier<ChatState> {
     // a duplicate reply to history.
     if (!mounted || op != _opId) return;
     var persistError = error;
+    // A reasoning model that burns its whole token budget thinking produces
+    // reasoning but no answer. Surface it as a real error instead of leaving
+    // a silent, collapsed "Thinking" tile that looks like a stuck chat.
+    if (content.isEmpty &&
+        reasoning.isNotEmpty &&
+        persistError == null &&
+        error == null) {
+      persistError =
+          'The model used all of its tokens thinking without writing an '
+          'answer. Raise "Max tokens" in Settings or ask a shorter question.';
+    }
     if (content.isNotEmpty || reasoning.isNotEmpty) {
       // A reasoning-only reply (thinking but no final text — happens when
       // a reasoning model is stopped by its token cap mid-thought) is

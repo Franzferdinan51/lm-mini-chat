@@ -1,8 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The app talks to the LM Studio endpoint the user configures in
+         Settings (LAN or Tailscale), including plain http:// on local
+         networks — so INTERNET is needed in release builds too, and
+         cleartext traffic must be allowed for self-hosted endpoints. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="lm_mini_chat"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -152,6 +152,27 @@ void main() {
       await settle(tester);
     });
 
+    testWidgets('reasoning-only reply stays visible and shows a clear error',
+        (tester) async {
+      final engine = FakeEngine();
+      await pumpChatScreen(tester, engine: engine);
+      await tester.enterText(find.byType(TextField), 'Hard question');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await settle(tester);
+
+      engine.emitReasoning('Long chain of thought with no answer');
+      await settle(tester);
+      await engine.finish();
+      await settle(tester);
+
+      // The thinking is not hidden behind a collapsed tile when there is no
+      // reply text — otherwise the chat looks stuck.
+      expect(find.text('Long chain of thought with no answer'), findsOneWidget);
+      expect(find.textContaining('tokens thinking'), findsOneWidget);
+      expect(find.byTooltip('Stop generating'), findsNothing);
+    });
+
     testWidgets('markdown reply renders formatted text', (tester) async {
       final engine = FakeEngine();
       await pumpChatScreen(tester, engine: engine);

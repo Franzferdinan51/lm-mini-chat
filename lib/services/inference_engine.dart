@@ -48,7 +48,7 @@ class GenerationParams {
     this.temperature = 0.7,
     this.topK = 40,
     this.topP = 0.95,
-    this.maxTokens = 1024,
+    this.maxTokens = 2048,
   });
 
   final double temperature;
@@ -82,7 +82,7 @@ class GenerationParams {
       temperature: _double(json['temperature'], 0.7),
       topK: _int(json['topK'], 40),
       topP: _double(json['topP'], 0.95),
-      maxTokens: _int(json['maxTokens'], 1024),
+      maxTokens: _int(json['maxTokens'], 2048),
     );
   }
 

@@ -877,6 +877,32 @@ class _ReasoningPanel extends StatefulWidget {
 
 class _ReasoningPanelState extends State<_ReasoningPanel> {
   bool _expanded = false;
+  bool _autoExpanded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _autoExpandIfAnswerless();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ReasoningPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _autoExpandIfAnswerless();
+  }
+
+  /// When a reasoning model finishes without ever writing reply text, keep
+  /// the thinking visible — otherwise the bubble looks empty and stuck.
+  void _autoExpandIfAnswerless() {
+    final message = widget.message;
+    if (!_autoExpanded &&
+        !message.isStreaming &&
+        message.content.isEmpty &&
+        message.reasoning.isNotEmpty) {
+      _autoExpanded = true;
+      _expanded = true;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

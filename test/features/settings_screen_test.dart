@@ -122,7 +122,7 @@ void main() {
     expect(params.temperature, 0.7);
     expect(params.topP, 0.95);
     expect(params.topK, 40);
-    expect(params.maxTokens, 1024);
+    expect(params.maxTokens, 2048);
     expect(find.text('Reset'), findsNothing);
   });
 

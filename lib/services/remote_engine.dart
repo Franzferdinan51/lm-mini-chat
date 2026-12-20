@@ -42,7 +42,7 @@ class RemoteEngine implements InferenceEngine {
 
   /// How long to wait for the server to accept the connection and send
   /// response headers before giving up.
-  static const Duration _connectTimeout = Duration(seconds: 30);
+  static const Duration _connectTimeout = Duration(seconds: 120);
 
   /// How long a quiet stream may stay open between chunks before the app
   /// gives up. Without this a half-open socket leaves the UI spinning on

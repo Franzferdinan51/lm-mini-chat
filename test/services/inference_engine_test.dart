@@ -41,7 +41,7 @@ void main() {
       expect(p.temperature, 0.7);
       expect(p.topK, 40);
       expect(p.topP, 0.95);
-      expect(p.maxTokens, 1024);
+      expect(p.maxTokens, 2048);
     });
 
     test('round-trips through JSON', () {
@@ -66,7 +66,7 @@ void main() {
       expect(decoded.temperature, 0.7);
       expect(decoded.topK, 40);
       expect(decoded.topP, 0.95);
-      expect(decoded.maxTokens, 1024);
+      expect(decoded.maxTokens, 2048);
     });
 
     test('copyWith changes one field at a time', () {

@@ -150,7 +150,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final isDefaultParams = params.temperature == 0.7 &&
         params.topP == 0.95 &&
         params.topK == 40 &&
-        params.maxTokens == 1024;
+        params.maxTokens == 2048;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),

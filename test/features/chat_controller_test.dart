@@ -70,7 +70,7 @@ void main() {
       expect(accepted, isTrue);
       expect(engine.loadedModels.single.id, 'test-model');
       expect(engine.requests.single.messages.single.content, 'Hello');
-      expect(engine.requests.single.params.maxTokens, 1024);
+      expect(engine.requests.single.params.maxTokens, 2048);
 
       expect(s().isGenerating, isTrue);
       expect(s().messages, hasLength(2));
@@ -132,6 +132,27 @@ void main() {
       expect(messages.map((m) => m.content).toList(),
           ['think', 'Answer', 'again']);
       expect(messages.any((m) => m.content.contains('Let me think')), isFalse);
+    });
+
+    test('reasoning-only completion surfaces an error and keeps thinking',
+        () async {
+      await controller.send('hard question');
+      engine.emitReasoning('Thinking forever without an answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      final state = s();
+      expect(state.isGenerating, isFalse);
+      expect(state.messages.last.content, isEmpty);
+      expect(
+          state.messages.last.reasoning, 'Thinking forever without an answer');
+      expect(state.error, contains('tokens thinking'));
+      expect(state.error, contains('Max tokens'));
+
+      // The thinking is still saved so the user can read it later.
+      final rows = await db.getMessages(state.conversationId!);
+      expect(rows.last.reasoning, 'Thinking forever without an answer');
+      expect(rows.last.content, isEmpty);
     });
 
     test('system prompt is sent first in every request and is per conversation',

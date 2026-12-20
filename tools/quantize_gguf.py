@@ -64,6 +64,35 @@ def run(cmd: list[str]) -> None:
         )
 
 
+def resolve_model(model: str) -> str:
+    """Return a local directory for --model.
+
+    convert_hf_to_gguf.py cannot fetch a Hugging Face repo id on its own
+    (without llama.cpp's --remote mode it expects a local path), so repo
+    ids are downloaded first with huggingface_hub.snapshot_download and
+    the local snapshot path is what gets converted.
+    """
+    local = Path(model).expanduser()
+    if local.is_dir():
+        return str(local)
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError:
+        raise SystemExit(
+            f"error: '{model}' is not a local directory, and huggingface_hub "
+            "is not installed to download it.\n"
+            "Install it:  pip install huggingface_hub  (see requirements.txt)"
+        )
+    print(f"downloading '{model}' from Hugging Face (snapshot_download)...",
+          flush=True)
+    try:
+        snapshot = snapshot_download(repo_id=model)
+    except Exception as exc:  # network error, bad repo id, gated repo, ...
+        raise SystemExit(f"error: snapshot_download failed for '{model}': {exc}")
+    print(f"downloaded to: {snapshot}")
+    return snapshot
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Convert a HF model to GGUF (F16) and quantize with llama.cpp."
@@ -131,12 +160,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
 
-    model_is_local = Path(args.model).expanduser().is_dir()
-    if not model_is_local:
-        print(
-            f"note: '{args.model}' is not a local directory; "
-            "convert_hf_to_gguf.py will download it from Hugging Face."
-        )
+    # Repo ids are fetched up front: convert_hf_to_gguf.py needs a local
+    # directory (see resolve_model).
+    model_path = resolve_model(args.model)
 
     args.outdir.mkdir(parents=True, exist_ok=True)
     outdir = args.outdir.resolve()
@@ -148,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
         [
             sys.executable,
             str(convert_script),
-            args.model,
+            model_path,
             "--outfile",
             str(f16_gguf),
             "--outtype",

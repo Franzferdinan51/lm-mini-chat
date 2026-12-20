@@ -84,11 +84,14 @@ def main(argv: list[str] | None = None) -> int:
         for path in onnx_files:
             print(f"  {path}  ({path.stat().st_size} bytes)")
     else:
+        # An export that produced no artifacts is a failure, not a warning:
+        # exiting 0 would let pipelines treat an empty directory as a model.
         print(
-            "warning: optimum-cli succeeded but no .onnx files were found "
+            "error: optimum-cli exited 0 but no .onnx files were found "
             f"under {args.outdir}",
             file=sys.stderr,
         )
+        return 1
     print(
         "\nnote: ONNX is an experimental format for LM Mini Chat. "
         "Run verify_model.py on the export and smoke-test on-device "

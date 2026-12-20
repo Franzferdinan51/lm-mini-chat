@@ -54,9 +54,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _testing = true;
       _testOk = null;
     });
+    // Save the field values first: the test and the model refresh that
+    // follows must both run against the same configuration — otherwise a
+    // successful test of a new endpoint would refresh the model list from
+    // the previously saved one.
+    final settingsController = ref.read(settingsProvider.notifier);
+    await settingsController.setBaseUrl(_baseUrl.text);
+    await settingsController.setApiKey(_apiKey.text);
+    final settings = ref.read(settingsProvider);
     final ok = await ref.read(modelServiceProvider).ping(
-          baseUrl: _baseUrl.text.trim(),
-          apiKey: _apiKey.text.trim().isEmpty ? null : _apiKey.text.trim(),
+          baseUrl: settings.baseUrl,
+          apiKey: settings.apiKey,
         );
     if (!mounted) return;
     setState(() {

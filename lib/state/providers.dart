@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -64,22 +65,44 @@ class SettingsController extends StateNotifier<SettingsState> {
   static const _kTheme = 'settings.themeMode';
 
   Future<void> _load() async {
-    final baseUrl = await _storage.read(key: _kBaseUrl);
-    final apiKey = await _storage.read(key: _kApiKey);
-    final paramsJson = await _storage.read(key: _kParams);
-    final theme = await _storage.read(key: _kTheme);
-    state = SettingsState(
-      baseUrl: baseUrl ?? kDefaultBaseUrl,
-      apiKey: apiKey,
-      params: paramsJson == null
-          ? const GenerationParams()
-          : GenerationParams.fromJson(
-              jsonDecode(paramsJson) as Map<String, dynamic>),
-      themeMode: ThemeMode.values.firstWhere(
+    // Snapshot the state at load start: any field the user edits while the
+    // (async) load is in flight wins over the stored value, field by field.
+    final start = state;
+    try {
+      final baseUrl = await _storage.read(key: _kBaseUrl);
+      final apiKey = await _storage.read(key: _kApiKey);
+      final paramsJson = await _storage.read(key: _kParams);
+      final theme = await _storage.read(key: _kTheme);
+      if (!mounted) return;
+
+      var loadedParams = const GenerationParams();
+      if (paramsJson != null) {
+        try {
+          loadedParams = GenerationParams.fromJson(
+              jsonDecode(paramsJson) as Map<String, dynamic>);
+        } catch (_) {
+          // Corrupt stored params: fall back to defaults, keep loading.
+          loadedParams = const GenerationParams();
+        }
+      }
+      final loadedTheme = ThemeMode.values.firstWhere(
         (m) => m.name == theme,
         orElse: () => ThemeMode.system,
-      ),
-    );
+      );
+
+      final cur = state;
+      state = SettingsState(
+        baseUrl:
+            cur.baseUrl != start.baseUrl ? cur.baseUrl : (baseUrl ?? kDefaultBaseUrl),
+        apiKey: cur.apiKey != start.apiKey ? cur.apiKey : apiKey,
+        params: identical(cur.params, start.params) ? loadedParams : cur.params,
+        themeMode:
+            cur.themeMode != start.themeMode ? cur.themeMode : loadedTheme,
+      );
+    } catch (_) {
+      // Secure storage unavailable or unreadable: keep the current
+      // (default or already-edited) state instead of crashing the app.
+    }
   }
 
   Future<void> setBaseUrl(String value) async {
@@ -144,7 +167,7 @@ class ServerModelsState {
     this.isLoading = false,
     this.error,
     this.activeModelId,
-    this.loadingModelId,
+    this.loadingModelIds = const {},
   });
 
   final List<ServerModel> models;
@@ -154,8 +177,17 @@ class ServerModelsState {
   /// The model sent as `model` in chat requests.
   final String? activeModelId;
 
-  /// A model the server is currently being asked to load, if any.
-  final String? loadingModelId;
+  /// Models the server is currently being asked to load. Tracked per
+  /// model: concurrent load requests for different models must not share
+  /// a single loading indicator.
+  final Set<String> loadingModelIds;
+
+  /// The first in-flight load, if any (kept for callers that only need
+  /// "is something loading").
+  String? get loadingModelId =>
+      loadingModelIds.isEmpty ? null : loadingModelIds.first;
+
+  bool isLoadingModel(String modelId) => loadingModelIds.contains(modelId);
 
   ServerModel? get activeModel {
     for (final m in models) {
@@ -170,16 +202,14 @@ class ServerModelsState {
     String? error,
     bool clearError = false,
     String? activeModelId,
-    String? loadingModelId,
-    bool clearLoadingModelId = false,
+    Set<String>? loadingModelIds,
   }) {
     return ServerModelsState(
       models: models ?? this.models,
       isLoading: isLoading ?? this.isLoading,
       error: clearError ? null : (error ?? this.error),
       activeModelId: activeModelId ?? this.activeModelId,
-      loadingModelId:
-          clearLoadingModelId ? null : (loadingModelId ?? this.loadingModelId),
+      loadingModelIds: loadingModelIds ?? this.loadingModelIds,
     );
   }
 }
@@ -187,44 +217,70 @@ class ServerModelsState {
 class ServerModelsController extends StateNotifier<ServerModelsState> {
   ServerModelsController(this._ref) : super(const ServerModelsState()) {
     _restoreActive();
+    // The model list belongs to a specific endpoint + key: when either
+    // changes, refetch instead of showing the old server's models.
+    _settingsSub = _ref.listen(
+      settingsProvider.select((s) => (s.baseUrl, s.apiKey)),
+      (_, __) => unawaited(refresh()),
+    );
   }
 
   final Ref _ref;
   static const _storage = FlutterSecureStorage();
   static const _kActiveModel = 'models.activeModelId';
 
+  late final ProviderSubscription _settingsSub;
+
+  /// Sequence number of the latest refresh; completions from older
+  /// refreshes (or from before a settings change) are discarded.
+  int _refreshSeq = 0;
+
+  /// Set once the user (or a completed refresh) has chosen an active
+  /// model, so the async restore of the saved selection cannot overwrite
+  /// a newer choice.
+  bool _selectionMade = false;
+
   Future<void> _restoreActive() async {
     final saved = await _storage.read(key: _kActiveModel);
-    if (saved != null) state = state.copyWith(activeModelId: saved);
+    if (!mounted || saved == null || _selectionMade) return;
+    state = state.copyWith(activeModelId: saved);
   }
 
   /// (Re)fetch the server's model list from `GET /v1/models`.
   Future<void> refresh() async {
     final settings = _ref.read(settingsProvider);
+    final seq = ++_refreshSeq;
     state = state.copyWith(isLoading: true, clearError: true);
     try {
       final models = await _ref.read(modelServiceProvider).fetchModels(
             baseUrl: settings.baseUrl,
             apiKey: settings.apiKey,
           );
+      if (!mounted || seq != _refreshSeq) return; // stale response
       // Keep the saved selection if the server still offers it; otherwise
       // default to the first model so chat is usable immediately.
       final active = models.any((m) => m.id == state.activeModelId)
           ? state.activeModelId
           : (models.isNotEmpty ? models.first.id : null);
+      if (active != null) _selectionMade = true;
       state = state.copyWith(
         models: models,
         isLoading: false,
         activeModelId: active,
       );
     } on InferenceException catch (e) {
+      if (!mounted || seq != _refreshSeq) return;
       state = state.copyWith(isLoading: false, error: e.message);
+    } catch (e) {
+      if (!mounted || seq != _refreshSeq) return;
+      state = state.copyWith(isLoading: false, error: 'Refresh failed: $e');
     }
   }
 
   /// Make [model] the one used for chat. Purely a client-side choice —
   /// the id is sent as the `model` field of each chat request.
   Future<void> select(ServerModel model) async {
+    _selectionMade = true;
     state = state.copyWith(activeModelId: model.id);
     await _storage.write(key: _kActiveModel, value: model.id);
     await _ref.read(engineProvider).loadModel(model.toModelInfo());
@@ -235,14 +291,28 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
   /// server will typically JIT-load on the first chat request instead.
   Future<bool> requestLoad(ServerModel model) async {
     final settings = _ref.read(settingsProvider);
-    state = state.copyWith(loadingModelId: model.id);
-    final ok = await _ref.read(modelServiceProvider).requestLoad(
-          baseUrl: settings.baseUrl,
-          apiKey: settings.apiKey,
-          modelId: model.id,
+    state = state.copyWith(
+      loadingModelIds: {...state.loadingModelIds, model.id},
+    );
+    try {
+      return await _ref.read(modelServiceProvider).requestLoad(
+            baseUrl: settings.baseUrl,
+            apiKey: settings.apiKey,
+            modelId: model.id,
+          );
+    } finally {
+      if (mounted) {
+        state = state.copyWith(
+          loadingModelIds: {...state.loadingModelIds}..remove(model.id),
         );
-    state = state.copyWith(clearLoadingModelId: true);
-    return ok;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _settingsSub.close();
+    super.dispose();
   }
 }
 

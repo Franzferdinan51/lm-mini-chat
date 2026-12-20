@@ -44,13 +44,48 @@ class ChatDb extends _$ChatDb {
   @override
   int get schemaVersion => 1;
 
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        onCreate: (m) async {
+          await m.createAll();
+        },
+        beforeOpen: (details) async {
+          // SQLite does not enforce foreign keys unless asked, per
+          // connection — without this, the ON DELETE CASCADE on
+          // Messages.conversationId silently never fires.
+          await customStatement('PRAGMA foreign_keys = ON');
+          // Remove any messages orphaned by deletes that happened before
+          // FK enforcement was enabled.
+          await customStatement(
+            'DELETE FROM messages WHERE conversation_id NOT IN '
+            '(SELECT id FROM conversations)',
+          );
+        },
+      );
+
   // --- Conversations -------------------------------------------------------
 
   /// All conversations, most recently updated first (chat list UI).
+  /// id breaks ties: timestamps have second resolution, so rows written in
+  /// the same second would otherwise order nondeterministically.
   Stream<List<Conversation>> watchConversations() {
     return (select(conversations)
-          ..orderBy([(t) => OrderingTerm.desc(t.updatedAt)]))
+          ..orderBy([
+            (t) => OrderingTerm.desc(t.updatedAt),
+            (t) => OrderingTerm.desc(t.id),
+          ]))
         .watch();
+  }
+
+  Future<Conversation?> getConversation(int id) {
+    return (select(conversations)..where((t) => t.id.equals(id)))
+        .getSingleOrNull();
+  }
+
+  Future<void> setConversationSystemPrompt(int id, String? systemPrompt) {
+    return (update(conversations)..where((t) => t.id.equals(id))).write(
+      ConversationsCompanion(systemPrompt: Value(systemPrompt)),
+    );
   }
 
   Future<int> insertConversation({
@@ -88,14 +123,20 @@ class ChatDb extends _$ChatDb {
   Stream<List<Message>> watchMessages(int conversationId) {
     return (select(messages)
           ..where((m) => m.conversationId.equals(conversationId))
-          ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
+          ..orderBy([
+            (t) => OrderingTerm.asc(t.createdAt),
+            (t) => OrderingTerm.asc(t.id),
+          ]))
         .watch();
   }
 
   Future<List<Message>> getMessages(int conversationId) {
     return (select(messages)
           ..where((m) => m.conversationId.equals(conversationId))
-          ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
+          ..orderBy([
+            (t) => OrderingTerm.asc(t.createdAt),
+            (t) => OrderingTerm.asc(t.id),
+          ]))
         .get();
   }
 
@@ -118,10 +159,20 @@ class ChatDb extends _$ChatDb {
   /// Uses LIKE for the scaffold; swap for an FTS5 virtual table if history
   /// grows large.
   Future<List<Message>> searchMessages(String query) {
-    final pattern = '%${query.trim()}%';
+    // Escape LIKE wildcards so user text is matched literally, not as a
+    // pattern ('%' and '_' in the query would otherwise match anything).
+    final escaped = query
+        .trim()
+        .replaceAll(r'\', r'\\')
+        .replaceAll('%', r'\%')
+        .replaceAll('_', r'\_');
+    final pattern = '%$escaped%';
     return (select(messages)
-          ..where((m) => m.content.like(pattern))
-          ..orderBy([(t) => OrderingTerm.desc(t.createdAt)]))
+          ..where((m) => m.content.like(pattern, escapeChar: r'\'))
+          ..orderBy([
+            (t) => OrderingTerm.desc(t.createdAt),
+            (t) => OrderingTerm.desc(t.id),
+          ]))
         .get();
   }
 }

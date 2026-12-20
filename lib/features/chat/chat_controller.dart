@@ -68,25 +68,60 @@ class ChatController extends StateNotifier<ChatState> {
   final Ref _ref;
   StreamSubscription<String>? _subscription;
 
+  /// Monotonic operation id. Every send / conversation switch / stop bumps
+  /// it; async completions captured under an older id are stale and must
+  /// not touch current state.
+  int _opId = 0;
+
   void setSystemPrompt(String value) {
     state = state.copyWith(systemPrompt: value);
+    // Persist edits against the open conversation so reopening it later
+    // restores the prompt (it is stored per conversation in the DB).
+    final id = state.conversationId;
+    if (id != null) {
+      unawaited(_persistSystemPrompt(id, value));
+    }
+  }
+
+  Future<void> _persistSystemPrompt(int id, String value) async {
+    try {
+      await _ref
+          .read(chatDbProvider)
+          .setConversationSystemPrompt(id, value.isEmpty ? null : value);
+    } catch (e) {
+      if (mounted && state.conversationId == id) {
+        state = state.copyWith(error: 'Could not save the system prompt: $e');
+      }
+    }
   }
 
   void clearError() {
     state = state.copyWith(clearError: true);
   }
 
+  /// Cancel any in-flight generation and invalidate its pending
+  /// completions, without finalizing the streaming bubble.
+  void _abandonInFlight() {
+    _opId++;
+    _subscription?.cancel();
+    _subscription = null;
+  }
+
   /// Start a fresh conversation (nothing is written to the DB until the
   /// first message is sent).
   void newConversation() {
-    stop();
+    _abandonInFlight();
     state = const ChatState();
   }
 
   /// Open an existing conversation from the DB.
   Future<void> loadConversation(int id) async {
-    stop();
-    final rows = await _ref.read(chatDbProvider).getMessages(id);
+    _abandonInFlight();
+    final op = _opId;
+    final db = _ref.read(chatDbProvider);
+    final rows = await db.getMessages(id);
+    final conversation = await db.getConversation(id);
+    if (!mounted || op != _opId) return; // superseded while loading
     state = ChatState(
       conversationId: id,
       messages: rows
@@ -95,12 +130,27 @@ class ChatController extends StateNotifier<ChatState> {
                 content: r.content,
               ))
           .toList(),
+      systemPrompt: conversation?.systemPrompt ?? '',
     );
   }
 
-  Future<void> send(String rawText) async {
+  /// Delete a conversation (and, via ON DELETE CASCADE, its messages).
+  /// If it is the one currently open, the active conversation is reset so
+  /// no stale id is left behind.
+  Future<void> deleteConversation(int id) async {
+    if (state.conversationId == id) {
+      _abandonInFlight();
+      state = const ChatState();
+    }
+    await _ref.read(chatDbProvider).deleteConversation(id);
+  }
+
+  /// Send [rawText]. Returns true when the message was accepted (persisted
+  /// and generation started), false when it was rejected up front (empty,
+  /// already generating, no model) so callers can keep the user's draft.
+  Future<bool> send(String rawText) async {
     final text = rawText.trim();
-    if (text.isEmpty || state.isGenerating) return;
+    if (text.isEmpty || state.isGenerating) return false;
 
     final models = _ref.read(serverModelsProvider);
     final active = models.activeModel;
@@ -109,29 +159,52 @@ class ChatController extends StateNotifier<ChatState> {
         error: 'No server model selected. Open the Models tab, make sure '
             'your server is reachable, and pick a model.',
       );
-      return;
+      return false;
     }
+
+    // Claim the generation slot synchronously, before the first await, so
+    // a second send in the same frame cannot start an overlapping request.
+    final op = ++_opId;
+    state = state.copyWith(isGenerating: true, clearError: true);
 
     final db = _ref.read(chatDbProvider);
-    state = state.copyWith(clearError: true);
 
-    // Create the conversation lazily on first send.
+    // Persist the conversation + user message before generating. DB
+    // failures are caught here and surfaced, never thrown at the UI.
     var conversationId = state.conversationId;
-    if (conversationId == null) {
-      conversationId = await db.insertConversation(
-        title: text.length <= 60 ? text : '${text.substring(0, 60)}…',
-        systemPrompt: state.systemPrompt.isEmpty ? null : state.systemPrompt,
-        modelId: active.id,
+    try {
+      if (conversationId == null) {
+        conversationId = await db.insertConversation(
+          title: text.length <= 60 ? text : '${text.substring(0, 60)}…',
+          systemPrompt: state.systemPrompt.isEmpty ? null : state.systemPrompt,
+          modelId: active.id,
+        );
+      }
+      await db.insertMessage(
+        conversationId: conversationId,
+        role: ChatRole.user.wireName,
+        content: text,
       );
-      state = state.copyWith(conversationId: conversationId);
+      // Keep the conversation's updatedAt/modelId fresh from the moment
+      // the user message lands, not only when a reply completes.
+      await db.touchConversation(conversationId, modelId: active.id);
+    } catch (e) {
+      if (mounted && op == _opId) {
+        state = state.copyWith(
+          isGenerating: false,
+          error: 'Could not save the message: $e',
+        );
+      }
+      return false;
     }
+    final cid = conversationId;
+
+    if (!mounted || op != _opId) return true; // switched away mid-save
 
     final userMessage = UiMessage(role: ChatRole.user, content: text);
-    state = state.copyWith(messages: [...state.messages, userMessage]);
-    await db.insertMessage(
-      conversationId: conversationId,
-      role: ChatRole.user.wireName,
-      content: text,
+    state = state.copyWith(
+      conversationId: cid,
+      messages: [...state.messages, userMessage],
     );
 
     // Build the request: system prompt (if set) + full history.
@@ -145,10 +218,10 @@ class ChatController extends StateNotifier<ChatState> {
 
     final engine = _ref.read(engineProvider);
     await engine.loadModel(active.toModelInfo());
+    if (!mounted || op != _opId) return true;
 
     // Placeholder assistant bubble that tokens stream into.
     state = state.copyWith(
-      isGenerating: true,
       messages: [
         ...state.messages,
         const UiMessage(role: ChatRole.assistant, content: '', isStreaming: true),
@@ -159,24 +232,9 @@ class ChatController extends StateNotifier<ChatState> {
     final request = ChatRequest(messages: history, params: settings.params);
     final buffer = StringBuffer();
 
-    void finish({String? error}) {
-      final messages = [...state.messages];
-      if (messages.isNotEmpty && messages.last.isStreaming) {
-        messages[messages.length - 1] = messages.last.copyWith(
-          content: buffer.toString(),
-          isStreaming: false,
-        );
-      }
-      state = state.copyWith(
-        messages: messages,
-        isGenerating: false,
-        error: error,
-      );
-      _subscription = null;
-    }
-
     _subscription = engine.generate(request).listen(
       (token) {
+        if (op != _opId) return;
         buffer.write(token);
         final messages = [...state.messages];
         if (messages.isNotEmpty && messages.last.isStreaming) {
@@ -186,48 +244,115 @@ class ChatController extends StateNotifier<ChatState> {
         }
       },
       onError: (Object e) {
-        finish(
+        unawaited(_finishGeneration(
+          op,
+          cid,
+          buffer.toString(),
           error: e is InferenceException ? e.message : 'Generation failed: $e',
-        );
-        _persistAssistant(conversationId!, buffer.toString());
+        ));
       },
       onDone: () {
-        finish();
-        _persistAssistant(conversationId!, buffer.toString());
+        unawaited(_finishGeneration(op, cid, buffer.toString()));
       },
       cancelOnError: true,
     );
+    return true;
   }
 
-  Future<void> _persistAssistant(int conversationId, String content) async {
-    if (content.isEmpty) return;
-    final db = _ref.read(chatDbProvider);
-    await db.insertMessage(
-      conversationId: conversationId,
-      role: ChatRole.assistant.wireName,
-      content: content,
+  /// Finalize a generation: persist the assistant reply first (awaited, so
+  /// failures are known), then reconcile state — unless this operation was
+  /// superseded by a switch/stop/new send in the meantime.
+  Future<void> _finishGeneration(
+    int op,
+    int conversationId,
+    String content, {
+    String? error,
+  }) async {
+    var persistError = error;
+    if (content.isNotEmpty) {
+      final ok = await _persistAssistant(conversationId, content);
+      if (!ok && persistError == null) {
+        persistError = 'The reply could not be saved to chat history.';
+      }
+    }
+    if (!mounted || op != _opId) return;
+    _subscription = null;
+
+    final messages = [...state.messages];
+    if (messages.isNotEmpty && messages.last.isStreaming) {
+      if (content.isEmpty && error != null) {
+        // A failed generation with zero tokens must not leave an empty
+        // assistant bubble behind in the visible history.
+        messages.removeLast();
+      } else {
+        messages[messages.length - 1] = messages.last.copyWith(
+          content: content,
+          isStreaming: false,
+        );
+      }
+    }
+    state = state.copyWith(
+      messages: messages,
+      isGenerating: false,
+      error: persistError,
     );
-    await db.touchConversation(conversationId);
+  }
+
+  /// Persist an assistant reply. Returns false (instead of throwing) when
+  /// the write fails so callers can reconcile.
+  Future<bool> _persistAssistant(int conversationId, String content) async {
+    if (content.isEmpty) return true;
+    try {
+      final db = _ref.read(chatDbProvider);
+      await db.insertMessage(
+        conversationId: conversationId,
+        role: ChatRole.assistant.wireName,
+        content: content,
+      );
+      await db.touchConversation(conversationId);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Stop the in-flight generation. For the remote engine, cancelling the
   /// stream subscription closes the HTTP request, which is what tells the
   /// server to stop. Partial output is kept and persisted.
   void stop() {
+    // Invalidate the pending completion handlers first: cancelling the
+    // subscription must not let a late onDone/onError finalize twice.
+    _opId++;
     _subscription?.cancel();
     _subscription = null;
-    if (state.isGenerating) {
-      final messages = [...state.messages];
-      if (messages.isNotEmpty && messages.last.isStreaming) {
-        final partial = messages.last.content;
+    if (!state.isGenerating) return;
+
+    final messages = [...state.messages];
+    String? partial;
+    if (messages.isNotEmpty && messages.last.isStreaming) {
+      partial = messages.last.content;
+      if (partial.isEmpty) {
+        // Zero-token stop: drop the empty placeholder entirely.
+        messages.removeLast();
+        partial = null;
+      } else {
         messages[messages.length - 1] =
             messages.last.copyWith(isStreaming: false);
-        state = state.copyWith(messages: messages, isGenerating: false);
-        final id = state.conversationId;
-        if (id != null) _persistAssistant(id, partial);
-      } else {
-        state = state.copyWith(isGenerating: false);
       }
+    }
+    state = state.copyWith(messages: messages, isGenerating: false);
+    final id = state.conversationId;
+    if (id != null && partial != null) {
+      unawaited(_persistPartial(id, partial));
+    }
+  }
+
+  Future<void> _persistPartial(int conversationId, String content) async {
+    final ok = await _persistAssistant(conversationId, content);
+    if (!ok && mounted && state.conversationId == conversationId) {
+      state = state.copyWith(
+        error: 'The partial reply could not be saved to chat history.',
+      );
     }
   }
 

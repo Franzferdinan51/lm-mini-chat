@@ -66,14 +66,23 @@ def sniff_format(path: Path, head: bytes) -> str:
     return "unknown"
 
 
-def find_manifest_entry(manifest: list[dict], path: Path) -> dict | None:
-    """Match an entry by id == file stem-ish or url basename == file name."""
-    for entry in manifest:
+def find_manifest_entry(manifest: list, path: Path) -> dict | None:
+    """Find the manifest entry for a file.
+
+    Matching is exact and ordered: first an entry whose url basename is
+    exactly the file name, then an entry whose id is exactly the file name
+    or stem. Substring matching is deliberately not used — one model's id
+    appearing inside another's file name must not select the wrong entry.
+    Non-dict entries are skipped rather than crashing the lookup.
+    """
+    entries = [e for e in manifest if isinstance(e, dict)]
+    for entry in entries:
         url = str(entry.get("url", ""))
         if url and Path(url.split("?")[0]).name == path.name:
             return entry
+    for entry in entries:
         entry_id = str(entry.get("id", ""))
-        if entry_id and (entry_id == path.stem or entry_id in path.name):
+        if entry_id and (entry_id == path.name or entry_id == path.stem):
             return entry
     return None
 
@@ -129,6 +138,10 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(manifest, list):
         print("error: manifest must be a JSON list of entries.", file=sys.stderr)
         return 1
+    invalid = sum(1 for e in manifest if not isinstance(e, dict))
+    if invalid:
+        print(f"warning: ignoring {invalid} malformed manifest "
+              "entries (not JSON objects).", file=sys.stderr)
 
     entry = find_manifest_entry(manifest, path)
     if entry is None:
@@ -160,11 +173,19 @@ def main(argv: list[str] | None = None) -> int:
         failures.append("sizeBytes missing/placeholder in manifest")
 
     manifest_format = str(entry.get("format", "")).lower()
-    if manifest_format and not fmt.startswith(manifest_format):
-        print(f"  format: MISMATCH (manifest: {manifest_format}, sniffed: {fmt})")
-        failures.append("format mismatch")
-    elif manifest_format:
-        print(f"  format: match ({manifest_format})")
+    if manifest_format:
+        if fmt == manifest_format:
+            print(f"  format: match ({manifest_format})")
+        elif fmt.startswith(manifest_format):
+            # e.g. "gguf (unconfirmed magic)": the extension agrees but the
+            # magic bytes did not confirm it — that is not a verification.
+            print(f"  format: UNCONFIRMED (manifest: {manifest_format}, "
+                  f"sniffed: {fmt}) — magic bytes did not confirm the format")
+            failures.append("format unconfirmed")
+        else:
+            print(f"  format: MISMATCH (manifest: {manifest_format}, "
+                  f"sniffed: {fmt})")
+            failures.append("format mismatch")
 
     if failures:
         print("\nFAIL: " + "; ".join(failures))

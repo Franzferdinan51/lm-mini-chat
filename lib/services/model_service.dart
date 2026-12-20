@@ -29,8 +29,10 @@ class ServerModel {
 ///
 ///  * [fetchModels] — `GET {baseUrl}/models`
 ///  * [ping] — same endpoint, used by Settings' "Test connection" action
-///  * [requestLoad] — `POST {baseUrl}/models/load` (LM Studio supports this;
-///    other servers may not, so it is strictly optional and guarded)
+///  * [requestLoad] — LM Studio's management endpoint
+///    `POST /api/v1/models/load` on the server origin (note: NOT under the
+///    OpenAI-compatible `/v1` prefix); other servers may not support it,
+///    so it is strictly optional and guarded
 class ModelService {
   ModelService({http.Client? client}) : _client = client ?? http.Client();
 
@@ -52,6 +54,17 @@ class ModelService {
     return u;
   }
 
+  /// The server origin with any trailing `/v1` (the OpenAI-compatible
+  /// prefix) stripped — LM Studio's management API lives at
+  /// `{origin}/api/v1/...`, not under `/v1`.
+  static String _managementBase(String baseUrl) {
+    var u = _normalize(baseUrl);
+    if (u.endsWith('/v1')) {
+      u = u.substring(0, u.length - '/v1'.length);
+    }
+    return u;
+  }
+
   /// List every model the server advertises. Throws [InferenceException]
   /// with a user-readable message on any failure.
   Future<List<ServerModel>> fetchModels({
@@ -59,9 +72,12 @@ class ModelService {
     String? apiKey,
     Duration timeout = const Duration(seconds: 10),
   }) async {
-    final uri = Uri.parse('${_normalize(baseUrl)}/models');
     final http.Response response;
     try {
+      // URL construction lives inside the guard: a malformed endpoint in
+      // Settings must surface as an InferenceException, not wedge callers
+      // with an unhandled FormatException.
+      final uri = Uri.parse('${_normalize(baseUrl)}/models');
       response = await _client
           .get(uri, headers: _headers(apiKey))
           .timeout(timeout);
@@ -114,7 +130,8 @@ class ModelService {
 
   /// Ask the server to load [modelId] into memory.
   ///
-  /// LM Studio exposes this as `POST /v1/models/load` with body
+  /// LM Studio exposes this as `POST /api/v1/models/load` on the server
+  /// origin (outside the OpenAI-compatible `/v1` prefix) with body
   /// `{"model": "<id>"}`; LocalAI and other servers may return 404/405.
   /// Returns true when the server accepted the request, false when the
   /// endpoint is unsupported or failed — callers treat false as "the server
@@ -124,8 +141,8 @@ class ModelService {
     String? apiKey,
     required String modelId,
   }) async {
-    final uri = Uri.parse('${_normalize(baseUrl)}/models/load');
     try {
+      final uri = Uri.parse('${_managementBase(baseUrl)}/api/v1/models/load');
       final response = await _client
           .post(
             uri,

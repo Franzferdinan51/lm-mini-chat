@@ -135,7 +135,7 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
         }
         final model = state.models[i - 1];
         final isActive = model.id == state.activeModelId;
-        final isLoading = model.id == state.loadingModelId;
+        final isLoading = state.isLoadingModel(model.id);
         return ListTile(
           leading: Icon(
             isActive ? Icons.radio_button_checked : Icons.radio_button_off,

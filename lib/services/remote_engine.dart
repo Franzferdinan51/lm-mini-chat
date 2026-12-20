@@ -9,8 +9,8 @@ import 'inference_engine.dart';
 /// chat endpoint: LM Studio, LM Link, LocalAI, llama.cpp server, etc.
 ///
 /// Talks to `POST {baseUrl}/chat/completions` with `stream: true` and parses
-/// the Server-Sent Events stream (`data: {...}` lines terminated by
-/// `data: [DONE]`).
+/// the Server-Sent Events stream (`data: {...}` events separated by blank
+/// lines, terminated by `data: [DONE]`).
 ///
 /// Privacy note: this engine only ever connects to the base URL the user
 /// configured in Settings. There is no default cloud endpoint and no
@@ -30,7 +30,16 @@ class RemoteEngine implements InferenceEngine {
   final http.Client _client;
   final bool _ownsClient;
 
+  /// Per-generation clients created from scratch (only when this engine owns
+  /// its client). Tracked so a cancellation — or [dispose] — can close the
+  /// client mid-flight, which aborts the underlying HTTP request.
+  final Set<http.Client> _activeClients = <http.Client>{};
+
   ModelInfo? _currentModel;
+
+  /// How long to wait for the server to accept the connection and send
+  /// response headers before giving up.
+  static const Duration _connectTimeout = Duration(seconds: 30);
 
   /// Update connection settings without recreating the engine
   /// (used when the user edits Settings).
@@ -64,84 +73,172 @@ class RemoteEngine implements InferenceEngine {
   }
 
   @override
-  Stream<String> generate(ChatRequest request) async* {
-    final model = _currentModel;
-    if (model == null) {
-      throw const InferenceException(
-        'No model selected. Pick a model in the Models tab first.',
-      );
+  Stream<String> generate(ChatRequest request) {
+    // A StreamController (rather than async*) so cancellation can actually
+    // interrupt the in-flight HTTP request: onCancel closes the
+    // per-generation client, which aborts the socket.
+    late final StreamController<String> controller;
+    http.Client? generationClient;
+    var cancelled = false;
+
+    Future<void> run() async {
+      final model = _currentModel;
+      try {
+        if (model == null) {
+          throw const InferenceException(
+            'No model selected. Pick a model in the Models tab first.',
+          );
+        }
+
+        // When the engine owns its client, give each generation a fresh one
+        // so cancelling closes only this request. An injected client (tests)
+        // is shared and is never closed by us.
+        final client = _ownsClient ? http.Client() : _client;
+        if (_ownsClient) {
+          generationClient = client;
+          _activeClients.add(client);
+        }
+
+        final uri = Uri.parse('$_baseUrl/chat/completions');
+        final httpRequest = http.Request('POST', uri)
+          ..headers['Content-Type'] = 'application/json'
+          ..headers['Accept'] = 'text/event-stream';
+        final key = _apiKey;
+        if (key != null && key.isNotEmpty) {
+          httpRequest.headers['Authorization'] = 'Bearer $key';
+        }
+        httpRequest.body = jsonEncode({
+          'model': model.id,
+          'messages': request.messages.map((m) => m.toJson()).toList(),
+          'stream': true,
+          'temperature': request.params.temperature,
+          'top_p': request.params.topP,
+          // top_k is not part of the OpenAI spec but is accepted by LM Studio,
+          // LocalAI and llama.cpp server; strict servers ignore unknown fields.
+          'top_k': request.params.topK,
+          'max_tokens': request.params.maxTokens,
+        });
+
+        final http.StreamedResponse response;
+        try {
+          // send() completes when response headers arrive, so this timeout
+          // covers connect + first byte.
+          response = await client.send(httpRequest).timeout(_connectTimeout);
+        } on TimeoutException {
+          throw InferenceException(
+            'Timed out waiting for the server at $_baseUrl to respond. '
+            'Check the endpoint in Settings and that the server is running.',
+          );
+        } catch (e) {
+          throw InferenceException(
+            'Could not reach the server at $_baseUrl. '
+            'Check the endpoint in Settings and that the server is running.',
+            cause: e,
+          );
+        }
+
+        if (response.statusCode != 200) {
+          final body = await response.stream.bytesToString();
+          throw InferenceException(
+            'Server returned HTTP ${response.statusCode}: ${_summarize(body)}',
+          );
+        }
+
+        // SSE framing: an event is one or more `data:` lines terminated by
+        // a blank line. Payloads can be split across several `data:` lines,
+        // so accumulate them and only parse at the event boundary.
+        final lines = response.stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter());
+
+        var sawCompletion = false;
+        final eventData = StringBuffer();
+
+        void handleEvent() {
+          if (eventData.isEmpty) return;
+          final payload = eventData.toString();
+          eventData.clear();
+          final event = _parseSsePayload(payload);
+          if (event.done || event.finished) sawCompletion = true;
+          final token = event.token;
+          if (token is String && token.isNotEmpty) {
+            controller.add(token);
+          }
+        }
+
+        await for (final line in lines) {
+          if (cancelled) break;
+          if (line.isEmpty) {
+            handleEvent();
+          } else if (line.startsWith('data:')) {
+            if (eventData.isNotEmpty) eventData.write('\n');
+            eventData.write(line.substring('data:'.length).trimLeft());
+          }
+          // Other SSE fields (event:, id:, retry:) and keep-alive
+          // comments (lines starting with ':') carry no content; ignore.
+        }
+        // Flush a trailing event that had no terminating blank line.
+        if (!cancelled) handleEvent();
+
+        if (!sawCompletion && !cancelled) {
+          throw const InferenceException(
+            'The server closed the stream before the reply finished. '
+            'The partial reply above may be incomplete.',
+          );
+        }
+        if (!controller.isClosed) await controller.close();
+      } catch (e) {
+        if (!cancelled && !controller.isClosed) {
+          controller.addError(
+            e is InferenceException
+                ? e
+                : InferenceException('Generation failed: $e', cause: e),
+          );
+          await controller.close();
+        }
+      } finally {
+        final client = generationClient;
+        if (client != null) {
+          _activeClients.remove(client);
+          client.close();
+        }
+      }
     }
 
-    final uri = Uri.parse('$_baseUrl/chat/completions');
-    final httpRequest = http.Request('POST', uri)
-      ..headers['Content-Type'] = 'application/json'
-      ..headers['Accept'] = 'text/event-stream';
-    final key = _apiKey;
-    if (key != null && key.isNotEmpty) {
-      httpRequest.headers['Authorization'] = 'Bearer $key';
-    }
-    httpRequest.body = jsonEncode({
-      'model': model.id,
-      'messages': request.messages.map((m) => m.toJson()).toList(),
-      'stream': true,
-      'temperature': request.params.temperature,
-      'top_p': request.params.topP,
-      // top_k is not part of the OpenAI spec but is accepted by LM Studio,
-      // LocalAI and llama.cpp server; strict servers ignore unknown fields.
-      'top_k': request.params.topK,
-      'max_tokens': request.params.maxTokens,
-    });
-
-    final http.StreamedResponse response;
-    try {
-      response = await _client.send(httpRequest);
-    } catch (e) {
-      throw InferenceException(
-        'Could not reach the server at $_baseUrl. '
-        'Check the endpoint in Settings and that the server is running.',
-        cause: e,
-      );
-    }
-
-    if (response.statusCode != 200) {
-      final body = await response.stream.bytesToString();
-      throw InferenceException(
-        'Server returned HTTP ${response.statusCode}: ${_summarize(body)}',
-      );
-    }
-
-    // SSE framing: events are separated by blank lines; each event's payload
-    // sits on one or more `data:` lines. We buffer partial lines across
-    // chunks by decoding the byte stream as UTF-8 text lines.
-    final lines = response.stream
-        .transform(utf8.decoder)
-        .transform(const LineSplitter());
-
-    await for (final line in lines) {
-      final token = _parseSseLine(line);
-      if (token == _doneSentinel) break;
-      if (token != null && token.isNotEmpty) yield token;
-    }
+    controller = StreamController<String>(
+      onListen: () {
+        unawaited(run());
+      },
+      onCancel: () {
+        cancelled = true;
+        // Closing the per-generation client aborts the pending HTTP
+        // request/response instead of letting it run to completion.
+        final client = generationClient;
+        if (client != null) {
+          _activeClients.remove(client);
+          client.close();
+        }
+      },
+    );
+    return controller.stream;
   }
 
-  static const Object _doneSentinel = Object();
-
-  /// Returns a token string, [_doneSentinel] for `data: [DONE]`, or null
-  /// for keep-alive comments / non-content lines.
-  Object? _parseSseLine(String line) {
-    final trimmed = line.trim();
-    if (trimmed.isEmpty || !trimmed.startsWith('data:')) return null;
-    final payload = trimmed.substring('data:'.length).trim();
-    if (payload == '[DONE]') return _doneSentinel;
+  /// Parsed result of one SSE event payload.
+  ({String? token, bool done, bool finished}) _parseSsePayload(String payload) {
+    final trimmed = payload.trim();
+    if (trimmed == '[DONE]') return (token: null, done: true, finished: false);
+    if (trimmed.isEmpty) return (token: null, done: false, finished: false);
 
     final Object? decoded;
     try {
-      decoded = jsonDecode(payload);
+      decoded = jsonDecode(trimmed);
     } on FormatException {
       // A malformed chunk should not kill the whole reply; skip it.
-      return null;
+      return (token: null, done: false, finished: false);
     }
-    if (decoded is! Map<String, dynamic>) return null;
+    if (decoded is! Map<String, dynamic>) {
+      return (token: null, done: false, finished: false);
+    }
 
     // Surface server-side stream errors (some servers send them in-band).
     final error = decoded['error'];
@@ -153,20 +250,30 @@ class RemoteEngine implements InferenceEngine {
     }
 
     final choices = decoded['choices'];
-    if (choices is! List || choices.isEmpty) return null;
+    if (choices is! List || choices.isEmpty) {
+      return (token: null, done: false, finished: false);
+    }
     final first = choices.first;
-    if (first is! Map<String, dynamic>) return null;
+    if (first is! Map<String, dynamic>) {
+      return (token: null, done: false, finished: false);
+    }
+
+    // A non-null finish_reason marks the final chunk even when the server
+    // omits the [DONE] sentinel afterwards.
+    final finished = first['finish_reason'] != null;
 
     // Chat completions stream `delta.content`; some servers also stream a
     // plain `text` field (completions-style). Accept either.
     final delta = first['delta'];
     if (delta is Map<String, dynamic>) {
       final content = delta['content'];
-      if (content is String) return content;
+      if (content is String) {
+        return (token: content, done: false, finished: finished);
+      }
     }
     final text = first['text'];
-    if (text is String) return text;
-    return null;
+    if (text is String) return (token: text, done: false, finished: finished);
+    return (token: null, done: false, finished: finished);
   }
 
   String _summarize(String body) {
@@ -181,6 +288,10 @@ class RemoteEngine implements InferenceEngine {
 
   /// Release the underlying HTTP client if this engine created it.
   void dispose() {
+    for (final client in _activeClients) {
+      client.close();
+    }
+    _activeClients.clear();
     if (_ownsClient) _client.close();
   }
 }

@@ -39,10 +39,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     });
   }
 
-  void _send() {
+  Future<void> _send() async {
     final text = _composer.text;
-    _composer.clear();
-    ref.read(chatControllerProvider.notifier).send(text);
+    if (text.trim().isEmpty) return;
+    final accepted =
+        await ref.read(chatControllerProvider.notifier).send(text);
+    // Only clear once the send was accepted, and only if the user has not
+    // already typed something new in the meantime — never eat a draft.
+    if (accepted && _composer.text == text) {
+      _composer.clear();
+    }
   }
 
   @override
@@ -51,6 +57,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final models = ref.watch(serverModelsProvider);
 
     ref.listen(chatControllerProvider, (_, __) => _scrollToBottom());
+    // Keep the system-prompt field in sync when a conversation is opened
+    // (its stored prompt is loaded into state by the controller).
+    ref.listen(
+      chatControllerProvider.select((s) => s.systemPrompt),
+      (_, next) {
+        if (_systemPrompt.text != next) _systemPrompt.text = next;
+      },
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -197,7 +211,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   subtitle: Text(c.updatedAt.toLocal().toString()),
                   trailing: IconButton(
                     icon: const Icon(Icons.delete_outline),
-                    onPressed: () => db.deleteConversation(c.id),
+                    // Route through the controller: if this is the open
+                    // conversation, it also resets the active id/state.
+                    onPressed: () => ref
+                        .read(chatControllerProvider.notifier)
+                        .deleteConversation(c.id),
                   ),
                   onTap: () {
                     Navigator.of(sheetContext).pop();

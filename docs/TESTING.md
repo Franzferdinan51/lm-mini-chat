@@ -21,6 +21,22 @@ The app is a thin client — inference performance is the server's. Budgets cove
 - DB layer: drift queries against in-memory SQLite — message ordering, search, conversation CRUD, migration tests per schema version.
 - Chat controller against a fake engine emitting scripted token sequences (streaming, stop mid-stream, error mid-stream, partial-save behavior).
 
+## Test suite structure
+
+The `test/` directory holds 121 unit and widget tests:
+
+- `test/services/` — `inference_engine_test.dart`, `model_service_test.dart`, `remote_engine_test.dart`
+- `test/data/` — `chat_db_test.dart`, including schema migration tests (v1 → v2)
+- `test/features/` — `chat_controller_test.dart` (controller) and widget tests for the chat, models, and settings screens
+- `test/theme/` — `app_theme_test.dart` (light/dark themes)
+- `test/utils/` — `time_format_test.dart`
+- `test/widget_test.dart` — app-shell widget test
+
+```bash
+flutter test
+flutter analyze
+```
+
 ## Widget tests
 
 - Chat screen: streaming bubble appends tokens, stop button cancels, markdown/code rendering.

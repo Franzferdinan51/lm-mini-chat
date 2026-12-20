@@ -10,14 +10,14 @@ Privacy-first mobile chat client for **LM Studio**. Connects to your LM Studio s
 
 ## Features
 
-- Streaming chat with stop-generation, markdown and code-block rendering
-- Model list pulled live from the server (`GET /v1/models`); switch models from the phone, with an optional server-side load request where the endpoint supports it
-- Per-chat system prompt and generation parameters (temperature, top-p, top-k, max tokens)
+- Streaming chat with stop-generation, reasoning (collapsible "Thinking" view), markdown and code-block rendering, and copy-to-clipboard for messages
+- Model list pulled live from the server (`GET /v1/models`) — switch models from the app's model picker, with an optional server-side load request where the endpoint supports it
+- Per-chat system prompt (edited in a sheet from the Chat screen) and generation parameters (temperature, top-p, top-k, max tokens)
 - Local chat history with full-text search, stored on the phone only
+- Settings: validated endpoint URL, API key, generation defaults, theme (system / light / dark), and test-connection feedback
 - Endpoint + API key stored in the platform secure store (Android Keystore / iOS Keychain)
-- Test-connection button with reachable/unreachable feedback
 - Works with any OpenAI-compatible server (LM Studio incl. LM Link, LocalAI, self-hosted) — LM Studio is the primary target
-- Dark mode, Material 3 UI
+- Light and dark Material 3 UI
 
 ## Architecture
 

@@ -2,10 +2,13 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../services/attachment_service.dart';
 import '../../services/inference_engine.dart';
 import '../../services/model_service.dart';
 import '../../services/web_search_service.dart';
 import '../../state/providers.dart';
+import '../../utils/ai_tools.dart';
+import '../../widgets/rich_message.dart';
 
 /// A message as the UI renders it (mirrors the DB row, plus streaming state).
 class UiMessage {
@@ -14,10 +17,18 @@ class UiMessage {
     required this.content,
     this.reasoning = '',
     this.isStreaming = false,
+    this.attachments = const [],
+    this.id,
   });
 
+  /// Database row id for persisted messages (null for the streaming
+  /// placeholder and optimistic local messages).
+  final int? id;
   final ChatRole role;
   final String content;
+
+  /// Local image/video attachments (user messages only).
+  final List<ChatAttachment> attachments;
 
   /// Chain-of-thought streamed alongside the reply. Only reasoning models
   /// produce it; empty for everything else. Rendered separately (collapsed)
@@ -25,12 +36,20 @@ class UiMessage {
   final String reasoning;
   final bool isStreaming;
 
-  UiMessage copyWith({String? content, String? reasoning, bool? isStreaming}) =>
+  UiMessage copyWith({
+    int? id,
+    String? content,
+    String? reasoning,
+    bool? isStreaming,
+    List<ChatAttachment>? attachments,
+  }) =>
       UiMessage(
+        id: id ?? this.id,
         role: role,
         content: content ?? this.content,
         reasoning: reasoning ?? this.reasoning,
         isStreaming: isStreaming ?? this.isStreaming,
+        attachments: attachments ?? this.attachments,
       );
 }
 
@@ -158,9 +177,11 @@ class ChatController extends StateNotifier<ChatState> {
         conversationId: id,
         messages: rows
             .map((r) => UiMessage(
+                  id: r.id,
                   role: ChatRoleWire.fromWire(r.role),
                   content: r.content,
                   reasoning: r.reasoning ?? '',
+                  attachments: ChatAttachment.listFromJson(r.attachments),
                 ))
             .toList(),
         systemPrompt: conversation?.systemPrompt ?? '',
@@ -192,9 +213,14 @@ class ChatController extends StateNotifier<ChatState> {
   /// Send [rawText]. Returns true when the message was accepted (persisted
   /// and generation started), false when it was rejected up front (empty,
   /// already generating, no model) so callers can keep the user's draft.
-  Future<bool> send(String rawText) async {
+  Future<bool> send(
+    String rawText, {
+    List<ChatAttachment> attachments = const [],
+  }) async {
     final text = rawText.trim();
-    if (text.isEmpty || state.isGenerating) return false;
+    if ((text.isEmpty && attachments.isEmpty) || state.isGenerating) {
+      return false;
+    }
 
     final active = _requireActiveModel();
     if (active == null) return false;
@@ -209,18 +235,27 @@ class ChatController extends StateNotifier<ChatState> {
     // Persist the conversation + user message before generating. DB
     // failures are caught here and surfaced, never thrown at the UI.
     var conversationId = state.conversationId;
+    int? userMessageId;
     try {
       if (conversationId == null) {
+        final fallbackTitle = attachments.isEmpty
+            ? 'Attachment'
+            : (attachments.first.name.isNotEmpty
+                ? attachments.first.name
+                : (attachments.first.isVideo ? 'Video' : 'Image'));
+        final title = text.isNotEmpty ? text : fallbackTitle;
         conversationId = await db.insertConversation(
-          title: text.length <= 60 ? text : '${text.substring(0, 60)}…',
+          title: title.length <= 60 ? title : '${title.substring(0, 60)}…',
           systemPrompt: state.systemPrompt.isEmpty ? null : state.systemPrompt,
           modelId: active.id,
         );
       }
-      await db.insertMessage(
+      userMessageId = await db.insertMessage(
         conversationId: conversationId,
         role: ChatRole.user.wireName,
         content: text,
+        attachments:
+            attachments.isEmpty ? null : ChatAttachment.encodeList(attachments),
       );
       // Keep the conversation's updatedAt/modelId fresh from the moment
       // the user message lands, not only when a reply completes.
@@ -238,7 +273,12 @@ class ChatController extends StateNotifier<ChatState> {
 
     if (!mounted || op != _opId) return true; // switched away mid-save
 
-    final userMessage = UiMessage(role: ChatRole.user, content: text);
+    final userMessage = UiMessage(
+      id: userMessageId,
+      role: ChatRole.user,
+      content: text,
+      attachments: attachments,
+    );
     state = state.copyWith(
       conversationId: cid,
       messages: [...state.messages, userMessage],
@@ -301,7 +341,11 @@ class ChatController extends StateNotifier<ChatState> {
     );
 
     try {
-      await _ref.read(chatDbProvider).deleteLastAssistantMessage(cid);
+      final hasAssistantReply = previous.length > lastUser + 1 &&
+          previous[lastUser + 1].role == ChatRole.assistant;
+      if (hasAssistantReply) {
+        await _ref.read(chatDbProvider).deleteLastAssistantMessage(cid);
+      }
     } catch (_) {
       // Non-fatal: the visible conversation still regenerates; the old row
       // may linger in history if the DB delete failed.
@@ -337,6 +381,88 @@ class ChatController extends StateNotifier<ChatState> {
     return true;
   }
 
+  /// Edit a previously sent user message and regenerate from that point,
+  /// dropping every later message in the conversation (like the edit
+  /// affordance in mainstream chat apps). Works even while the edited
+  /// message is not the most recent one.
+  Future<bool> editAndResend(int index, String rawText) async {
+    if (state.isGenerating) return false;
+    final text = rawText.trim();
+    if (index < 0 || index >= state.messages.length) return false;
+    final target = state.messages[index];
+    if (target.role != ChatRole.user || target.id == null) return false;
+    if (text.isEmpty && target.attachments.isEmpty) return false;
+    final cid = state.conversationId;
+    if (cid == null) return false;
+    final active = _requireActiveModel();
+    if (active == null) return false;
+
+    final op = ++_opId;
+    final kept = state.messages.sublist(0, index + 1);
+    final updated = target.copyWith(content: text);
+    kept[kept.length - 1] = updated;
+    final previous = state.messages;
+
+    state = state.copyWith(
+      isGenerating: true,
+      isSearching: false,
+      clearError: true,
+    );
+
+    final engine = _ref.read(engineProvider);
+    try {
+      await engine.loadModel(active.toModelInfo());
+    } catch (e) {
+      if (mounted && op == _opId) {
+        state = state.copyWith(
+          messages: previous,
+          isGenerating: false,
+          error: e is InferenceException
+              ? e.message
+              : 'Could not select the model: $e',
+        );
+      }
+      return false;
+    }
+    if (!mounted || op != _opId) return true;
+
+    // DB writes happen only after the model is selected, so a load failure
+    // can never truncate the stored conversation behind the UI's back.
+    try {
+      final db = _ref.read(chatDbProvider);
+      await db.updateMessageContent(target.id!, text);
+      await db.deleteMessagesAfter(cid, target.id!);
+      await db.touchConversation(cid);
+    } catch (e) {
+      if (mounted && op == _opId) {
+        state = state.copyWith(
+          messages: previous,
+          isGenerating: false,
+          error: 'Could not save the edited message: $e',
+        );
+      }
+      return false;
+    }
+    if (!mounted || op != _opId) return true;
+
+    final history = _historyFrom(kept);
+    state = state.copyWith(
+      messages: [
+        ...kept,
+        const UiMessage(
+            role: ChatRole.assistant, content: '', isStreaming: true),
+      ],
+    );
+
+    await _runGeneration(
+      op: op,
+      cid: cid,
+      history: history,
+      query: text,
+    );
+    return true;
+  }
+
   ServerModel? _requireActiveModel() {
     final models = _ref.read(serverModelsProvider);
     final active = models.activeModel;
@@ -352,14 +478,34 @@ class ChatController extends StateNotifier<ChatState> {
 
   /// Chat history for a request: optional system prompt + visible messages
   /// (never the streaming placeholder or empty assistant rows).
-  List<ChatMessage> _historyFrom(List<UiMessage> messages) => <ChatMessage>[
-        if (state.systemPrompt.trim().isNotEmpty)
-          ChatMessage(
-              role: ChatRole.system, content: state.systemPrompt.trim()),
-        ...messages
-            .where((m) => !m.isStreaming && m.content.isNotEmpty)
-            .map((m) => ChatMessage(role: m.role, content: m.content)),
-      ];
+  String _effectiveSystemPrompt() {
+    final settings = _ref.read(settingsProvider);
+    final custom = state.systemPrompt.trim();
+    final parts = <String>[
+      if (custom.isNotEmpty) custom,
+      if (settings.genUiEnabled && !custom.contains('```genui'))
+        genUiSystemPrompt.trim(),
+      if (settings.timeToolEnabled) formatTimeToolContext(DateTime.now()),
+    ];
+    return parts.join('\n\n');
+  }
+
+  List<ChatMessage> _historyFrom(List<UiMessage> messages) {
+    final system = _effectiveSystemPrompt();
+    return <ChatMessage>[
+      if (system.isNotEmpty)
+        ChatMessage(role: ChatRole.system, content: system),
+      ...messages
+          .where((m) =>
+              !m.isStreaming &&
+              (m.content.isNotEmpty || m.attachments.isNotEmpty))
+          .map((m) => ChatMessage(
+                role: m.role,
+                content: m.content,
+                attachments: m.attachments,
+              )),
+    ];
+  }
 
   /// Run optional web search, then stream the model's reply into the
   /// placeholder assistant bubble that is already in state.
@@ -372,7 +518,9 @@ class ChatController extends StateNotifier<ChatState> {
     final settings = _ref.read(settingsProvider);
     var requestHistory = history;
 
-    if (settings.searchProvider != WebSearchProvider.off) {
+    // Attachment-only messages have no text to search for.
+    if (settings.searchProvider != WebSearchProvider.off &&
+        query.trim().isNotEmpty) {
       state = state.copyWith(isSearching: true);
       try {
         final apiKey = switch (settings.searchProvider) {

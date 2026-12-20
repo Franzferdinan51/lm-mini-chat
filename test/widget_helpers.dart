@@ -92,6 +92,7 @@ Future<ProviderContainer> pumpSettingsScreen(
   ChatDb? db,
   ServerModelsState models = defaultTestModels,
   List<Override> extra = const [],
+  Size surfaceSize = const Size(800, 1800),
 }) async {
   final e = engine ?? FakeEngine();
   final d = db ?? memoryDb();
@@ -106,7 +107,7 @@ Future<ProviderContainer> pumpSettingsScreen(
   });
   // The settings page is long; give it a tall viewport so every section is
   // laid out in the test.
-  await tester.binding.setSurfaceSize(const Size(800, 1800));
+  await tester.binding.setSurfaceSize(surfaceSize);
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,

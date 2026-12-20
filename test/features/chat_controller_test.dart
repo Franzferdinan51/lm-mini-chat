@@ -6,6 +6,9 @@ import 'package:lm_mini_chat/features/chat/chat_controller.dart';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'dart:io';
+
+import 'package:lm_mini_chat/services/attachment_service.dart';
 import 'package:lm_mini_chat/services/inference_engine.dart';
 import 'package:lm_mini_chat/services/web_search_service.dart';
 import 'package:lm_mini_chat/state/providers.dart';
@@ -83,7 +86,7 @@ void main() {
       final accepted = await controller.send('  Hello  ');
       expect(accepted, isTrue);
       expect(engine.loadedModels.single.id, 'test-model');
-      expect(engine.requests.single.messages.single.content, 'Hello');
+      expect(engine.requests.single.messages.last.content, 'Hello');
       expect(engine.requests.single.params.maxTokens, 2048);
 
       expect(s().isGenerating, isTrue);
@@ -143,8 +146,13 @@ void main() {
       // Next turn: reasoning is not sent back to the server.
       await controller.send('again');
       final messages = engine.requests.last.messages;
-      expect(messages.map((m) => m.content).toList(),
-          ['think', 'Answer', 'again']);
+      expect(
+        messages
+            .where((m) => m.role != ChatRole.system)
+            .map((m) => m.content)
+            .toList(),
+        ['think', 'Answer', 'again'],
+      );
       expect(messages.any((m) => m.content.contains('Let me think')), isFalse);
     });
 
@@ -210,9 +218,16 @@ void main() {
       await controller.send('two');
       final sent = engine.requests.last.messages;
       expect(sent.first.role, ChatRole.system);
-      expect(sent.first.content, 'You are terse.');
-      expect(sent.map((m) => m.content).toList(),
-          ['You are terse.', 'one', '', 'two'].where((c) => c != '').toList());
+      expect(sent.first.content, startsWith('You are terse.'));
+      expect(sent.first.content, contains('```genui'));
+      expect(sent.first.content, contains('Current date and time'));
+      expect(
+        sent
+            .where((m) => m.role != ChatRole.system)
+            .map((m) => m.content)
+            .toList(),
+        ['one', 'two'],
+      );
     });
 
     test('system prompt edits are debounced and persisted to the conversation',
@@ -582,7 +597,12 @@ void main() {
       expect(await controller.regenerate(), isTrue);
       await pumpEventQueue(times: 40);
       expect(engine.requests, hasLength(2));
-      expect(engine.requests.last.messages.map((m) => m.content), ['hello']);
+      expect(
+        engine.requests.last.messages
+            .where((m) => m.role != ChatRole.system)
+            .map((m) => m.content),
+        ['hello'],
+      );
       expect(s().isGenerating, isTrue);
       expect(s().messages.last.isStreaming, isTrue);
       expect(s().messages.where((m) => m.role == ChatRole.user), hasLength(1));
@@ -606,6 +626,188 @@ void main() {
       await pumpEventQueue(times: 20);
       expect(await controller.regenerate(), isFalse);
       expect(engine.requests, hasLength(1));
+    });
+  });
+
+  group('attachments and editing', () {
+    late Directory tempDir;
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('lmmc-ctrl-test-');
+    });
+    tearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    ChatAttachment attachment(String name,
+        {AttachmentKind kind = AttachmentKind.image}) {
+      final file = File('${tempDir.path}/$name')..writeAsBytesSync([1, 2, 3]);
+      return ChatAttachment(
+        path: file.path,
+        kind: kind,
+        mimeType: kind == AttachmentKind.image ? 'image/png' : 'video/mp4',
+        name: name,
+      );
+    }
+
+    test('send persists attachments and reload restores them', () async {
+      final image = attachment('pic.png');
+      expect(
+          await controller.send('Describe this', attachments: [image]), isTrue);
+      await pumpEventQueue(times: 40);
+      engine.emitContent('A cat.');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(s().messages.first.attachments, hasLength(1));
+      expect(s().messages.first.attachments.single.path, image.path);
+      final engineMessage = engine.requests.single.messages.last;
+      expect(engineMessage.attachments, hasLength(1));
+      expect(engineMessage.attachments.single.path, image.path);
+
+      final cid = s().conversationId!;
+      final rows = await db.getMessages(cid);
+      expect(rows.first.attachments, isNotNull);
+
+      await controller.loadConversation(cid);
+      await pumpEventQueue(times: 40);
+      expect(s().messages.first.attachments, hasLength(1));
+      expect(s().messages.first.attachments.single.kind, AttachmentKind.image);
+      expect(s().messages.last.content, 'A cat.');
+    });
+
+    test('attachment-only messages are accepted and titled by file name',
+        () async {
+      final video = attachment('clip.mp4', kind: AttachmentKind.video);
+      expect(await controller.send('', attachments: [video]), isTrue);
+      await pumpEventQueue(times: 40);
+      final cid = s().conversationId!;
+      final conversation = await db.getConversation(cid);
+      expect(conversation?.title, 'clip.mp4');
+      expect(engine.requests.single.messages.last.attachments.single.kind,
+          AttachmentKind.video);
+      expect(s().messages.first.content, '');
+      // Empty text and no attachments is still rejected.
+      expect(await controller.send('   '), isFalse);
+    });
+
+    test('skips web search for attachment-only messages', () async {
+      final stub = StubHttpClient((_) async {
+        fail('web search must not be called for an empty query');
+      });
+      make(overrides: [
+        webSearchServiceProvider.overrideWithValue(
+          WebSearchService(client: stub),
+        ),
+      ]);
+      final notifier = container.read(settingsProvider.notifier);
+      await notifier.setSearchProvider(WebSearchProvider.searxng);
+      await notifier.setSearxngUrl('http://searx.local');
+
+      expect(await controller.send('', attachments: [attachment('pic.png')]),
+          isTrue);
+      await pumpEventQueue(times: 40);
+      expect(stub.requests, isEmpty);
+      expect(engine.requests, hasLength(1));
+      // Answer the generation so the controller isn't left generating.
+      engine.emitContent('ok');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+    });
+
+    test('editAndResend updates text, truncates later messages, and replies',
+        () async {
+      await controller.send('first question');
+      await pumpEventQueue(times: 40);
+      engine.emitContent('first answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      await controller.send('second question');
+      await pumpEventQueue(times: 40);
+      engine.emitContent('second answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      final cid = s().conversationId!;
+      // Edit the first user message (index 0).
+      expect(await controller.editAndResend(0, 'edited question'), isTrue);
+      await pumpEventQueue(times: 40);
+      expect(engine.requests, hasLength(3));
+      expect(
+        engine.requests.last.messages
+            .where((m) => m.role != ChatRole.system)
+            .map((m) => m.content),
+        ['edited question'],
+      );
+      expect(s().messages.map((m) => m.content),
+          ['edited question', '']); // placeholder streaming bubble
+      engine.emitContent('edited answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(s().messages.map((m) => m.content),
+          ['edited question', 'edited answer']);
+      final rows = await db.getMessages(cid);
+      expect(rows.map((m) => m.content), ['edited question', 'edited answer']);
+    });
+
+    test('editAndResend rejects invalid input and generation in flight',
+        () async {
+      expect(await controller.editAndResend(0, 'x'), isFalse);
+      await controller.send('hello');
+      await pumpEventQueue(times: 40);
+      expect(await controller.editAndResend(0, 'changed'), isFalse);
+      engine.emitContent('answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      expect(await controller.editAndResend(0, '   '), isFalse);
+      expect(await controller.editAndResend(1, 'assistant row'), isFalse);
+      expect(await controller.editAndResend(99, 'bad index'), isFalse);
+      expect(engine.requests, hasLength(1));
+    });
+  });
+
+  group('assistant tools: GenUI and time', () {
+    test('GenUI and time tool are enabled by default in the system prompt',
+        () async {
+      await controller.send('hello');
+      final system = engine.requests.single.messages.first;
+      expect(system.role, ChatRole.system);
+      expect(system.content, contains('```genui'));
+      expect(system.content, contains('Current date and time'));
+      await engine.finish();
+    });
+
+    test('both tools can be disabled in Settings', () async {
+      final notifier = container.read(settingsProvider.notifier);
+      await notifier.setGenUiEnabled(false);
+      await notifier.setTimeToolEnabled(false);
+      await controller.send('hello');
+      final messages = engine.requests.single.messages;
+      expect(messages.any((m) => m.role == ChatRole.system), isFalse);
+      await engine.finish();
+    });
+
+    test('disabled tools fall back to the custom prompt alone', () async {
+      final notifier = container.read(settingsProvider.notifier);
+      await notifier.setGenUiEnabled(false);
+      await notifier.setTimeToolEnabled(false);
+      controller.setSystemPrompt('Be brief.');
+      await controller.send('hello');
+      final first = engine.requests.single.messages.first;
+      expect(first.role, ChatRole.system);
+      expect(first.content, 'Be brief.');
+      expect(first.content, isNot(contains('Current date and time')));
+      await engine.finish();
+    });
+
+    test('GenUI prompt is not duplicated when the custom prompt has it',
+        () async {
+      controller.setSystemPrompt('Custom\n```genui\n{}```');
+      await controller.send('hello');
+      final system = engine.requests.single.messages.first.content;
+      expect('```genui'.allMatches(system).length, 1);
+      await engine.finish();
     });
   });
 }

@@ -392,6 +392,12 @@ class $MessagesTable extends Messages with TableInfo<$MessagesTable, Message> {
   late final GeneratedColumn<String> reasoning = GeneratedColumn<String>(
       'reasoning', aliasedName, true,
       type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _attachmentsMeta =
+      const VerificationMeta('attachments');
+  @override
+  late final GeneratedColumn<String> attachments = GeneratedColumn<String>(
+      'attachments', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _createdAtMeta =
       const VerificationMeta('createdAt');
   @override
@@ -400,7 +406,7 @@ class $MessagesTable extends Messages with TableInfo<$MessagesTable, Message> {
       type: DriftSqlType.dateTime, requiredDuringInsert: true);
   @override
   List<GeneratedColumn> get $columns =>
-      [id, conversationId, role, content, reasoning, createdAt];
+      [id, conversationId, role, content, reasoning, attachments, createdAt];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -438,6 +444,12 @@ class $MessagesTable extends Messages with TableInfo<$MessagesTable, Message> {
       context.handle(_reasoningMeta,
           reasoning.isAcceptableOrUnknown(data['reasoning']!, _reasoningMeta));
     }
+    if (data.containsKey('attachments')) {
+      context.handle(
+          _attachmentsMeta,
+          attachments.isAcceptableOrUnknown(
+              data['attachments']!, _attachmentsMeta));
+    }
     if (data.containsKey('created_at')) {
       context.handle(_createdAtMeta,
           createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta));
@@ -463,6 +475,8 @@ class $MessagesTable extends Messages with TableInfo<$MessagesTable, Message> {
           .read(DriftSqlType.string, data['${effectivePrefix}content'])!,
       reasoning: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}reasoning']),
+      attachments: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}attachments']),
       createdAt: attachedDatabase.typeMapping
           .read(DriftSqlType.dateTime, data['${effectivePrefix}created_at'])!,
     );
@@ -484,6 +498,10 @@ class Message extends DataClass implements Insertable<Message> {
   /// models only). Null for user/system messages and non-reasoning models.
   /// Added in schema v2.
   final String? reasoning;
+
+  /// JSON array of local attachment descriptors (images/videos) added in
+  /// schema v3. Null/empty for plain text messages.
+  final String? attachments;
   final DateTime createdAt;
   const Message(
       {required this.id,
@@ -491,6 +509,7 @@ class Message extends DataClass implements Insertable<Message> {
       required this.role,
       required this.content,
       this.reasoning,
+      this.attachments,
       required this.createdAt});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -501,6 +520,9 @@ class Message extends DataClass implements Insertable<Message> {
     map['content'] = Variable<String>(content);
     if (!nullToAbsent || reasoning != null) {
       map['reasoning'] = Variable<String>(reasoning);
+    }
+    if (!nullToAbsent || attachments != null) {
+      map['attachments'] = Variable<String>(attachments);
     }
     map['created_at'] = Variable<DateTime>(createdAt);
     return map;
@@ -515,6 +537,9 @@ class Message extends DataClass implements Insertable<Message> {
       reasoning: reasoning == null && nullToAbsent
           ? const Value.absent()
           : Value(reasoning),
+      attachments: attachments == null && nullToAbsent
+          ? const Value.absent()
+          : Value(attachments),
       createdAt: Value(createdAt),
     );
   }
@@ -528,6 +553,7 @@ class Message extends DataClass implements Insertable<Message> {
       role: serializer.fromJson<String>(json['role']),
       content: serializer.fromJson<String>(json['content']),
       reasoning: serializer.fromJson<String?>(json['reasoning']),
+      attachments: serializer.fromJson<String?>(json['attachments']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
     );
   }
@@ -540,6 +566,7 @@ class Message extends DataClass implements Insertable<Message> {
       'role': serializer.toJson<String>(role),
       'content': serializer.toJson<String>(content),
       'reasoning': serializer.toJson<String?>(reasoning),
+      'attachments': serializer.toJson<String?>(attachments),
       'createdAt': serializer.toJson<DateTime>(createdAt),
     };
   }
@@ -550,6 +577,7 @@ class Message extends DataClass implements Insertable<Message> {
           String? role,
           String? content,
           Value<String?> reasoning = const Value.absent(),
+          Value<String?> attachments = const Value.absent(),
           DateTime? createdAt}) =>
       Message(
         id: id ?? this.id,
@@ -557,6 +585,7 @@ class Message extends DataClass implements Insertable<Message> {
         role: role ?? this.role,
         content: content ?? this.content,
         reasoning: reasoning.present ? reasoning.value : this.reasoning,
+        attachments: attachments.present ? attachments.value : this.attachments,
         createdAt: createdAt ?? this.createdAt,
       );
   Message copyWithCompanion(MessagesCompanion data) {
@@ -568,6 +597,8 @@ class Message extends DataClass implements Insertable<Message> {
       role: data.role.present ? data.role.value : this.role,
       content: data.content.present ? data.content.value : this.content,
       reasoning: data.reasoning.present ? data.reasoning.value : this.reasoning,
+      attachments:
+          data.attachments.present ? data.attachments.value : this.attachments,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
     );
   }
@@ -580,14 +611,15 @@ class Message extends DataClass implements Insertable<Message> {
           ..write('role: $role, ')
           ..write('content: $content, ')
           ..write('reasoning: $reasoning, ')
+          ..write('attachments: $attachments, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, conversationId, role, content, reasoning, createdAt);
+  int get hashCode => Object.hash(
+      id, conversationId, role, content, reasoning, attachments, createdAt);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -597,6 +629,7 @@ class Message extends DataClass implements Insertable<Message> {
           other.role == this.role &&
           other.content == this.content &&
           other.reasoning == this.reasoning &&
+          other.attachments == this.attachments &&
           other.createdAt == this.createdAt);
 }
 
@@ -606,6 +639,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
   final Value<String> role;
   final Value<String> content;
   final Value<String?> reasoning;
+  final Value<String?> attachments;
   final Value<DateTime> createdAt;
   const MessagesCompanion({
     this.id = const Value.absent(),
@@ -613,6 +647,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
     this.role = const Value.absent(),
     this.content = const Value.absent(),
     this.reasoning = const Value.absent(),
+    this.attachments = const Value.absent(),
     this.createdAt = const Value.absent(),
   });
   MessagesCompanion.insert({
@@ -621,6 +656,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
     required String role,
     required String content,
     this.reasoning = const Value.absent(),
+    this.attachments = const Value.absent(),
     required DateTime createdAt,
   })  : conversationId = Value(conversationId),
         role = Value(role),
@@ -632,6 +668,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
     Expression<String>? role,
     Expression<String>? content,
     Expression<String>? reasoning,
+    Expression<String>? attachments,
     Expression<DateTime>? createdAt,
   }) {
     return RawValuesInsertable({
@@ -640,6 +677,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
       if (role != null) 'role': role,
       if (content != null) 'content': content,
       if (reasoning != null) 'reasoning': reasoning,
+      if (attachments != null) 'attachments': attachments,
       if (createdAt != null) 'created_at': createdAt,
     });
   }
@@ -650,6 +688,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
       Value<String>? role,
       Value<String>? content,
       Value<String?>? reasoning,
+      Value<String?>? attachments,
       Value<DateTime>? createdAt}) {
     return MessagesCompanion(
       id: id ?? this.id,
@@ -657,6 +696,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
       role: role ?? this.role,
       content: content ?? this.content,
       reasoning: reasoning ?? this.reasoning,
+      attachments: attachments ?? this.attachments,
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -679,6 +719,9 @@ class MessagesCompanion extends UpdateCompanion<Message> {
     if (reasoning.present) {
       map['reasoning'] = Variable<String>(reasoning.value);
     }
+    if (attachments.present) {
+      map['attachments'] = Variable<String>(attachments.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<DateTime>(createdAt.value);
     }
@@ -693,6 +736,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
           ..write('role: $role, ')
           ..write('content: $content, ')
           ..write('reasoning: $reasoning, ')
+          ..write('attachments: $attachments, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
@@ -993,6 +1037,7 @@ typedef $$MessagesTableCreateCompanionBuilder = MessagesCompanion Function({
   required String role,
   required String content,
   Value<String?> reasoning,
+  Value<String?> attachments,
   required DateTime createdAt,
 });
 typedef $$MessagesTableUpdateCompanionBuilder = MessagesCompanion Function({
@@ -1001,6 +1046,7 @@ typedef $$MessagesTableUpdateCompanionBuilder = MessagesCompanion Function({
   Value<String> role,
   Value<String> content,
   Value<String?> reasoning,
+  Value<String?> attachments,
   Value<DateTime> createdAt,
 });
 
@@ -1043,6 +1089,9 @@ class $$MessagesTableFilterComposer extends Composer<_$ChatDb, $MessagesTable> {
 
   ColumnFilters<String> get reasoning => $composableBuilder(
       column: $table.reasoning, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get attachments => $composableBuilder(
+      column: $table.attachments, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<DateTime> get createdAt => $composableBuilder(
       column: $table.createdAt, builder: (column) => ColumnFilters(column));
@@ -1089,6 +1138,9 @@ class $$MessagesTableOrderingComposer
   ColumnOrderings<String> get reasoning => $composableBuilder(
       column: $table.reasoning, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get attachments => $composableBuilder(
+      column: $table.attachments, builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<DateTime> get createdAt => $composableBuilder(
       column: $table.createdAt, builder: (column) => ColumnOrderings(column));
 
@@ -1133,6 +1185,9 @@ class $$MessagesTableAnnotationComposer
 
   GeneratedColumn<String> get reasoning =>
       $composableBuilder(column: $table.reasoning, builder: (column) => column);
+
+  GeneratedColumn<String> get attachments => $composableBuilder(
+      column: $table.attachments, builder: (column) => column);
 
   GeneratedColumn<DateTime> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
@@ -1186,6 +1241,7 @@ class $$MessagesTableTableManager extends RootTableManager<
             Value<String> role = const Value.absent(),
             Value<String> content = const Value.absent(),
             Value<String?> reasoning = const Value.absent(),
+            Value<String?> attachments = const Value.absent(),
             Value<DateTime> createdAt = const Value.absent(),
           }) =>
               MessagesCompanion(
@@ -1194,6 +1250,7 @@ class $$MessagesTableTableManager extends RootTableManager<
             role: role,
             content: content,
             reasoning: reasoning,
+            attachments: attachments,
             createdAt: createdAt,
           ),
           createCompanionCallback: ({
@@ -1202,6 +1259,7 @@ class $$MessagesTableTableManager extends RootTableManager<
             required String role,
             required String content,
             Value<String?> reasoning = const Value.absent(),
+            Value<String?> attachments = const Value.absent(),
             required DateTime createdAt,
           }) =>
               MessagesCompanion.insert(
@@ -1210,6 +1268,7 @@ class $$MessagesTableTableManager extends RootTableManager<
             role: role,
             content: content,
             reasoning: reasoning,
+            attachments: attachments,
             createdAt: createdAt,
           ),
           withReferenceMapper: (p0) => p0

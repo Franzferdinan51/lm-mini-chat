@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import 'attachment_service.dart';
 import 'inference_engine.dart';
 
 /// Reference [InferenceEngine] implementation against any OpenAI-compatible
@@ -117,7 +119,7 @@ class RemoteEngine implements InferenceEngine {
         }
         httpRequest.body = jsonEncode({
           'model': model.id,
-          'messages': request.messages.map((m) => m.toJson()).toList(),
+          'messages': await _messagesPayload(request.messages),
           'stream': true,
           'temperature': request.params.temperature,
           'top_p': request.params.topP,
@@ -243,6 +245,56 @@ class RemoteEngine implements InferenceEngine {
       },
     );
     return controller.stream;
+  }
+
+  /// Build the OpenAI `messages` array. Plain text messages keep the simple
+  /// string content shape; messages with image/video attachments use
+  /// multimodal content parts with base64 data URLs.
+  Future<List<Map<String, dynamic>>> _messagesPayload(
+    List<ChatMessage> messages,
+  ) async {
+    final payload = <Map<String, dynamic>>[];
+    for (final message in messages) {
+      if (message.attachments.isEmpty) {
+        payload.add(message.toJson());
+        continue;
+      }
+      final parts = <Map<String, dynamic>>[];
+      if (message.content.trim().isNotEmpty) {
+        parts.add({'type': 'text', 'text': message.content});
+      }
+      for (final attachment in message.attachments) {
+        final file = File(attachment.path);
+        if (!await file.exists()) {
+          // A missing local file must not brick every later turn in this
+          // conversation: skip it and let the message fall back to text.
+          continue;
+        }
+        final bytes = await file.readAsBytes();
+        final dataUrl =
+            'data:${attachment.mimeType};base64,${base64Encode(bytes)}';
+        if (attachment.kind == AttachmentKind.video) {
+          // Used by video-capable servers (vLLM / OpenVINO / Qwen-VL family).
+          parts.add({
+            'type': 'video_url',
+            'video_url': {'url': dataUrl},
+          });
+        } else {
+          parts.add({
+            'type': 'image_url',
+            'image_url': {'url': dataUrl},
+          });
+        }
+      }
+      if (parts.isEmpty) {
+        parts.add({'type': 'text', 'text': ''});
+      }
+      payload.add({
+        'role': message.role.wireName,
+        'content': parts,
+      });
+    }
+    return payload;
   }
 
   /// Parsed result of one SSE event payload: the reply fragment ([token]),

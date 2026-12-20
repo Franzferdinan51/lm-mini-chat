@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:lm_mini_chat/services/attachment_service.dart';
 import 'package:lm_mini_chat/services/inference_engine.dart';
 import 'package:lm_mini_chat/services/remote_engine.dart';
 
@@ -393,6 +395,150 @@ void main() {
       expect(engine.currentModel?.id, 'm');
       await engine.unload();
       expect(engine.currentModel, isNull);
+    });
+  });
+
+  group('RemoteEngine multimodal attachments', () {
+    late Directory tempDir;
+    setUp(() =>
+        tempDir = Directory.systemTemp.createTempSync('lmmc-engine-test-'));
+    tearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    test('sends images as image_url data URL content parts', () async {
+      final image = File('${tempDir.path}/cat.png')
+        ..writeAsBytesSync([1, 2, 3, 4]);
+      final stub = StubHttpClient((_) async => streamedResponse([
+            utf8.encode(event('{"choices":[{"delta":{"content":"a cat"}}]}')),
+            utf8.encode(event('[DONE]')),
+          ]));
+      final engine = RemoteEngine(baseUrl: 'http://host/v1', client: stub);
+      await engine.loadModel(const ModelInfo(id: 'vision', name: 'vision'));
+
+      await engine
+          .generate(ChatRequest(messages: [
+            ChatMessage(
+              role: ChatRole.user,
+              content: 'What is this?',
+              attachments: [
+                ChatAttachment(
+                  path: image.path,
+                  kind: AttachmentKind.image,
+                  mimeType: 'image/png',
+                  name: 'cat.png',
+                ),
+              ],
+            ),
+          ]))
+          .toList();
+
+      final body = jsonDecode((stub.requests.single as http.Request).body)
+          as Map<String, dynamic>;
+      final messages = body['messages'] as List<dynamic>;
+      final content = (messages.single as Map<String, dynamic>)['content'];
+      expect(content, [
+        {'type': 'text', 'text': 'What is this?'},
+        {
+          'type': 'image_url',
+          'image_url': {
+            'url': 'data:image/png;base64,${base64Encode([1, 2, 3, 4])}'
+          },
+        },
+      ]);
+    });
+
+    test('sends videos as video_url data URL content parts', () async {
+      final video = File('${tempDir.path}/clip.mp4')..writeAsBytesSync([9, 8]);
+      final stub = StubHttpClient((_) async => streamedResponse([
+            utf8.encode(event('{"choices":[{"delta":{"content":"ok"}}]}')),
+            utf8.encode(event('[DONE]')),
+          ]));
+      final engine = RemoteEngine(baseUrl: 'http://host/v1', client: stub);
+      await engine.loadModel(const ModelInfo(id: 'vid', name: 'vid'));
+
+      await engine
+          .generate(ChatRequest(messages: [
+            ChatMessage(
+              role: ChatRole.user,
+              content: '',
+              attachments: [
+                ChatAttachment(
+                  path: video.path,
+                  kind: AttachmentKind.video,
+                  mimeType: 'video/mp4',
+                  name: 'clip.mp4',
+                ),
+              ],
+            ),
+          ]))
+          .toList();
+
+      final body = jsonDecode((stub.requests.single as http.Request).body)
+          as Map<String, dynamic>;
+      final messages = body['messages'] as List<dynamic>;
+      final content = (messages.single as Map<String, dynamic>)['content'];
+      expect(content, [
+        {
+          'type': 'video_url',
+          'video_url': {
+            'url': 'data:video/mp4;base64,${base64Encode([9, 8])}'
+          },
+        },
+      ]);
+    });
+
+    test('plain messages keep string content', () async {
+      final stub = StubHttpClient((_) async => streamedResponse([
+            utf8.encode(event('{"choices":[{"delta":{"content":"ok"}}]}')),
+            utf8.encode(event('[DONE]')),
+          ]));
+      final engine = RemoteEngine(baseUrl: 'http://host/v1', client: stub);
+      await engine.loadModel(const ModelInfo(id: 'm', name: 'm'));
+      await engine
+          .generate(const ChatRequest(messages: [
+            ChatMessage(role: ChatRole.user, content: 'hello'),
+          ]))
+          .toList();
+      final body = jsonDecode((stub.requests.single as http.Request).body)
+          as Map<String, dynamic>;
+      final messages = body['messages'] as List<dynamic>;
+      expect((messages.single as Map<String, dynamic>)['content'], 'hello');
+    });
+
+    test('missing attachment file is skipped instead of failing the turn',
+        () async {
+      final stub = StubHttpClient((_) async => streamedResponse([
+            utf8.encode(event('{"choices":[{"delta":{"content":"ok"}}]}')),
+            utf8.encode(event('[DONE]')),
+          ]));
+      final engine = RemoteEngine(baseUrl: 'http://host/v1', client: stub);
+      await engine.loadModel(const ModelInfo(id: 'm', name: 'm'));
+
+      final events = await engine
+          .generate(ChatRequest(messages: [
+            ChatMessage(
+              role: ChatRole.user,
+              content: 'look',
+              attachments: const [
+                ChatAttachment(
+                  path: '/definitely/missing/pic.png',
+                  kind: AttachmentKind.image,
+                  mimeType: 'image/png',
+                  name: 'pic.png',
+                ),
+              ],
+            ),
+          ]))
+          .toList();
+      expect(events, hasLength(1));
+      expect((events.single as ContentEvent).text, 'ok');
+      final body = jsonDecode((stub.requests.single as http.Request).body)
+          as Map<String, dynamic>;
+      final messages = body['messages'] as List<dynamic>;
+      expect((messages.single as Map<String, dynamic>)['content'], [
+        {'type': 'text', 'text': 'look'},
+      ]);
     });
   });
 }

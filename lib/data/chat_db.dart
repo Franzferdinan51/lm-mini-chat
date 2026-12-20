@@ -33,6 +33,10 @@ class Messages extends Table {
   /// models only). Null for user/system messages and non-reasoning models.
   /// Added in schema v2.
   TextColumn get reasoning => text().nullable()();
+
+  /// JSON array of local attachment descriptors (images/videos) added in
+  /// schema v3. Null/empty for plain text messages.
+  TextColumn get attachments => text().nullable()();
   DateTimeColumn get createdAt => dateTime()();
 }
 
@@ -47,7 +51,7 @@ class ChatDb extends _$ChatDb {
   ChatDb.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -58,6 +62,10 @@ class ChatDb extends _$ChatDb {
           if (from < 2) {
             // v2: assistant messages gain a nullable reasoning column.
             await m.addColumn(messages, messages.reasoning);
+          }
+          if (from < 3) {
+            // v3: messages gain a nullable attachments JSON column.
+            await m.addColumn(messages, messages.attachments);
           }
         },
         beforeOpen: (details) async {
@@ -156,6 +164,7 @@ class ChatDb extends _$ChatDb {
     required String role,
     required String content,
     String? reasoning,
+    String? attachments,
   }) {
     return into(messages).insert(
       MessagesCompanion.insert(
@@ -163,6 +172,7 @@ class ChatDb extends _$ChatDb {
         role: role,
         content: content,
         reasoning: Value(reasoning),
+        attachments: Value(attachments),
         createdAt: DateTime.now(),
       ),
     );
@@ -170,6 +180,30 @@ class ChatDb extends _$ChatDb {
 
   /// Remove the most recent assistant reply in [conversationId] (used by
   /// Regenerate, so the replaced reply is not left behind in history).
+  /// Rename a conversation (used from the history sheet).
+  Future<void> updateConversationTitle(int id, String title) async {
+    await (update(conversations)..where((c) => c.id.equals(id)))
+        .write(ConversationsCompanion(title: Value(title)));
+  }
+
+  /// Replace the text of an existing message (used when editing a sent
+  /// user message and resending).
+  Future<void> updateMessageContent(int messageId, String content) async {
+    await (update(messages)..where((m) => m.id.equals(messageId)))
+        .write(MessagesCompanion(content: Value(content)));
+  }
+
+  /// Delete every message in [conversationId] newer than [messageId].
+  Future<void> deleteMessagesAfter(int conversationId, int messageId) async {
+    await (delete(messages)
+          ..where(
+            (m) =>
+                m.conversationId.equals(conversationId) &
+                m.id.isBiggerThanValue(messageId),
+          ))
+        .go();
+  }
+
   Future<void> deleteLastAssistantMessage(int conversationId) async {
     final last = await (select(messages)
           ..where((m) =>

@@ -245,6 +245,78 @@ void main() {
       );
       final rows = await migrated.getMessages(conv);
       expect(rows.single.reasoning, 'old reasoning');
+      expect(rows.single.attachments, isNull);
+
+      // The v3 attachments column also works after migration.
+      await migrated.insertMessage(
+        conversationId: conv,
+        role: 'user',
+        content: 'with image',
+        attachments:
+            '[{"path":"/tmp/a.png","kind":"image","mime":"image/png"}]',
+      );
+      final updated = await migrated.getMessages(conv);
+      expect(updated.last.attachments, contains('/tmp/a.png'));
+    });
+  });
+
+  group('conversation rename', () {
+    test('updateConversationTitle updates only the target title', () async {
+      final a = await db.insertConversation(title: 'First');
+      final b = await db.insertConversation(title: 'Second');
+      await db.updateConversationTitle(a, 'Renamed');
+      expect((await db.getConversation(a))?.title, 'Renamed');
+      expect((await db.getConversation(b))?.title, 'Second');
+    });
+  });
+
+  group('message editing helpers', () {
+    test('updateMessageContent changes only the target row', () async {
+      final id = await db.insertConversation(title: 'edit');
+      final first = await db.insertMessage(
+        conversationId: id,
+        role: 'user',
+        content: 'original',
+      );
+      await db.insertMessage(
+        conversationId: id,
+        role: 'assistant',
+        content: 'answer',
+      );
+      await db.updateMessageContent(first, 'edited');
+      expect((await db.getMessages(id)).map((m) => m.content),
+          ['edited', 'answer']);
+    });
+
+    test('deleteMessagesAfter removes newer rows in the same conversation',
+        () async {
+      final id = await db.insertConversation(title: 'truncate');
+      final other = await db.insertConversation(title: 'other');
+      final first = await db.insertMessage(
+        conversationId: id,
+        role: 'user',
+        content: 'q1',
+      );
+      await db.insertMessage(
+        conversationId: id,
+        role: 'assistant',
+        content: 'a1',
+      );
+      await db.insertMessage(
+        conversationId: id,
+        role: 'user',
+        content: 'q2',
+      );
+      await db.insertMessage(
+        conversationId: other,
+        role: 'user',
+        content: 'unrelated',
+      );
+
+      await db.deleteMessagesAfter(id, first);
+      expect((await db.getMessages(id)).map((m) => m.content), ['q1']);
+      expect(
+          (await db.getMessages(other)).map((m) => m.content), ['unrelated']);
     });
   });
 }

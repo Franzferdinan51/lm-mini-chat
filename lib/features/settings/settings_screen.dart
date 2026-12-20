@@ -358,6 +358,35 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
             const SizedBox(height: 16),
             _SectionCard(
+              accent: scheme.secondary,
+              icon: Icons.auto_awesome_rounded,
+              title: 'Assistant tools',
+              subtitle: 'Built-in helpers added to every chat automatically.',
+              children: [
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: settings.genUiEnabled,
+                  onChanged: (value) => controller.setGenUiEnabled(value),
+                  title: const Text('GenUI cards'),
+                  subtitle: const Text(
+                    'Let the model render interactive cards and dashboards '
+                    'in its replies. On by default.',
+                  ),
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: settings.timeToolEnabled,
+                  onChanged: (value) => controller.setTimeToolEnabled(value),
+                  title: const Text('Time tool'),
+                  subtitle: const Text(
+                    'Give the model the device current date and time. '
+                    'On by default.',
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _SectionCard(
               accent: scheme.primary,
               icon: Icons.travel_explore_rounded,
               title: 'Web search',
@@ -645,7 +674,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             const SizedBox(height: 16),
             Center(
               child: Text(
-                'LM Mini Chat · 0.2.0',
+                'LM Mini Chat · 0.3.0',
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),

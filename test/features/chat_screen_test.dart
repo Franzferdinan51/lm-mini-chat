@@ -7,6 +7,11 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
+import 'dart:io';
+
+import 'package:lm_mini_chat/features/chat/chat_screen.dart';
+import 'package:lm_mini_chat/services/attachment_service.dart';
 import 'package:lm_mini_chat/services/inference_engine.dart';
 import 'package:lm_mini_chat/services/web_search_service.dart';
 import 'package:lm_mini_chat/services/model_service.dart';
@@ -14,6 +19,38 @@ import 'package:lm_mini_chat/state/providers.dart';
 
 import '../helpers.dart';
 import '../widget_helpers.dart';
+
+class _NoopPicker implements AttachmentPicker {
+  @override
+  Future<List<XFile>> pickImages() async => const [];
+  @override
+  Future<XFile?> pickCameraImage() async => null;
+  @override
+  Future<XFile?> pickVideo() async => null;
+}
+
+class _FakeAttachmentService extends AttachmentService {
+  _FakeAttachmentService({this.images = const []})
+      : super(
+          picker: _NoopPicker(),
+          directoryProvider: () async => Directory.systemTemp,
+        );
+
+  final List<ChatAttachment> images;
+
+  @override
+  Future<List<ChatAttachment>> pickImages() async => images;
+
+  @override
+  Future<ChatAttachment?> pickCameraImage() async =>
+      images.isEmpty ? null : images.first;
+
+  @override
+  Future<ChatAttachment?> pickVideo() async => null;
+
+  @override
+  Future<void> deleteFile(ChatAttachment attachment) async {}
+}
 
 void main() {
   setUp(enableSecureStorageMock);
@@ -299,7 +336,10 @@ void main() {
       await settle(tester);
 
       expect(engine.requests.single.messages.first.role, ChatRole.system);
-      expect(engine.requests.single.messages.first.content, 'Be terse.');
+      final systemPrompt = engine.requests.single.messages.first.content;
+      expect(systemPrompt, startsWith('Be terse.'));
+      expect(systemPrompt, contains('```genui'));
+      expect(systemPrompt, contains('Current date and time'));
     });
 
     testWidgets('Clear empties the system prompt', (tester) async {
@@ -615,6 +655,255 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
+    });
+  });
+
+  group('attachments and edit in UI', () {
+    const image = ChatAttachment(
+      path: '/tmp/lmmc-missing-preview.png',
+      kind: AttachmentKind.image,
+      mimeType: 'image/png',
+      name: 'photo.png',
+    );
+
+    testWidgets('picked image is staged, shown, sent and cleared',
+        (tester) async {
+      final engine = FakeEngine();
+      final service = _FakeAttachmentService(images: const [image]);
+      await pumpChatScreen(
+        tester,
+        engine: engine,
+        extra: [attachmentServiceProvider.overrideWithValue(service)],
+      );
+
+      await tester.tap(find.byTooltip('Attach image or video'));
+      await settle(tester);
+      await tester.tap(find.text('Photo library'));
+      await settle(tester);
+
+      expect(find.byType(AttachmentStrip), findsOneWidget);
+      await tester.tap(find.byTooltip('Send'));
+      await settle(tester);
+      expect(engine.requests, hasLength(1));
+      expect(engine.requests.single.messages.last.attachments.single.path,
+          image.path);
+      // Staged strip cleared; the sent bubble shows the attachment.
+      expect(find.byType(AttachmentStrip), findsOneWidget);
+
+      engine.emitContent('It is a photo.');
+      await settle(tester);
+      await engine.finish();
+      await settle(tester);
+      expect(find.text('It is a photo.'), findsOneWidget);
+    });
+
+    testWidgets('removing a staged attachment disables send for empty text',
+        (tester) async {
+      final engine = FakeEngine();
+      final service = _FakeAttachmentService(images: const [image]);
+      await pumpChatScreen(
+        tester,
+        engine: engine,
+        extra: [attachmentServiceProvider.overrideWithValue(service)],
+      );
+      await tester.tap(find.byTooltip('Attach image or video'));
+      await settle(tester);
+      await tester.tap(find.text('Photo library'));
+      await settle(tester);
+      expect(find.byType(AttachmentStrip), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.close_rounded));
+      await settle(tester);
+      expect(find.byType(AttachmentStrip), findsNothing);
+
+      await tester.tap(find.byTooltip('Send'));
+      await settle(tester);
+      expect(engine.requests, isEmpty);
+    });
+
+    testWidgets('staged attachments are cleared when starting a new chat',
+        (tester) async {
+      final engine = FakeEngine();
+      final service = _FakeAttachmentService(images: const [image]);
+      await pumpChatScreen(
+        tester,
+        engine: engine,
+        extra: [attachmentServiceProvider.overrideWithValue(service)],
+      );
+      await tester.tap(find.byTooltip('Attach image or video'));
+      await settle(tester);
+      await tester.tap(find.text('Photo library'));
+      await settle(tester);
+      expect(find.byType(AttachmentStrip), findsOneWidget);
+
+      await tester.tap(find.byTooltip('New chat'));
+      await settle(tester);
+      expect(find.byType(AttachmentStrip), findsNothing);
+
+      await tester.enterText(find.byType(TextField), 'plain message');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await settle(tester);
+      expect(engine.requests.single.messages.last.attachments, isEmpty);
+      await engine.finish();
+    });
+
+    testWidgets('history sheet renames a conversation', (tester) async {
+      final db = memoryDb();
+      await tester.runAsync(() async {
+        await db.insertConversation(
+          title: 'Old title',
+          systemPrompt: null,
+          modelId: 'test-model',
+        );
+      });
+      await pumpChatScreen(tester, db: db);
+      await tester.tap(find.byTooltip('History & search'));
+      await settle(tester);
+      expect(find.text('Old title'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Rename conversation'));
+      await settle(tester);
+      final field = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(field, 'New title');
+      await tester.tap(find.text('Save'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await settle(tester);
+
+      expect(find.text('New title'), findsOneWidget);
+      expect(find.text('Old title'), findsNothing);
+
+      await tester.tapAt(const Offset(400, 20));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('attachment sheet scrolls in a short landscape viewport',
+        (tester) async {
+      tester.view.physicalSize = const Size(900, 360);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await pumpChatScreen(tester);
+      await tester.tap(find.byTooltip('Attach image or video'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+      expect(find.text('Photo library'), findsOneWidget);
+      expect(find.text('Video'), findsOneWidget);
+    });
+
+    testWidgets('editing a user message resends and replaces later messages',
+        (tester) async {
+      final engine = FakeEngine();
+      await pumpChatScreen(tester, engine: engine);
+      await tester.enterText(find.byType(TextField), 'Original question');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await settle(tester);
+      engine.emitContent('Original answer');
+      await settle(tester);
+      await engine.finish();
+      await settle(tester);
+
+      expect(find.byTooltip('Edit message'), findsOneWidget);
+      await tester.tap(find.byTooltip('Edit message'));
+      await settle(tester);
+      final dialogField = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(dialogField, 'Edited question');
+      await tester.tap(find.text('Send'));
+      // Let the dialog's exit animation finish so only the chat remains.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await settle(tester);
+
+      expect(engine.requests, hasLength(2));
+      expect(engine.requests.last.messages.last.content, 'Edited question');
+      expect(find.text('Edited question'), findsOneWidget);
+      expect(find.text('Original answer'), findsNothing);
+
+      engine.emitContent('Edited answer');
+      await settle(tester);
+      await engine.finish();
+      await settle(tester);
+      expect(find.text('Edited answer'), findsOneWidget);
+    });
+  });
+
+  group('portrait and landscape', () {
+    testWidgets('chat empty state + attachment sheet fit portrait',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await pumpChatScreen(tester);
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byTooltip('Attach image or video'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+      expect(find.text('Photo library'), findsOneWidget);
+      expect(find.text('Camera'), findsOneWidget);
+      expect(find.text('Video'), findsOneWidget);
+    });
+
+    testWidgets('chat empty state + attachment sheet fit landscape',
+        (tester) async {
+      tester.view.physicalSize = const Size(844, 390);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await pumpChatScreen(tester);
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byTooltip('Attach image or video'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+      expect(find.text('Photo library'), findsOneWidget);
+    });
+
+    testWidgets(
+        'conversation with an attachment bubble fits portrait and landscape',
+        (tester) async {
+      const image = ChatAttachment(
+        path: '/tmp/lmmc-missing-preview.png',
+        kind: AttachmentKind.image,
+        mimeType: 'image/png',
+        name: 'photo.png',
+      );
+      for (final size in const [Size(390, 844), Size(844, 390)]) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+        final engine = FakeEngine();
+        final service = _FakeAttachmentService(images: const [image]);
+        await pumpChatScreen(
+          tester,
+          engine: engine,
+          extra: [attachmentServiceProvider.overrideWithValue(service)],
+        );
+        await tester.tap(find.byTooltip('Attach image or video'));
+        await settle(tester);
+        await tester.tap(find.text('Photo library'));
+        await settle(tester);
+        await tester.tap(find.byTooltip('Send'));
+        await settle(tester);
+        engine.emitContent('Nice photo');
+        await settle(tester);
+        await engine.finish();
+        await settle(tester);
+        expect(tester.takeException(), isNull);
+      }
     });
   });
 }

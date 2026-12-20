@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../data/chat_db.dart';
 import '../services/inference_engine.dart';
+import '../services/attachment_service.dart';
 import '../services/model_service.dart';
 import '../services/remote_engine.dart';
 import '../services/web_search_service.dart';
@@ -30,6 +31,8 @@ class SettingsState {
     this.searxngUrl = '',
     this.tavilyApiKey,
     this.braveApiKey,
+    this.genUiEnabled = true,
+    this.timeToolEnabled = true,
   });
 
   final String baseUrl;
@@ -45,6 +48,12 @@ class SettingsState {
   final String? tavilyApiKey;
   final String? braveApiKey;
 
+  /// Append GenUI block instructions to every chat by default.
+  final bool genUiEnabled;
+
+  /// Give the model the current device date/time as context by default.
+  final bool timeToolEnabled;
+
   SettingsState copyWith({
     String? baseUrl,
     String? apiKey,
@@ -57,6 +66,8 @@ class SettingsState {
     bool clearTavilyApiKey = false,
     String? braveApiKey,
     bool clearBraveApiKey = false,
+    bool? genUiEnabled,
+    bool? timeToolEnabled,
   }) {
     return SettingsState(
       baseUrl: baseUrl ?? this.baseUrl,
@@ -68,6 +79,8 @@ class SettingsState {
       tavilyApiKey:
           clearTavilyApiKey ? null : (tavilyApiKey ?? this.tavilyApiKey),
       braveApiKey: clearBraveApiKey ? null : (braveApiKey ?? this.braveApiKey),
+      genUiEnabled: genUiEnabled ?? this.genUiEnabled,
+      timeToolEnabled: timeToolEnabled ?? this.timeToolEnabled,
     );
   }
 }
@@ -91,6 +104,8 @@ class SettingsController extends StateNotifier<SettingsState> {
   static const _kSearxngUrl = 'settings.searxngUrl';
   static const _kTavilyKey = 'settings.tavilyApiKey';
   static const _kBraveKey = 'settings.braveApiKey';
+  static const _kGenUi = 'settings.genUiEnabled';
+  static const _kTimeTool = 'settings.timeToolEnabled';
 
   Future<void> _load() async {
     // Snapshot the state at load start: any field the user edits while the
@@ -105,6 +120,8 @@ class SettingsController extends StateNotifier<SettingsState> {
       final searxngUrl = await _storage.read(key: _kSearxngUrl);
       final tavilyKey = await _storage.read(key: _kTavilyKey);
       final braveKey = await _storage.read(key: _kBraveKey);
+      final genUiStored = await _storage.read(key: _kGenUi);
+      final timeToolStored = await _storage.read(key: _kTimeTool);
       if (!mounted) return;
 
       var loadedParams = const GenerationParams();
@@ -143,6 +160,13 @@ class SettingsController extends StateNotifier<SettingsState> {
         braveApiKey:
             cur.braveApiKey != start.braveApiKey ? cur.braveApiKey : braveKey,
       );
+      final genUi = cur.genUiEnabled != start.genUiEnabled
+          ? cur.genUiEnabled
+          : (genUiStored != 'false');
+      final timeTool = cur.timeToolEnabled != start.timeToolEnabled
+          ? cur.timeToolEnabled
+          : (timeToolStored != 'false');
+      state = state.copyWith(genUiEnabled: genUi, timeToolEnabled: timeTool);
     } catch (_) {
       // Secure storage unavailable or unreadable: keep the current
       // (default or already-edited) state instead of crashing the app.
@@ -206,6 +230,16 @@ class SettingsController extends StateNotifier<SettingsState> {
       await _storage.write(key: _kBraveKey, value: trimmed);
     }
   }
+
+  Future<void> setGenUiEnabled(bool enabled) async {
+    state = state.copyWith(genUiEnabled: enabled);
+    await _storage.write(key: _kGenUi, value: enabled ? 'true' : 'false');
+  }
+
+  Future<void> setTimeToolEnabled(bool enabled) async {
+    state = state.copyWith(timeToolEnabled: enabled);
+    await _storage.write(key: _kTimeTool, value: enabled ? 'true' : 'false');
+  }
 }
 
 final settingsProvider =
@@ -237,6 +271,10 @@ final webSearchServiceProvider = Provider<WebSearchService>((ref) {
   final service = WebSearchService();
   ref.onDispose(service.dispose);
   return service;
+});
+
+final attachmentServiceProvider = Provider<AttachmentService>((ref) {
+  return AttachmentService();
 });
 
 // ---------------------------------------------------------------------------

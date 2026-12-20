@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/chat_db.dart';
+import '../../services/attachment_service.dart';
 import '../../services/inference_engine.dart';
 import '../../state/providers.dart';
 import '../../theme/app_theme.dart';
@@ -24,6 +26,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _composer = TextEditingController();
   final _systemPrompt = TextEditingController();
   final _scroll = ScrollController();
+
+  /// Attachments staged for the next outgoing message.
+  final List<ChatAttachment> _attachments = [];
 
   /// Follow new tokens only while the user is sitting at the bottom of the
   /// list — scrolling up to re-read earlier messages must not be yanked
@@ -68,14 +73,134 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   Future<void> _send() async {
     final text = _composer.text;
-    if (text.trim().isEmpty) return;
+    final staged = List<ChatAttachment>.from(_attachments);
+    if (text.trim().isEmpty && staged.isEmpty) return;
     _stickToBottom = true;
-    final accepted = await ref.read(chatControllerProvider.notifier).send(text);
+    final accepted = await ref
+        .read(chatControllerProvider.notifier)
+        .send(text, attachments: staged);
     // Only clear once the send was accepted, and only if the user has not
-    // already typed something new in the meantime — never eat a draft.
-    if (accepted && _composer.text == text) {
-      _composer.clear();
+    // already typed/changed something new in the meantime — never eat a draft.
+    if (!mounted) return;
+    if (accepted) {
+      if (_composer.text == text) _composer.clear();
+      setState(() {
+        _attachments.removeWhere(
+          (a) => staged.any((s) => s.path == a.path),
+        );
+      });
     }
+  }
+
+  Future<void> _pickAttachment() async {
+    final source = await showModalBottomSheet<_AttachSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: const Text('Photo library'),
+                onTap: () =>
+                    Navigator.of(sheetContext).pop(_AttachSource.images),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_camera_outlined),
+                title: const Text('Camera'),
+                onTap: () =>
+                    Navigator.of(sheetContext).pop(_AttachSource.camera),
+              ),
+              ListTile(
+                leading: const Icon(Icons.videocam_outlined),
+                title: const Text('Video'),
+                subtitle: const Text('Video input needs a video-capable model'),
+                onTap: () =>
+                    Navigator.of(sheetContext).pop(_AttachSource.video),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+    try {
+      final service = ref.read(attachmentServiceProvider);
+      List<ChatAttachment> picked = const [];
+      switch (source) {
+        case _AttachSource.images:
+          picked = await service.pickImages();
+        case _AttachSource.camera:
+          final one = await service.pickCameraImage();
+          if (one != null) picked = [one];
+        case _AttachSource.video:
+          final one = await service.pickVideo();
+          if (one != null) picked = [one];
+      }
+      if (!mounted || picked.isEmpty) return;
+      final rejected = <ChatAttachment>[];
+      String? rejectionMessage;
+      setState(() {
+        for (final attachment in picked) {
+          if (attachment.isVideo) {
+            if (_attachments.any((a) => a.isVideo)) {
+              rejected.add(attachment);
+              rejectionMessage = 'Only one video per message.';
+              continue;
+            }
+            _attachments.add(attachment);
+          } else {
+            if (_attachments.where((a) => a.isImage).length >=
+                AttachmentService.maxImagesPerMessage) {
+              rejected.add(attachment);
+              rejectionMessage =
+                  'Up to ${AttachmentService.maxImagesPerMessage} images per '
+                  'message.';
+              continue;
+            }
+            _attachments.add(attachment);
+          }
+        }
+      });
+      for (final attachment in rejected) {
+        await service.deleteFile(attachment);
+      }
+      if (rejectionMessage != null && mounted) {
+        _showAttachmentMessage(rejectionMessage!);
+      }
+    } catch (e) {
+      if (mounted) _showAttachmentMessage('Could not attach the file: $e');
+    }
+  }
+
+  Future<void> _editMessage(int index, UiMessage message) async {
+    final hasLater =
+        ref.read(chatControllerProvider).messages.length > index + 1;
+    final text = await showDialog<String>(
+      context: context,
+      builder: (_) => _EditMessageDialog(
+        initialText: message.content,
+        hasLaterMessages: hasLater,
+      ),
+    );
+    if (!mounted || text == null) return;
+    if (text.trim().isEmpty && message.attachments.isEmpty) return;
+    _stickToBottom = true;
+    await ref.read(chatControllerProvider.notifier).editAndResend(index, text);
+  }
+
+  void _showAttachmentMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _removeAttachment(ChatAttachment attachment) async {
+    setState(() => _attachments.removeWhere((a) => a.path == attachment.path));
+    await ref.read(attachmentServiceProvider).deleteFile(attachment);
   }
 
   Future<void> _openSystemPromptSheet() async {
@@ -134,23 +259,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           .setSystemPrompt('');
                     },
                   ),
-                  TextButton.icon(
-                    icon: const Icon(Icons.auto_awesome_mosaic_outlined),
-                    label: const Text('Add GenUI cards'),
-                    onPressed: () {
-                      if (_systemPrompt.text.contains('```genui')) return;
-                      final current = _systemPrompt.text.trim();
-                      final next = current.isEmpty
-                          ? genUiSystemPrompt
-                          : '$current\n\n$genUiSystemPrompt';
-                      _systemPrompt.text = next;
-                      _systemPrompt.selection =
-                          TextSelection.collapsed(offset: next.length);
-                      ref
-                          .read(chatControllerProvider.notifier)
-                          .setSystemPrompt(next);
-                    },
-                  ),
                   FilledButton(
                     onPressed: () => Navigator.of(sheetContext).pop(),
                     child: const Text('Done'),
@@ -186,8 +294,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 
   void _startNewChat() {
+    _clearStagedAttachments();
     _systemPrompt.clear();
     ref.read(chatControllerProvider.notifier).newConversation();
+  }
+
+  /// Drop any attachments staged for the next message and remove their
+  /// app-private copies. Called when switching conversations so a draft
+  /// picked in one chat can never leak into another.
+  void _clearStagedAttachments() {
+    if (_attachments.isEmpty) return;
+    final staged = List<ChatAttachment>.from(_attachments);
+    _attachments.clear();
+    if (mounted) setState(() {});
+    final service = ref.read(attachmentServiceProvider);
+    for (final attachment in staged) {
+      unawaited(service.deleteFile(attachment));
+    }
   }
 
   @override
@@ -209,6 +332,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       chatControllerProvider.select((s) => s.systemPrompt),
       (_, next) {
         if (_systemPrompt.text != next) _systemPrompt.text = next;
+      },
+    );
+    ref.listen(
+      chatControllerProvider.select((s) => s.conversationId),
+      (previous, next) {
+        if (previous != next) _clearStagedAttachments();
       },
     );
 
@@ -291,6 +420,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                     .read(chatControllerProvider.notifier)
                                     .regenerate()
                                 : null,
+                            onEdit: message.role == ChatRole.user &&
+                                    message.id != null &&
+                                    !state.isGenerating
+                                ? () => _editMessage(i, message)
+                                : null,
                           );
                         },
                       ),
@@ -300,6 +434,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 isGenerating: state.isGenerating,
                 onSend: _send,
                 onStop: () => ref.read(chatControllerProvider.notifier).stop(),
+                attachments: _attachments,
+                onAttach: _pickAttachment,
+                onRemoveAttachment: _removeAttachment,
               ),
               if (state.isGenerating && !tightLandscape)
                 Padding(
@@ -549,10 +686,13 @@ class _EmptyState extends ConsumerWidget {
                     Icon(Icons.lock_outline_rounded,
                         size: 14, color: scheme.onSurfaceVariant),
                     const SizedBox(width: 6),
-                    Text(
-                      'Private by design · chats stay on this device',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
+                    Flexible(
+                      child: Text(
+                        'Private by design · chats stay on this device',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
                   ],
@@ -570,18 +710,26 @@ class _EmptyState extends ConsumerWidget {
 // Composer
 // ---------------------------------------------------------------------------
 
+enum _AttachSource { images, camera, video }
+
 class _Composer extends StatelessWidget {
   const _Composer({
     required this.controller,
     required this.isGenerating,
     required this.onSend,
     required this.onStop,
+    required this.attachments,
+    required this.onAttach,
+    required this.onRemoveAttachment,
   });
 
   final TextEditingController controller;
   final bool isGenerating;
   final VoidCallback onSend;
   final VoidCallback onStop;
+  final List<ChatAttachment> attachments;
+  final VoidCallback onAttach;
+  final ValueChanged<ChatAttachment> onRemoveAttachment;
 
   @override
   Widget build(BuildContext context) {
@@ -594,7 +742,7 @@ class _Composer extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
           decoration: BoxDecoration(
             color: scheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(26),
+            borderRadius: BorderRadius.circular(attachments.isEmpty ? 26 : 20),
             border: Border.all(
               color: Color.lerp(
                     scheme.outlineVariant,
@@ -616,56 +764,241 @@ class _Composer extends StatelessWidget {
               ),
             ],
           ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Expanded(
-                child: TextField(
-                  controller: controller,
-                  minLines: 1,
-                  maxLines: 5,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => onSend(),
-                  decoration: const InputDecoration(
-                    hintText: 'Message…',
-                    filled: false,
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    contentPadding:
-                        EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              if (attachments.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 8, 6, 2),
+                  child: AttachmentStrip(
+                    attachments: attachments,
+                    onRemove: onRemoveAttachment,
+                    compact: true,
                   ),
                 ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.add_photo_alternate_outlined),
+                    tooltip: 'Attach image or video',
+                    onPressed: isGenerating ? null : onAttach,
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: controller,
+                      minLines: 1,
+                      maxLines: 5,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => onSend(),
+                      decoration: const InputDecoration(
+                        hintText: 'Message…',
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        contentPadding:
+                            EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  if (isGenerating)
+                    IconButton.filled(
+                      icon: const Icon(Icons.stop_rounded),
+                      tooltip: 'Stop generating',
+                      style: IconButton.styleFrom(
+                        backgroundColor: scheme.errorContainer,
+                        foregroundColor: scheme.onErrorContainer,
+                      ),
+                      onPressed: onStop,
+                    )
+                  else
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: controller,
+                      builder: (context, value, _) {
+                        final canSend = value.text.trim().isNotEmpty ||
+                            attachments.isNotEmpty;
+                        return IconButton.filled(
+                          icon: const Icon(Icons.arrow_upward_rounded),
+                          tooltip: 'Send',
+                          onPressed: canSend ? onSend : null,
+                        );
+                      },
+                    ),
+                ],
               ),
-              const SizedBox(width: 4),
-              if (isGenerating)
-                IconButton.filled(
-                  icon: const Icon(Icons.stop_rounded),
-                  tooltip: 'Stop generating',
-                  style: IconButton.styleFrom(
-                    backgroundColor: scheme.errorContainer,
-                    foregroundColor: scheme.onErrorContainer,
-                  ),
-                  onPressed: onStop,
-                )
-              else
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: controller,
-                  builder: (context, value, _) {
-                    final canSend = value.text.trim().isNotEmpty;
-                    return IconButton.filled(
-                      icon: const Icon(Icons.arrow_upward_rounded),
-                      tooltip: 'Send',
-                      onPressed: canSend ? onSend : null,
-                    );
-                  },
-                ),
             ],
           ),
         ),
       ),
     );
   }
+}
+
+/// Row of attachment thumbnails/tiles with an optional remove button.
+/// Shared by the composer (staged attachments) and user message bubbles
+/// (sent attachments).
+class AttachmentStrip extends StatelessWidget {
+  const AttachmentStrip({
+    super.key,
+    required this.attachments,
+    this.onRemove,
+    this.compact = false,
+  });
+
+  final List<ChatAttachment> attachments;
+  final ValueChanged<ChatAttachment>? onRemove;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final size = compact ? 58.0 : 96.0;
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final attachment in attachments)
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              _AttachmentThumb(
+                attachment: attachment,
+                size: size,
+                onTap: attachment.isImage
+                    ? () => _showImagePreview(context, attachment)
+                    : null,
+              ),
+              if (onRemove != null)
+                Positioned(
+                  top: -8,
+                  right: -8,
+                  child: Material(
+                    color: scheme.surfaceContainerHighest,
+                    shape: const CircleBorder(),
+                    elevation: 1,
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () => onRemove!(attachment),
+                      child: Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 14,
+                          color: scheme.onSurfaceVariant,
+                          semanticLabel:
+                              'Remove ${attachment.name.isEmpty ? 'attachment' : attachment.name}',
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+class _AttachmentThumb extends StatelessWidget {
+  const _AttachmentThumb({
+    required this.attachment,
+    required this.size,
+    this.onTap,
+  });
+
+  final ChatAttachment attachment;
+  final double size;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final file = File(attachment.path);
+    Widget child;
+    if (attachment.isImage && file.existsSync()) {
+      final cacheSize =
+          (size * MediaQuery.of(context).devicePixelRatio).round();
+      child = Image.file(
+        file,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        cacheWidth: cacheSize,
+        cacheHeight: cacheSize,
+        errorBuilder: (_, __, ___) => _placeholder(scheme),
+      );
+    } else {
+      child = _placeholder(scheme);
+    }
+    return Material(
+      clipBehavior: Clip.antiAlias,
+      borderRadius: BorderRadius.circular(12),
+      color: scheme.surfaceContainerHighest,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(width: size, height: size, child: child),
+      ),
+    );
+  }
+
+  Widget _placeholder(ColorScheme scheme) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(
+          attachment.isVideo
+              ? Icons.play_circle_outline_rounded
+              : Icons.image_outlined,
+          size: size * 0.4,
+          color: scheme.onSurfaceVariant,
+        ),
+        if (!attachment.isVideo && attachment.name.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              attachment.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 9, color: scheme.onSurfaceVariant),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+void _showImagePreview(BuildContext context, ChatAttachment attachment) {
+  showDialog<void>(
+    context: context,
+    builder: (dialogContext) => Dialog(
+      insetPadding: const EdgeInsets.all(12),
+      backgroundColor: Colors.black,
+      child: Stack(
+        children: [
+          InteractiveViewer(
+            child: Image.file(
+              File(attachment.path),
+              errorBuilder: (_, __, ___) => const Padding(
+                padding: EdgeInsets.all(32),
+                child: Icon(Icons.broken_image_outlined, color: Colors.white),
+              ),
+            ),
+          ),
+          Positioned(
+            top: 4,
+            right: 4,
+            child: IconButton(
+              icon: const Icon(Icons.close_rounded, color: Colors.white),
+              tooltip: 'Close preview',
+              onPressed: () => Navigator.of(dialogContext).pop(),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -684,16 +1017,18 @@ class _MessageBubble extends StatelessWidget {
     required this.message,
     this.onGenUiAction,
     this.onRegenerate,
+    this.onEdit,
   });
 
   final UiMessage message;
   final ValueChanged<String>? onGenUiAction;
   final VoidCallback? onRegenerate;
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
     return message.role == ChatRole.user
-        ? _UserBubble(message: message)
+        ? _UserBubble(message: message, onEdit: onEdit)
         : _AssistantBubble(
             message: message,
             onGenUiAction: onGenUiAction,
@@ -703,9 +1038,10 @@ class _MessageBubble extends StatelessWidget {
 }
 
 class _UserBubble extends StatelessWidget {
-  const _UserBubble({required this.message});
+  const _UserBubble({required this.message, this.onEdit});
 
   final UiMessage message;
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -715,52 +1051,85 @@ class _UserBubble extends StatelessWidget {
       alignment: Alignment.centerRight,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 5),
-        child: GestureDetector(
-          onLongPress: () => _copyText(context, message.content),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: MediaQuery.of(context).size.width * 0.82,
-            ),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    scheme.primary,
-                    Color.lerp(scheme.primary, scheme.secondary, 0.75) ??
-                        scheme.primary,
-                    Color.lerp(scheme.secondary, scheme.tertiary, 0.45) ??
-                        scheme.secondary,
-                  ],
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (onEdit != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 4, bottom: 4),
+                child: IconButton(
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  tooltip: 'Edit message',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onEdit,
                 ),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.14),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: scheme.primary.withValues(alpha: 0.28),
-                    blurRadius: 16,
-                    offset: const Offset(0, 6),
+              ),
+            Flexible(
+              child: GestureDetector(
+                onLongPress: () => message.content.trim().isEmpty
+                    ? null
+                    : _copyText(context, message.content),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.of(context).size.width * 0.82,
                   ),
-                ],
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(20),
-                  topRight: Radius.circular(20),
-                  bottomLeft: Radius.circular(20),
-                  bottomRight: Radius.circular(6),
-                ),
-              ),
-              child: SelectableText(
-                message.content,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: scheme.onPrimary,
-                  height: 1.4,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          scheme.primary,
+                          Color.lerp(scheme.primary, scheme.secondary, 0.75) ??
+                              scheme.primary,
+                          Color.lerp(scheme.secondary, scheme.tertiary, 0.45) ??
+                              scheme.secondary,
+                        ],
+                      ),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.14),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: scheme.primary.withValues(alpha: 0.28),
+                          blurRadius: 16,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(20),
+                        topRight: Radius.circular(20),
+                        bottomLeft: Radius.circular(20),
+                        bottomRight: Radius.circular(6),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (message.attachments.isNotEmpty)
+                          AttachmentStrip(attachments: message.attachments),
+                        if (message.attachments.isNotEmpty &&
+                            message.content.isNotEmpty)
+                          const SizedBox(height: 8),
+                        if (message.content.isNotEmpty)
+                          SelectableText(
+                            message.content,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: scheme.onPrimary,
+                              height: 1.4,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -1295,7 +1664,14 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    final messages = await ref.read(chatDbProvider).getMessages(c.id);
     await ref.read(chatControllerProvider.notifier).deleteConversation(c.id);
+    for (final message in messages) {
+      final attachments = ChatAttachment.listFromJson(message.attachments);
+      for (final attachment in attachments) {
+        await ref.read(attachmentServiceProvider).deleteFile(attachment);
+      }
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -1307,6 +1683,26 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
     ref.read(chatControllerProvider.notifier).loadConversation(id);
   }
 
+  Future<void> _renameConversation(Conversation c) async {
+    final title = await showDialog<String>(
+      context: context,
+      builder: (_) => _RenameConversationDialog(initialTitle: c.title),
+    );
+    if (!mounted || title == null || title.trim().isEmpty) return;
+    try {
+      await ref
+          .read(chatDbProvider)
+          .updateConversationTitle(c.id, title.trim());
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Could not rename the conversation')),
+        );
+    }
+  }
+
   Future<void> _copyConversation(Conversation c) async {
     try {
       final rows = await ref.read(chatDbProvider).getMessages(c.id);
@@ -1314,11 +1710,17 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
         ..writeln('# ${c.title}')
         ..writeln();
       for (final m in rows) {
-        if (m.content.trim().isEmpty) continue;
-        buffer
-          ..writeln(m.role == 'user' ? '**You:**' : '**Assistant:**')
-          ..writeln(m.content.trim())
-          ..writeln();
+        final attachments = ChatAttachment.listFromJson(m.attachments);
+        if (m.content.trim().isEmpty && attachments.isEmpty) continue;
+        buffer.writeln(m.role == 'user' ? '**You:**' : '**Assistant:**');
+        for (final attachment in attachments) {
+          final label = attachment.isVideo ? 'video' : 'image';
+          final name =
+              attachment.name.isEmpty ? attachment.path : attachment.name;
+          buffer.writeln('[$label: $name]');
+        }
+        if (m.content.trim().isNotEmpty) buffer.writeln(m.content.trim());
+        buffer.writeln();
       }
       await Clipboard.setData(ClipboardData(text: buffer.toString().trim()));
       if (!mounted) return;
@@ -1460,6 +1862,12 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 IconButton(
+                                  icon: const Icon(
+                                      Icons.drive_file_rename_outline_rounded),
+                                  tooltip: 'Rename conversation',
+                                  onPressed: () => _renameConversation(c),
+                                ),
+                                IconButton(
                                   icon: const Icon(Icons.copy_all_rounded),
                                   tooltip: 'Copy as Markdown',
                                   onPressed: () => _copyConversation(c),
@@ -1520,6 +1928,122 @@ class _SheetEmpty extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Owns its TextEditingController so it is disposed only after the dialog's
+/// exit animation has finished (disposing in the caller raced the route).
+class _EditMessageDialog extends StatefulWidget {
+  const _EditMessageDialog({
+    required this.initialText,
+    required this.hasLaterMessages,
+  });
+
+  final String initialText;
+  final bool hasLaterMessages;
+
+  @override
+  State<_EditMessageDialog> createState() => _EditMessageDialogState();
+}
+
+class _EditMessageDialogState extends State<_EditMessageDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Edit message'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        minLines: 1,
+        maxLines: 6,
+        decoration: InputDecoration(
+          hintText: 'Message',
+          helperText: widget.hasLaterMessages
+              ? 'Sending again replaces this reply and everything after it.'
+              : null,
+          helperMaxLines: 2,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: const Text('Send'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Rename dialog that owns its TextEditingController (same lifecycle reason
+/// as [_EditMessageDialog]).
+class _RenameConversationDialog extends StatefulWidget {
+  const _RenameConversationDialog({required this.initialTitle});
+
+  final String initialTitle;
+
+  @override
+  State<_RenameConversationDialog> createState() =>
+      _RenameConversationDialogState();
+}
+
+class _RenameConversationDialogState extends State<_RenameConversationDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialTitle);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() => Navigator.of(context).pop(_controller.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Rename conversation'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        maxLength: 80,
+        textInputAction: TextInputAction.done,
+        onSubmitted: (_) => _submit(),
+        decoration: const InputDecoration(hintText: 'Conversation title'),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Save'),
+        ),
+      ],
     );
   }
 }

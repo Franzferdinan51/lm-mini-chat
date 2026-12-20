@@ -155,7 +155,7 @@ void main() {
       final node = FocusManager.instance.primaryFocus!;
       expect(node.hasFocus, isTrue);
 
-      await tester.drag(find.text('Web search'), const Offset(0, -200));
+      await tester.drag(find.text('Assistant tools'), const Offset(0, -200));
       await tester.pumpAndSettle();
       expect(node.hasFocus, isFalse);
     });
@@ -254,6 +254,38 @@ void main() {
       await tester.pump();
       expect(container.read(settingsProvider).searchProvider,
           WebSearchProvider.off);
+    });
+  });
+
+  group('assistant tools and viewports', () {
+    testWidgets('GenUI and time tool default on and can be toggled',
+        (tester) async {
+      final container = await pumpSettingsScreen(tester);
+      final settings = container.read(settingsProvider);
+      expect(settings.genUiEnabled, isTrue);
+      expect(settings.timeToolEnabled, isTrue);
+      expect(find.text('Assistant tools'), findsOneWidget);
+      expect(find.text('GenUI cards'), findsOneWidget);
+      expect(find.text('Time tool'), findsOneWidget);
+
+      await tester.tap(find.text('GenUI cards'));
+      await tester.pump();
+      expect(container.read(settingsProvider).genUiEnabled, isFalse);
+
+      await tester.tap(find.text('Time tool'));
+      await tester.pump();
+      expect(container.read(settingsProvider).timeToolEnabled, isFalse);
+    });
+
+    testWidgets('settings screen fits portrait and landscape without overflow',
+        (tester) async {
+      for (final size in const [Size(390, 844), Size(844, 390)]) {
+        await pumpSettingsScreen(tester, surfaceSize: size);
+        expect(tester.takeException(), isNull);
+        await tester.pump();
+        expect(
+            find.text('Assistant tools', skipOffstage: false), findsOneWidget);
+      }
     });
   });
 }

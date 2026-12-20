@@ -9,6 +9,8 @@
 /// added without touching the screens.
 library;
 
+import 'attachment_service.dart';
+
 /// Who said a message. Mirrors the OpenAI chat roles.
 enum ChatRole { system, user, assistant }
 
@@ -23,10 +25,19 @@ extension ChatRoleWire on ChatRole {
 
 /// One message in a conversation.
 class ChatMessage {
-  const ChatMessage({required this.role, required this.content});
+  const ChatMessage({
+    required this.role,
+    required this.content,
+    this.attachments = const [],
+  });
 
   final ChatRole role;
   final String content;
+
+  /// Local image/video attachments for this message. [RemoteEngine] expands
+  /// these into OpenAI-compatible multimodal content parts (base64 data
+  /// URLs) when building the request body.
+  final List<ChatAttachment> attachments;
 
   Map<String, dynamic> toJson() => {
         'role': role.wireName,
@@ -38,8 +49,12 @@ class ChatMessage {
         content: json['content'] as String? ?? '',
       );
 
-  ChatMessage copyWith({String? content}) =>
-      ChatMessage(role: role, content: content ?? this.content);
+  ChatMessage copyWith({String? content, List<ChatAttachment>? attachments}) =>
+      ChatMessage(
+        role: role,
+        content: content ?? this.content,
+        attachments: attachments ?? this.attachments,
+      );
 }
 
 /// Sampling parameters, shared by every engine.

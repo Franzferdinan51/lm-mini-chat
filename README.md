@@ -117,6 +117,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full breakdown.
 - **History stays on the phone.** Chats are stored locally in SQLite (drift) and never leave the device except as prompts you send to your own server.
 - **Permission minimization.** Network access only; no contacts, location, or microphone unless a future opt-in feature needs it.
 
+
+## Known MVP limitations
+
+- Reasoning models: reasoning-content deltas are not surfaced yet — replies appear once the model starts emitting content. A collapsible thinking view is planned.
+- One saved endpoint for now; multiple endpoints are on the Should list.
+
 ## Development
 
 ```bash

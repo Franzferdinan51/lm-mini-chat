@@ -72,7 +72,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full breakdown.
 | React Native | Large ecosystem; fast UI iteration | JS bridge overhead on the token-streaming hot path; weaker background/networking story historically |
 | On-device inference (llama.cpp / ONNX / TFLite / Core ML) | Works fully offline; no server needed | **Out of scope by product decision.** Model size, device fragmentation, thermals, and per-format conversion outweigh the benefit when a home LM Studio server already exists. Kept as future work behind the `InferenceEngine` seam. Desktop-side conversion tools for preparing models *for LM Studio* live in `tools/` |
 
-## Feature priorities (MoSCoW)
+## Feature priorities
 
 **Must (MVP)**
 - Streaming chat against a user-configured LM Studio endpoint, with stop-generation

@@ -1,0 +1,79 @@
+# Testing Plan
+
+## Targets
+
+The app is a thin client — inference performance is the server's. Budgets cover the app itself, verified on the mid-range tier of the device matrix (not the flagship):
+
+| Metric | Budget |
+|---|---|
+| Cold start to interactive chat | < 3 s |
+| App memory during streaming | < 200 MB |
+| Time to first rendered token after server first byte | < 100 ms (UI-side) |
+| Model list fetch + render (LAN) | < 1 s |
+| Battery drain, 1 h of active chatting | < 5 % |
+
+## Unit tests (Dart, `flutter test`)
+
+- Generation-parameter validation and clamping.
+- Prompt assembly: history truncation, system-prompt placement.
+- **SSE parser** (the critical unit): chunk boundaries split mid-line, `[DONE]` sentinel, in-band error payloads, malformed lines, UTF-8 split across chunks.
+- Model-list parsing: `/v1/models` response shapes, missing/extra fields, empty list.
+- DB layer: drift queries against in-memory SQLite — message ordering, search, conversation CRUD, migration tests per schema version.
+- Chat controller against a fake engine emitting scripted token sequences (streaming, stop mid-stream, error mid-stream, partial-save behavior).
+
+## Widget tests
+
+- Chat screen: streaming bubble appends tokens, stop button cancels, markdown/code rendering.
+- Models screen: list states (loading / loaded / server unreachable / empty), active-model selection, load-request failure messaging.
+- Settings: endpoint form validation, test-connection result states.
+- Golden tests for light/dark themes on the main screens.
+
+## Integration tests (`integration_test/`)
+
+Run against a **real LM Studio** on the LAN (a pinned version, per SETUP.md), plus a stub server for error paths:
+
+- **Chat flow**: send → streamed reply renders incrementally → message persisted → history survives app restart.
+- **Model switching**: list models → switch active model → next request carries the new `model` id → optional load-request path (supported and unsupported server responses).
+- **Error paths**: server off, wrong port, auth failure (bad API key), server killed mid-stream — each surfaces a plain-language error and preserves the partial reply.
+- **Persistence**: force-quit mid-stream → history intact, partial message flagged interrupted.
+- **Endpoint change**: edit endpoint mid-session → engine rebuilds, no leaked streams to the old server.
+
+## Profiling
+
+Per release candidate, on the mid-range devices:
+
+- **Streaming smoothness**: long reply (2k tokens) over LAN and over a throttled (WAN-like) profile; frame drops during markdown re-render are the metric that matters.
+- **Memory**: Android Studio Profiler / Xcode Instruments over a 50-turn conversation; watch history-list growth, not KV cache (that's the server's problem now).
+- **Cold start**: 10 launches after force-stop, median reported; regression gate at 3 s.
+- **Network behavior**: airplane-mode toggle mid-stream, Wi-Fi → cellular handover, server sleep/wake.
+
+## Device matrix
+
+| Tier | Device class | OS | Purpose |
+|---|---|---|---|
+| Low | Snapdragon 695, 6 GB RAM (Pixel 6a-class / Galaxy A-series) | Android 13–15 | Primary budget target; all perf gates |
+| Mid | A14 Bionic (iPhone 12) | iOS 17–18 | iOS budget target |
+| High | Recent flagship (Snapdragon 8-series, A17+) | latest | Regression ceiling |
+| Emulator | Pixel API 34 image, iOS Simulator | — | CI smoke tests only, no perf sign-off |
+
+## CI / CD
+
+**GitHub Actions**
+
+- On PR: `flutter analyze`, unit + widget tests, Android debug build, iOS build (no code signing) on a macOS runner.
+- Nightly: integration tests against a containerized OpenAI-compatible stub server; the real-LM-Studio pass is a manual release gate (it needs a desktop machine).
+
+**Fastlane**
+
+- `beta` lane: build AAB → Play Console internal track; build IPA → TestFlight.
+- `release` lane: production tracks, changelogs from git log, screenshots checked in under `fastlane/metadata`.
+- Versioning: build number = CI run number; marketing version manual in `pubspec.yaml`.
+
+## Manual QA checklist (per release)
+
+- Fresh install → enter endpoint → test connection → chat.
+- Switch models mid-conversation; confirm the server actually serves the new model.
+- Rotate, background/foreground during streaming.
+- Kill the server mid-stream → error is clear, partial reply saved.
+- LM Link path: connect from outside the home network.
+- Accessibility pass: TalkBack / VoiceOver over chat and model list; dynamic type at largest size.

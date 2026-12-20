@@ -1,0 +1,262 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import '../data/chat_db.dart';
+import '../services/inference_engine.dart';
+import '../services/model_service.dart';
+import '../services/remote_engine.dart';
+
+/// Placeholder default — the user's own LM Studio address on a dev machine.
+/// Users replace it in Settings (LM Link URL or LAN address). Not a real
+/// service endpoint; the app ships with no cloud backend.
+const String kDefaultBaseUrl = 'http://localhost:1234/v1';
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+class SettingsState {
+  const SettingsState({
+    this.baseUrl = kDefaultBaseUrl,
+    this.apiKey,
+    this.params = const GenerationParams(),
+    this.themeMode = ThemeMode.system,
+  });
+
+  final String baseUrl;
+  final String? apiKey;
+  final GenerationParams params;
+  final ThemeMode themeMode;
+
+  SettingsState copyWith({
+    String? baseUrl,
+    String? apiKey,
+    bool clearApiKey = false,
+    GenerationParams? params,
+    ThemeMode? themeMode,
+  }) {
+    return SettingsState(
+      baseUrl: baseUrl ?? this.baseUrl,
+      apiKey: clearApiKey ? null : (apiKey ?? this.apiKey),
+      params: params ?? this.params,
+      themeMode: themeMode ?? this.themeMode,
+    );
+  }
+}
+
+/// Settings persisted in the platform secure store (Keychain / Keystore).
+/// Nothing here ever leaves the device except to the configured server.
+class SettingsController extends StateNotifier<SettingsState> {
+  SettingsController([FlutterSecureStorage? storage])
+      : _storage = storage ?? const FlutterSecureStorage(),
+        super(const SettingsState()) {
+    _load();
+  }
+
+  final FlutterSecureStorage _storage;
+
+  static const _kBaseUrl = 'settings.baseUrl';
+  static const _kApiKey = 'settings.apiKey';
+  static const _kParams = 'settings.params';
+  static const _kTheme = 'settings.themeMode';
+
+  Future<void> _load() async {
+    final baseUrl = await _storage.read(key: _kBaseUrl);
+    final apiKey = await _storage.read(key: _kApiKey);
+    final paramsJson = await _storage.read(key: _kParams);
+    final theme = await _storage.read(key: _kTheme);
+    state = SettingsState(
+      baseUrl: baseUrl ?? kDefaultBaseUrl,
+      apiKey: apiKey,
+      params: paramsJson == null
+          ? const GenerationParams()
+          : GenerationParams.fromJson(
+              jsonDecode(paramsJson) as Map<String, dynamic>),
+      themeMode: ThemeMode.values.firstWhere(
+        (m) => m.name == theme,
+        orElse: () => ThemeMode.system,
+      ),
+    );
+  }
+
+  Future<void> setBaseUrl(String value) async {
+    state = state.copyWith(baseUrl: value.trim());
+    await _storage.write(key: _kBaseUrl, value: state.baseUrl);
+  }
+
+  Future<void> setApiKey(String? value) async {
+    final trimmed = value?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      state = state.copyWith(clearApiKey: true);
+      await _storage.delete(key: _kApiKey);
+    } else {
+      state = state.copyWith(apiKey: trimmed);
+      await _storage.write(key: _kApiKey, value: trimmed);
+    }
+  }
+
+  Future<void> setParams(GenerationParams params) async {
+    state = state.copyWith(params: params);
+    await _storage.write(key: _kParams, value: jsonEncode(params.toJson()));
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    state = state.copyWith(themeMode: mode);
+    await _storage.write(key: _kTheme, value: mode.name);
+  }
+}
+
+final settingsProvider =
+    StateNotifierProvider<SettingsController, SettingsState>(
+  (ref) => SettingsController(),
+);
+
+// ---------------------------------------------------------------------------
+// Engine + model service
+// ---------------------------------------------------------------------------
+
+/// The one engine instance, kept configured from Settings. Only rebuilds
+/// when the endpoint or API key changes (not on param/theme edits).
+final engineProvider = Provider<RemoteEngine>((ref) {
+  final (baseUrl, apiKey) =
+      ref.watch(settingsProvider.select((s) => (s.baseUrl, s.apiKey)));
+  final engine = RemoteEngine(baseUrl: baseUrl, apiKey: apiKey);
+  ref.onDispose(engine.dispose);
+  return engine;
+});
+
+final modelServiceProvider = Provider<ModelService>((ref) {
+  final service = ModelService();
+  ref.onDispose(service.dispose);
+  return service;
+});
+
+// ---------------------------------------------------------------------------
+// Server models: browse + active selection
+// ---------------------------------------------------------------------------
+
+class ServerModelsState {
+  const ServerModelsState({
+    this.models = const [],
+    this.isLoading = false,
+    this.error,
+    this.activeModelId,
+    this.loadingModelId,
+  });
+
+  final List<ServerModel> models;
+  final bool isLoading;
+  final String? error;
+
+  /// The model sent as `model` in chat requests.
+  final String? activeModelId;
+
+  /// A model the server is currently being asked to load, if any.
+  final String? loadingModelId;
+
+  ServerModel? get activeModel {
+    for (final m in models) {
+      if (m.id == activeModelId) return m;
+    }
+    return null;
+  }
+
+  ServerModelsState copyWith({
+    List<ServerModel>? models,
+    bool? isLoading,
+    String? error,
+    bool clearError = false,
+    String? activeModelId,
+    String? loadingModelId,
+    bool clearLoadingModelId = false,
+  }) {
+    return ServerModelsState(
+      models: models ?? this.models,
+      isLoading: isLoading ?? this.isLoading,
+      error: clearError ? null : (error ?? this.error),
+      activeModelId: activeModelId ?? this.activeModelId,
+      loadingModelId:
+          clearLoadingModelId ? null : (loadingModelId ?? this.loadingModelId),
+    );
+  }
+}
+
+class ServerModelsController extends StateNotifier<ServerModelsState> {
+  ServerModelsController(this._ref) : super(const ServerModelsState()) {
+    _restoreActive();
+  }
+
+  final Ref _ref;
+  static const _storage = FlutterSecureStorage();
+  static const _kActiveModel = 'models.activeModelId';
+
+  Future<void> _restoreActive() async {
+    final saved = await _storage.read(key: _kActiveModel);
+    if (saved != null) state = state.copyWith(activeModelId: saved);
+  }
+
+  /// (Re)fetch the server's model list from `GET /v1/models`.
+  Future<void> refresh() async {
+    final settings = _ref.read(settingsProvider);
+    state = state.copyWith(isLoading: true, clearError: true);
+    try {
+      final models = await _ref.read(modelServiceProvider).fetchModels(
+            baseUrl: settings.baseUrl,
+            apiKey: settings.apiKey,
+          );
+      // Keep the saved selection if the server still offers it; otherwise
+      // default to the first model so chat is usable immediately.
+      final active = models.any((m) => m.id == state.activeModelId)
+          ? state.activeModelId
+          : (models.isNotEmpty ? models.first.id : null);
+      state = state.copyWith(
+        models: models,
+        isLoading: false,
+        activeModelId: active,
+      );
+    } on InferenceException catch (e) {
+      state = state.copyWith(isLoading: false, error: e.message);
+    }
+  }
+
+  /// Make [model] the one used for chat. Purely a client-side choice —
+  /// the id is sent as the `model` field of each chat request.
+  Future<void> select(ServerModel model) async {
+    state = state.copyWith(activeModelId: model.id);
+    await _storage.write(key: _kActiveModel, value: model.id);
+    await _ref.read(engineProvider).loadModel(model.toModelInfo());
+  }
+
+  /// Ask the server to load [model] into memory now (optional endpoint).
+  /// Returns true if the server accepted; false means unsupported — the
+  /// server will typically JIT-load on the first chat request instead.
+  Future<bool> requestLoad(ServerModel model) async {
+    final settings = _ref.read(settingsProvider);
+    state = state.copyWith(loadingModelId: model.id);
+    final ok = await _ref.read(modelServiceProvider).requestLoad(
+          baseUrl: settings.baseUrl,
+          apiKey: settings.apiKey,
+          modelId: model.id,
+        );
+    state = state.copyWith(clearLoadingModelId: true);
+    return ok;
+  }
+}
+
+final serverModelsProvider =
+    StateNotifierProvider<ServerModelsController, ServerModelsState>(
+  (ref) => ServerModelsController(ref),
+);
+
+// ---------------------------------------------------------------------------
+// Database
+// ---------------------------------------------------------------------------
+
+final chatDbProvider = Provider<ChatDb>((ref) {
+  final db = ChatDb();
+  ref.onDispose(db.close);
+  return db;
+});

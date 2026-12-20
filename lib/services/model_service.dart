@@ -1,0 +1,146 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import 'inference_engine.dart';
+
+/// One model as reported by the server's `GET /v1/models`.
+class ServerModel {
+  const ServerModel({required this.id, this.ownedBy});
+
+  /// The model identifier sent as `model` in chat requests.
+  final String id;
+
+  /// `owned_by` from the server payload, when present (e.g. 'organization-owner').
+  final String? ownedBy;
+
+  ModelInfo toModelInfo() => ModelInfo(id: id, name: id);
+
+  factory ServerModel.fromJson(Map<String, dynamic> json) {
+    return ServerModel(
+      id: json['id'] as String,
+      ownedBy: json['owned_by'] as String?,
+    );
+  }
+}
+
+/// Talks to the server's model endpoints. Models live entirely on the
+/// server — this app never downloads model files.
+///
+///  * [fetchModels] — `GET {baseUrl}/models`
+///  * [ping] — same endpoint, used by Settings' "Test connection" action
+///  * [requestLoad] — `POST {baseUrl}/models/load` (LM Studio supports this;
+///    other servers may not, so it is strictly optional and guarded)
+class ModelService {
+  ModelService({http.Client? client}) : _client = client ?? http.Client();
+
+  final http.Client _client;
+
+  Map<String, String> _headers(String? apiKey) {
+    final headers = <String, String>{'Accept': 'application/json'};
+    if (apiKey != null && apiKey.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $apiKey';
+    }
+    return headers;
+  }
+
+  static String _normalize(String baseUrl) {
+    var u = baseUrl.trim();
+    while (u.endsWith('/')) {
+      u = u.substring(0, u.length - 1);
+    }
+    return u;
+  }
+
+  /// List every model the server advertises. Throws [InferenceException]
+  /// with a user-readable message on any failure.
+  Future<List<ServerModel>> fetchModels({
+    required String baseUrl,
+    String? apiKey,
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    final uri = Uri.parse('${_normalize(baseUrl)}/models');
+    final http.Response response;
+    try {
+      response = await _client
+          .get(uri, headers: _headers(apiKey))
+          .timeout(timeout);
+    } catch (e) {
+      throw InferenceException(
+        'Could not reach the server at $baseUrl.',
+        cause: e,
+      );
+    }
+    if (response.statusCode != 200) {
+      throw InferenceException(
+        'Server returned HTTP ${response.statusCode} for GET /models.',
+      );
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(response.body);
+    } on FormatException catch (e) {
+      throw InferenceException('Server sent an unreadable /models reply.',
+          cause: e);
+    }
+    if (decoded is! Map<String, dynamic>) {
+      throw const InferenceException('Unexpected /models response shape.');
+    }
+    final data = decoded['data'];
+    if (data is! List) {
+      throw const InferenceException('Server /models reply has no model list.');
+    }
+    return data
+        .whereType<Map<String, dynamic>>()
+        .where((m) => m['id'] is String)
+        .map(ServerModel.fromJson)
+        .toList();
+  }
+
+  /// Reachability check for the Settings screen: true when the endpoint
+  /// answers `GET /models` with HTTP 200.
+  Future<bool> ping({required String baseUrl, String? apiKey}) async {
+    try {
+      await fetchModels(
+        baseUrl: baseUrl,
+        apiKey: apiKey,
+        timeout: const Duration(seconds: 5),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Ask the server to load [modelId] into memory.
+  ///
+  /// LM Studio exposes this as `POST /v1/models/load` with body
+  /// `{"model": "<id>"}`; LocalAI and other servers may return 404/405.
+  /// Returns true when the server accepted the request, false when the
+  /// endpoint is unsupported or failed — callers treat false as "the server
+  /// will JIT-load on first chat request instead", not as a hard error.
+  Future<bool> requestLoad({
+    required String baseUrl,
+    String? apiKey,
+    required String modelId,
+  }) async {
+    final uri = Uri.parse('${_normalize(baseUrl)}/models/load');
+    try {
+      final response = await _client
+          .post(
+            uri,
+            headers: {
+              ..._headers(apiKey),
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'model': modelId}),
+          )
+          .timeout(const Duration(seconds: 120));
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void dispose() => _client.close();
+}

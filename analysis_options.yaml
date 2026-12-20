@@ -1,0 +1,13 @@
+# Standard Flutter lint set. To use the full recommended set, add
+# `flutter_lints` to dev_dependencies and uncomment the include below.
+# include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  language:
+    strict-casts: true
+    strict-inference: true
+
+linter:
+  rules:
+    prefer_single_quotes: true
+    avoid_print: true

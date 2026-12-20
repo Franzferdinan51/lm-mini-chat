@@ -1,0 +1,133 @@
+# LM Mini Chat
+
+Privacy-first mobile chat client for **LM Studio**. Connects to your LM Studio server — at home over LAN, or anywhere via LM Link / Tailscale — and gives you a clean, Atomic Chat-style chat experience on your phone. No account, no telemetry, no third-party cloud: the only server the app ever talks to is the one you point it at.
+
+- Platforms: Android, iOS
+- Stack: Flutter (Dart) + LM Studio's OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`)
+- License: MIT
+
+> **Scope note:** this app is a *client*. All inference runs in LM Studio on your machine. On-device inference is explicitly out of scope for now — see "Won't (for now)" below. The `InferenceEngine` interface leaves a clean seam for a future local engine.
+
+## Features
+
+- Streaming chat with stop-generation, markdown and code-block rendering
+- Model list pulled live from the server (`GET /v1/models`); switch models from the phone, with an optional server-side load request where the endpoint supports it
+- Per-chat system prompt and generation parameters (temperature, top-p, top-k, max tokens)
+- Local chat history with full-text search, stored on the phone only
+- Endpoint + API key stored in the platform secure store (Android Keystore / iOS Keychain)
+- Test-connection button with reachable/unreachable feedback
+- Works with any OpenAI-compatible server (LM Studio incl. LM Link, LocalAI, self-hosted) — LM Studio is the primary target
+- Dark mode, Material 3 UI
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph UI["UI layer (Flutter)"]
+        CHAT[Chat screen]
+        MODELS[Models screen<br/>server model list]
+        SETTINGS[Settings screen]
+    end
+
+    subgraph STATE["State layer (Riverpod)"]
+        CHATCTRL[ChatController]
+        MODELCTRL[ServerModelsController]
+        SETTINGSCTRL[SettingsController]
+    end
+
+    subgraph SERVICES["Service layer"]
+        ENGINE[InferenceEngine interface]
+        REMOTE[RemoteEngine<br/>OpenAI-compatible HTTP/SSE]
+        MODELSVC[ModelService<br/>/v1/models, test connection]
+    end
+
+    subgraph DATA["Data layer"]
+        DB[(SQLite / drift<br/>local chat history)]
+        SECURE[Secure storage<br/>endpoint + API key]
+    end
+
+    CHAT --> CHATCTRL
+    MODELS --> MODELCTRL
+    SETTINGS --> SETTINGSCTRL
+    CHATCTRL --> ENGINE
+    ENGINE --> REMOTE
+    MODELCTRL --> MODELSVC
+    REMOTE -.->|user-configured endpoint| EXT[LM Studio / LM Link / LocalAI]
+    MODELSVC -.->|user-configured endpoint| EXT
+    CHATCTRL --> DB
+    SETTINGSCTRL --> SECURE
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full breakdown.
+
+## Tech stack decision
+
+**Chosen: Flutter client + OpenAI-compatible API (LM Studio).**
+
+| Option | Pros | Cons |
+|---|---|---|
+| **Flutter client (chosen)** | One codebase for Android + iOS; the server does all heavy lifting, so the app stays tiny and fast on any phone; LM Studio's API is OpenAI-compatible, so one client also covers LocalAI and self-hosted servers; fastest path to a working app | Requires the LM Studio machine to be reachable (LAN, LM Link, or Tailscale); no offline inference |
+| Fully native (Kotlin/Compose + Swift/SwiftUI) | Best per-platform polish; smallest binaries | Two codebases, two UIs, two bug surfaces; roughly doubles MVP time for zero inference benefit in a client app |
+| Kotlin Multiplatform | Shared logic in Kotlin; native UIs | iOS UI still separate or Compose Multiplatform (less mature); smaller community pool than Flutter |
+| React Native | Large ecosystem; fast UI iteration | JS bridge overhead on the token-streaming hot path; weaker background/networking story historically |
+| On-device inference (llama.cpp / ONNX / TFLite / Core ML) | Works fully offline; no server needed | **Out of scope by product decision.** Model size, device fragmentation, thermals, and per-format conversion outweigh the benefit when a home LM Studio server already exists. Kept as future work behind the `InferenceEngine` seam. Desktop-side conversion tools for preparing models *for LM Studio* live in `tools/` |
+
+## Feature priorities (MoSCoW)
+
+**Must (MVP)**
+- Streaming chat against a user-configured LM Studio endpoint, with stop-generation
+- Server model list + switching from the phone
+- Per-chat system prompt + generation parameters
+- Local chat history with search (on-phone only)
+- Markdown + code rendering
+- Test connection in Settings
+
+**Should**
+- Multiple saved endpoints (home LAN, LM Link, travel) with quick switching
+- Token / speed stats per response (tok/s, TTFT) from server usage data
+- Chat export (Markdown / JSON) via OS share sheet
+
+**Could**
+- Voice input (platform speech recognition)
+- File attachment sent to vision-capable server models
+- Prompt template library
+
+**Won't (for now)**
+- **On-device inference** — future work, behind the existing engine interface
+- Accounts, sync, or any first-party cloud
+- Telemetry / analytics of any kind
+- In-app model conversion — conversion stays a desktop-side tool for preparing models for LM Studio; see `tools/`
+
+## MVP roadmap
+
+| Weeks | Milestone |
+|---|---|
+| 1 | Project skeleton, CI (GitHub Actions + Fastlane), endpoint settings + test connection |
+| 2–3 | RemoteEngine: streaming chat completions over SSE; chat UI with markdown, code blocks, stop |
+| 4 | Server model list + switching; optional server-side load request |
+| 5 | System prompts + generation parameters per chat; drift chat DB with search |
+| 6 | Multiple endpoints, export, polish |
+| 7–8 | Device-matrix QA, store submission (Play / TestFlight → App Store) |
+
+## Security & privacy principles
+
+- **No telemetry.** No analytics, no crash reporting to third parties, no usage beacons. Ever.
+- **Your server is the only server.** The app contacts only the endpoint you configure. Nothing is hardcoded; no first-party backend exists.
+- **Keys in the keystore.** Endpoint API keys live in Android Keystore / iOS Keychain via secure storage — never in the database or plaintext prefs.
+- **History stays on the phone.** Chats are stored locally in SQLite (drift) and never leave the device except as prompts you send to your own server.
+- **Permission minimization.** Network access only; no contacts, location, or microphone unless a future opt-in feature needs it.
+
+## Development
+
+```bash
+flutter create --platforms=android,ios --org com.lmminichat .
+flutter pub get
+dart run build_runner build   # drift codegen
+flutter run
+```
+
+See [SETUP.md](SETUP.md) for details. Model conversion/quantization tools for preparing GGUFs for LM Studio are in [tools/](tools/).
+
+## License
+
+MIT.

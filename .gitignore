@@ -1,0 +1,24 @@
+# Flutter
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+android/app/build/
+ios/Pods/
+ios/.symlinks/
+*.g.dart
+!lib/data/chat_db.g.dart
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+*.iml
+
+# Python tools
+__pycache__/
+*.pyc
+tools/out/

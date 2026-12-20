@@ -1,0 +1,8 @@
+# LM Mini Chat — model conversion pipeline dependencies
+# GGUF conversion itself needs a local llama.cpp checkout (not pip-installable);
+# see quantize_gguf.py / README.md.
+optimum[onnxruntime]
+onnxruntime
+coremltools
+huggingface_hub
+numpy

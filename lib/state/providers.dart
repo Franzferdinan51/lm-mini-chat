@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../data/chat_db.dart';
 import '../services/inference_engine.dart';
 import '../services/attachment_service.dart';
+import '../services/video_thumbnailer.dart';
 import '../services/model_service.dart';
 import '../services/remote_engine.dart';
 import '../services/web_search_service.dart';
@@ -274,7 +275,9 @@ final webSearchServiceProvider = Provider<WebSearchService>((ref) {
 });
 
 final attachmentServiceProvider = Provider<AttachmentService>((ref) {
-  return AttachmentService();
+  return AttachmentService(
+    videoThumbnailer: deviceVideoThumbnail,
+  );
 });
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
@@ -93,6 +94,20 @@ void main() {
       expect(attachment.isVideo, isTrue);
       expect(attachment.mimeType, 'video/mp4');
       expect(File(attachment.path).readAsBytesSync(), [9, 8, 7]);
+    });
+
+    test('storeFile extracts a thumbnail for videos when a thumbnailer is set',
+        () async {
+      final svc = AttachmentService(
+        picker: _FakePicker(),
+        directoryProvider: () async => tempDir,
+        videoThumbnailer: (_) async => Uint8List.fromList([9, 9, 9]),
+      );
+      final result = await svc.storeFile(pickFile('clip.mp4', [1, 2]),
+          fallbackKind: AttachmentKind.video);
+      expect(result.thumbnailPath, isNotNull);
+      expect(File(result.thumbnailPath!).readAsBytesSync(), [9, 9, 9]);
+      expect(File(result.path).existsSync(), isTrue);
     });
 
     test('pickImages stores every picked file', () async {

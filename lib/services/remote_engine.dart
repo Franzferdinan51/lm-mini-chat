@@ -264,6 +264,37 @@ class RemoteEngine implements InferenceEngine {
         parts.add({'type': 'text', 'text': message.content});
       }
       for (final attachment in message.attachments) {
+        if (attachment.kind == AttachmentKind.video) {
+          // LM Studio and most OpenAI-compatible servers only accept 'text'
+          // and 'image_url' content parts; a 'video_url' part is rejected
+          // with HTTP 400. Send a text description plus the extracted first
+          // frame (image_url) instead — a compatible preview of the video.
+          final label = attachment.name.isEmpty ? 'video' : attachment.name;
+          parts.add({
+            'type': 'text',
+            'text': '[Video attached: $label — sent as a single preview frame '
+                'because this server does not accept video input.]',
+          });
+          final thumbPath = attachment.thumbnailPath;
+          if (thumbPath != null && thumbPath.isNotEmpty) {
+            final thumb = File(thumbPath);
+            final List<int> thumbBytes;
+            try {
+              if (!await thumb.exists()) continue;
+              thumbBytes = await thumb.readAsBytes();
+            } on FileSystemException {
+              continue;
+            }
+            parts.add({
+              'type': 'image_url',
+              'image_url': {
+                'url': 'data:image/jpeg;base64,${base64Encode(thumbBytes)}',
+              },
+            });
+          }
+          continue;
+        }
+
         final file = File(attachment.path);
         final List<int> bytes;
         try {
@@ -280,18 +311,10 @@ class RemoteEngine implements InferenceEngine {
         }
         final dataUrl =
             'data:${attachment.mimeType};base64,${base64Encode(bytes)}';
-        if (attachment.kind == AttachmentKind.video) {
-          // Used by video-capable servers (vLLM / OpenVINO / Qwen-VL family).
-          parts.add({
-            'type': 'video_url',
-            'video_url': {'url': dataUrl},
-          });
-        } else {
-          parts.add({
-            'type': 'image_url',
-            'image_url': {'url': dataUrl},
-          });
-        }
+        parts.add({
+          'type': 'image_url',
+          'image_url': {'url': dataUrl},
+        });
       }
       if (parts.isEmpty) {
         // Nothing text- or media-wise survived (e.g. attachment-only message

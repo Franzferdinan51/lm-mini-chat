@@ -14,7 +14,7 @@ Privacy-first mobile chat client for **LM Studio**. Connects to your LM Studio s
 - GenUI cards in chat: assistant replies can include fenced ```genui JSON blocks that render as native cards (stats, progress bars, lists, chips, callouts, key/value rows, tables, action buttons that prefill the composer). The system-prompt sheet has a one-tap "Add GenUI cards" button that inserts the schema for the model
 - Model list pulled live from the server (`GET /v1/models`) — decision models (`d1-*`) and speculative drafters are hidden. Switch models from the model picker; load a model into memory with the download button and unload loaded models with the eject button where LM Studio's management API is available
 - Per-chat system prompt (edited in a sheet from the Chat screen) and generation parameters (temperature, top-p, top-k, max tokens)
-- **Image & video attachments**: attach up to 4 photos (photo library or camera) and one video to any message. Images are sent as OpenAI-compatible `image_url` parts and videos as `video_url` parts (base64 data URLs) to the configured endpoint; media is copied into app-private storage, previewed in the composer and your message bubble, and never uploaded anywhere except the server you configure. Vision/video input requires a vision-capable model (a video-capable server for video). Native `+` button in the composer.
+- **Image & video attachments**: attach up to 4 photos (photo library or camera) and one video to any message. Images are sent as OpenAI-compatible `image_url` parts (base64 data URLs). Videos are sent as a text note plus a native first-frame preview (`image_url`) — LM Studio and most OpenAI-compatible servers reject `video_url`, so this keeps video attachments compatible; media is copied into app-private storage, previewed in the composer and your message bubble, and never uploaded anywhere except the server you configure. Native `+` button in the composer.
 - **Edit & resend any user message** — pencil icon on your messages rewrites the question and regenerates from that point (later messages in the thread are replaced)
 - **Web search tools** (Settings → Web search): Off, **SearXNG** (your own instance — enter its base URL and the app calls `{url}/search?format=json`), **Tavily** (API key) or **Brave Search** (API key). Results are injected as cited context before the model answers; the chosen provider is the only extra destination contacted
 - **Regenerate reply** from the last assistant message (replaces the answer without duplicating your question; re-runs web search when enabled)
@@ -98,7 +98,6 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full breakdown.
 
 **Could**
 - Voice input (platform speech recognition)
-- File attachment sent to vision-capable server models
 - Prompt template library
 
 **Won't (for now)**

@@ -448,7 +448,58 @@ void main() {
       ]);
     });
 
-    test('sends videos as video_url data URL content parts', () async {
+    test(
+        'sends videos as a text note plus thumbnail image_url (never video_url)',
+        () async {
+      final video = File('${tempDir.path}/clip.mp4')..writeAsBytesSync([9, 8]);
+      final thumb = File('${tempDir.path}/clip-thumb.jpg')
+        ..writeAsBytesSync([7, 7, 7]);
+      final stub = StubHttpClient((_) async => streamedResponse([
+            utf8.encode(event('{"choices":[{"delta":{"content":"ok"}}]}')),
+            utf8.encode(event('[DONE]')),
+          ]));
+      final engine = RemoteEngine(baseUrl: 'http://host/v1', client: stub);
+      await engine.loadModel(const ModelInfo(id: 'vid', name: 'vid'));
+
+      await engine
+          .generate(ChatRequest(messages: [
+            ChatMessage(
+              role: ChatRole.user,
+              content: '',
+              attachments: [
+                ChatAttachment(
+                  path: video.path,
+                  kind: AttachmentKind.video,
+                  mimeType: 'video/mp4',
+                  name: 'clip.mp4',
+                  thumbnailPath: thumb.path,
+                ),
+              ],
+            ),
+          ]))
+          .toList();
+
+      final body = jsonDecode((stub.requests.single as http.Request).body)
+          as Map<String, dynamic>;
+      expect(body.toString(), isNot(contains('video_url')));
+      final messages = body['messages'] as List<dynamic>;
+      final content =
+          (messages.single as Map<String, dynamic>)['content'] as List<dynamic>;
+      expect(content, hasLength(2));
+      expect(content.first, {
+        'type': 'text',
+        'text': contains('Video attached: clip.mp4'),
+      });
+      expect(content.last, {
+        'type': 'image_url',
+        'image_url': {
+          'url': 'data:image/jpeg;base64,${base64Encode([7, 7, 7])}'
+        },
+      });
+    });
+
+    test('video without a thumbnail still sends a text note, not video_url',
+        () async {
       final video = File('${tempDir.path}/clip.mp4')..writeAsBytesSync([9, 8]);
       final stub = StubHttpClient((_) async => streamedResponse([
             utf8.encode(event('{"choices":[{"delta":{"content":"ok"}}]}')),
@@ -476,16 +527,13 @@ void main() {
 
       final body = jsonDecode((stub.requests.single as http.Request).body)
           as Map<String, dynamic>;
+      expect(body.toString(), isNot(contains('video_url')));
       final messages = body['messages'] as List<dynamic>;
-      final content = (messages.single as Map<String, dynamic>)['content'];
-      expect(content, [
-        {
-          'type': 'video_url',
-          'video_url': {
-            'url': 'data:video/mp4;base64,${base64Encode([9, 8])}'
-          },
-        },
-      ]);
+      final content =
+          (messages.single as Map<String, dynamic>)['content'] as List<dynamic>;
+      expect(content, hasLength(1));
+      expect(content.single['type'], 'text');
+      expect(content.single['text'], contains('Video attached: clip.mp4'));
     });
 
     test('plain messages keep string content', () async {

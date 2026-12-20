@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
@@ -16,6 +17,9 @@ class AttachmentException implements Exception {
   String toString() => message;
 }
 
+/// Extracts a JPEG/PNG preview frame from a video file.
+typedef VideoThumbnailer = Future<Uint8List?> Function(String videoPath);
+
 /// What kind of media is attached to a user message.
 enum AttachmentKind { image, video }
 
@@ -28,12 +32,18 @@ class ChatAttachment {
     required this.kind,
     required this.mimeType,
     this.name = '',
+    this.thumbnailPath,
   });
 
   final String path;
   final AttachmentKind kind;
   final String mimeType;
   final String name;
+
+  /// For videos, path to a locally generated preview frame (JPEG/PNG).
+  /// Servers like LM Studio accept `image_url`, not `video_url`, so the
+  /// preview frame is what actually reaches the model.
+  final String? thumbnailPath;
 
   bool get isImage => kind == AttachmentKind.image;
   bool get isVideo => kind == AttachmentKind.video;
@@ -43,6 +53,7 @@ class ChatAttachment {
         'kind': kind.name,
         'mime': mimeType,
         'name': name,
+        if (thumbnailPath != null) 'thumbnail': thumbnailPath,
       };
 
   static ChatAttachment? fromJson(Object? raw) {
@@ -54,6 +65,7 @@ class ChatAttachment {
       orElse: () => AttachmentKind.image,
     );
     final mime = raw['mime'];
+    final thumb = raw['thumbnail'];
     return ChatAttachment(
       path: path,
       kind: kind,
@@ -61,6 +73,7 @@ class ChatAttachment {
           ? mime
           : AttachmentService.mimeForPath(path),
       name: raw['name'] is String ? raw['name'] as String : p.basename(path),
+      thumbnailPath: thumb is String && thumb.trim().isNotEmpty ? thumb : null,
     );
   }
 
@@ -133,12 +146,17 @@ class AttachmentService {
     Future<Directory> Function()? directoryProvider,
     this.maxImageBytes = 8 * 1024 * 1024,
     this.maxVideoBytes = 20 * 1024 * 1024,
+    this.videoThumbnailer,
   })  : _picker = picker ?? DeviceAttachmentPicker(),
         _directoryProvider =
             directoryProvider ?? getApplicationDocumentsDirectory;
 
   final AttachmentPicker _picker;
   final Future<Directory> Function() _directoryProvider;
+
+  /// Optional: generates a first-frame preview for picked videos. Injected
+  /// so tests don't hit a platform channel.
+  final VideoThumbnailer? videoThumbnailer;
 
   /// Size limits keep the base64 request body (about 1.37x the file) within
   /// memory limits and sane server payload sizes. Configurable for tests.
@@ -221,11 +239,28 @@ class AttachmentService {
     if (ext.isEmpty) ext = kind == AttachmentKind.video ? '.mp4' : '.jpg';
     final dest = p.join(dir.path, '${const Uuid().v4()}$ext');
     await source.copy(dest);
+
+    String? thumbnailPath;
+    if (kind == AttachmentKind.video && videoThumbnailer != null) {
+      try {
+        final bytes = await videoThumbnailer!(source.path);
+        if (bytes != null && bytes.isNotEmpty) {
+          final thumbDest = p.join(dir.path, '${const Uuid().v4()}_thumb.jpg');
+          await File(thumbDest).writeAsBytes(bytes);
+          thumbnailPath = thumbDest;
+        }
+      } catch (_) {
+        // A missing preview frame is non-fatal: the request falls back to a
+        // text description of the video instead of failing.
+      }
+    }
+
     return ChatAttachment(
       path: dest,
       kind: kind,
       mimeType: mime,
       name: originalName,
+      thumbnailPath: thumbnailPath,
     );
   }
 
@@ -243,6 +278,15 @@ class AttachmentService {
       if (await file.exists()) await file.delete();
     } catch (_) {
       // Leaving an orphan file is harmless.
+    }
+    final thumb = attachment.thumbnailPath;
+    if (thumb != null && thumb.isNotEmpty) {
+      try {
+        final file = File(thumb);
+        if (await file.exists()) await file.delete();
+      } catch (_) {
+        // Best effort.
+      }
     }
   }
 

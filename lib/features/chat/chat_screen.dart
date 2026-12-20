@@ -132,7 +132,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               ListTile(
                 leading: const Icon(Icons.videocam_outlined),
                 title: const Text('Video'),
-                subtitle: const Text('Video input needs a video-capable model'),
+                subtitle: const Text(
+                    'Sent as a preview frame (LM Studio compatible)'),
                 onTap: () =>
                     Navigator.of(sheetContext).pop(_AttachSource.video),
               ),
@@ -952,12 +953,18 @@ class _AttachmentThumb extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final file = File(attachment.path);
+    final previewFile = attachment.isVideo
+        ? (attachment.thumbnailPath == null
+            ? null
+            : File(attachment.thumbnailPath!))
+        : file;
+    final hasPreview = previewFile != null && previewFile.existsSync();
     Widget child;
-    if (attachment.isImage && file.existsSync()) {
+    if (hasPreview) {
       final cacheSize =
           (size * MediaQuery.of(context).devicePixelRatio).round();
       child = Image.file(
-        file,
+        previewFile,
         width: size,
         height: size,
         fit: BoxFit.cover,
@@ -965,6 +972,19 @@ class _AttachmentThumb extends StatelessWidget {
         cacheHeight: cacheSize,
         errorBuilder: (_, __, ___) => _placeholder(scheme),
       );
+      if (attachment.isVideo) {
+        child = Stack(
+          alignment: Alignment.center,
+          children: [
+            child,
+            Icon(
+              Icons.play_circle_fill_rounded,
+              size: size * 0.4,
+              color: Colors.white70,
+            ),
+          ],
+        );
+      }
     } else {
       child = _placeholder(scheme);
     }

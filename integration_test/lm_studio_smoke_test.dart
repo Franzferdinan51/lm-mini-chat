@@ -47,7 +47,10 @@ void main() {
                 content: 'Say the word hello and nothing else.',
               ),
             ],
-            params: GenerationParams(maxTokens: 16, temperature: 0),
+            // Reasoning models spend their first tokens on
+            // reasoning_content deltas; the cap must leave room for the
+            // actual content that follows.
+            params: GenerationParams(maxTokens: 512, temperature: 0),
           ),
         )
         .timeout(const Duration(seconds: 120))

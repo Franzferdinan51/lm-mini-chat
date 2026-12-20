@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../services/inference_engine.dart';
 import '../../state/providers.dart';
 
 /// Settings: server endpoint + API key, a connection test, generation

@@ -10,6 +10,7 @@ import 'dart:io';
 
 import 'package:lm_mini_chat/services/attachment_service.dart';
 import 'package:lm_mini_chat/services/inference_engine.dart';
+import 'package:lm_mini_chat/services/model_service.dart';
 import 'package:lm_mini_chat/services/web_search_service.dart';
 import 'package:lm_mini_chat/state/providers.dart';
 
@@ -391,6 +392,28 @@ void main() {
       expect(s().messages.map((m) => m.content), ['q', 'a']);
       expect(s().messages.last.reasoning, 'why');
       expect(s().isGenerating, isFalse);
+    });
+
+    test('opening a conversation restores its stored model', () async {
+      make(
+        models: const ServerModelsState(
+          models: [
+            ServerModel(id: 'model-a', ownedBy: 'test'),
+            ServerModel(id: 'model-b', ownedBy: 'test'),
+          ],
+          activeModelId: 'model-a',
+        ),
+      );
+      final cid = await db.insertConversation(
+        title: 'model chat',
+        modelId: 'model-b',
+      );
+      await controller.loadConversation(cid);
+
+      expect(container.read(serverModelsProvider).activeModelId, 'model-b');
+      final fake =
+          container.read(serverModelsProvider.notifier) as FakeModelsController;
+      expect(fake.selectCount, 1);
     });
 
     test('loading a superseded conversation is ignored', () async {

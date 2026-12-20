@@ -279,7 +279,7 @@ void main() {
 
     testWidgets('settings screen fits portrait and landscape without overflow',
         (tester) async {
-      for (final size in const [Size(390, 844), Size(844, 390)]) {
+      for (final size in const [Size(360, 800), Size(844, 390)]) {
         await pumpSettingsScreen(tester, surfaceSize: size);
         expect(tester.takeException(), isNull);
         await tester.pump();

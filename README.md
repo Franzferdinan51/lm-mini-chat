@@ -20,6 +20,7 @@ Privacy-first mobile chat client for **LM Studio**. Connects to your LM Studio s
 - **Regenerate reply** from the last assistant message (replaces the answer without duplicating your question; re-runs web search when enabled)
 - **GenUI cards on by default** (Settings → Assistant tools): every chat gets the ```genui prompt so models can render interactive cards/dashboards; toggle off for plain Markdown
 - **Time tool on by default** (Settings → Assistant tools): the device's current date/time is added to the system context so models answer "what time is it?" accurately; toggle off in Settings
+- **Per-chat model memory**: reopening a conversation restores the model it was using when that model is still offered by the server
 - **Rename a conversation** or **copy it as Markdown** from the History sheet
 - Local chat history with full-text search, stored on the phone only
 - Settings: validated endpoint URL, API key, generation defaults, web-search provider/keys, theme (system / light / dark), and test-connection feedback

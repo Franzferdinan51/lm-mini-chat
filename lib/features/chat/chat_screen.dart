@@ -932,13 +932,18 @@ class _AttachmentThumb extends StatelessWidget {
     } else {
       child = _placeholder(scheme);
     }
-    return Material(
-      clipBehavior: Clip.antiAlias,
-      borderRadius: BorderRadius.circular(12),
-      color: scheme.surfaceContainerHighest,
-      child: InkWell(
-        onTap: onTap,
-        child: SizedBox(width: size, height: size, child: child),
+    final label = attachment.isVideo ? 'Video attachment' : 'Image attachment';
+    return Semantics(
+      button: onTap != null,
+      label: attachment.name.isEmpty ? label : '$label: ${attachment.name}',
+      child: Material(
+        clipBehavior: Clip.antiAlias,
+        borderRadius: BorderRadius.circular(12),
+        color: scheme.surfaceContainerHighest,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(width: size, height: size, child: child),
+        ),
       ),
     );
   }

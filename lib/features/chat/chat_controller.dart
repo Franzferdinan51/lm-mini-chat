@@ -186,6 +186,21 @@ class ChatController extends StateNotifier<ChatState> {
             .toList(),
         systemPrompt: conversation?.systemPrompt ?? '',
       );
+      // Each chat remembers the model it was created with; restore it when
+      // opening the conversation if that model is still offered by the
+      // server (common in Cherry/Chatbox-style clients).
+      final modelId = conversation?.modelId;
+      if (modelId != null && modelId.isNotEmpty) {
+        final models = _ref.read(serverModelsProvider);
+        final match = models.models.where((m) => m.id == modelId).toList();
+        if (match.isNotEmpty && models.activeModelId != modelId) {
+          try {
+            await _ref.read(serverModelsProvider.notifier).select(match.first);
+          } catch (_) {
+            // Keep the current model if selecting the stored one fails.
+          }
+        }
+      }
     } catch (e) {
       if (mounted && op == _opId) {
         state = state.copyWith(error: 'Could not open the conversation: $e');

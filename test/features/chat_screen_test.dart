@@ -840,7 +840,7 @@ void main() {
   group('portrait and landscape', () {
     testWidgets('chat empty state + attachment sheet fit portrait',
         (tester) async {
-      tester.view.physicalSize = const Size(390, 844);
+      tester.view.physicalSize = const Size(360, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
       await pumpChatScreen(tester);
@@ -881,7 +881,7 @@ void main() {
         mimeType: 'image/png',
         name: 'photo.png',
       );
-      for (final size in const [Size(390, 844), Size(844, 390)]) {
+      for (final size in const [Size(360, 800), Size(844, 390)]) {
         tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);

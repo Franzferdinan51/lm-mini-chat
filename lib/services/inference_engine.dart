@@ -79,12 +79,18 @@ class GenerationParams {
 
   factory GenerationParams.fromJson(Map<String, dynamic> json) {
     return GenerationParams(
-      temperature: (json['temperature'] as num?)?.toDouble() ?? 0.7,
-      topK: (json['topK'] as num?)?.toInt() ?? 40,
-      topP: (json['topP'] as num?)?.toDouble() ?? 0.95,
-      maxTokens: (json['maxTokens'] as num?)?.toInt() ?? 1024,
+      temperature: _double(json['temperature'], 0.7),
+      topK: _int(json['topK'], 40),
+      topP: _double(json['topP'], 0.95),
+      maxTokens: _int(json['maxTokens'], 1024),
     );
   }
+
+  static double _double(Object? value, double fallback) =>
+      value is num ? value.toDouble() : fallback;
+
+  static int _int(Object? value, int fallback) =>
+      value is num ? value.toInt() : fallback;
 }
 
 /// Minimal descriptor of a model hosted by the server. Mirrors one entry of
@@ -103,7 +109,8 @@ class ModelInfo {
 /// One generation request: full history (including any system message the
 /// caller wants applied) plus sampling parameters.
 class ChatRequest {
-  const ChatRequest({required this.messages, this.params = const GenerationParams()});
+  const ChatRequest(
+      {required this.messages, this.params = const GenerationParams()});
 
   final List<ChatMessage> messages;
   final GenerationParams params;

@@ -16,28 +16,46 @@ class ModelsScreen extends ConsumerStatefulWidget {
 }
 
 class _ModelsScreenState extends ConsumerState<ModelsScreen> {
+  final _filter = TextEditingController();
+  String _query = '';
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(serverModelsProvider.notifier).refresh();
+      if (mounted) ref.read(serverModelsProvider.notifier).refresh();
     });
   }
 
+  @override
+  void dispose() {
+    _filter.dispose();
+    super.dispose();
+  }
+
   Future<void> _requestLoad(ServerModel model) async {
-    final ok =
-        await ref.read(serverModelsProvider.notifier).requestLoad(model);
+    final ok = await ref.read(serverModelsProvider.notifier).requestLoad(model);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          ok
-              ? 'Server is loading ${model.id}.'
-              : 'This server does not support remote load requests — '
-                  'it will load the model on your first message instead.',
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'Server is loading ${model.id}.'
+                : 'This server does not support remote load requests — '
+                    'it will load the model on your first message instead.',
+          ),
         ),
-      ),
-    );
+      );
+  }
+
+  Future<void> _select(ServerModel model) async {
+    await ref.read(serverModelsProvider.notifier).select(model);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text('Using ${model.id}')));
   }
 
   @override
@@ -47,15 +65,22 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Server models'),
+        title: const Text('Models'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.refresh),
+            icon: state.isLoading
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh_rounded),
             tooltip: 'Refresh list',
             onPressed: state.isLoading
                 ? null
                 : () => ref.read(serverModelsProvider.notifier).refresh(),
           ),
+          const SizedBox(width: 4),
         ],
       ),
       body: RefreshIndicator(
@@ -70,94 +95,407 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
     ServerModelsState state,
     String baseUrl,
   ) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
     if (state.isLoading && state.models.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          const SizedBox(height: 160),
+          const Center(child: CircularProgressIndicator()),
+          const SizedBox(height: 16),
+          Center(
+            child: Text(
+              'Connecting to $baseUrl…',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      );
     }
     if (state.error != null && state.models.isEmpty) {
       return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(24),
         children: [
-          Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              children: [
-                const Icon(Icons.cloud_off, size: 48),
-                const SizedBox(height: 12),
-                Text(
-                  'Could not list models from\n$baseUrl',
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 8),
-                Text(state.error!, textAlign: TextAlign.center),
-                const SizedBox(height: 16),
-                FilledButton(
-                  onPressed: () =>
-                      ref.read(serverModelsProvider.notifier).refresh(),
-                  child: const Text('Retry'),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Check the endpoint in Settings and that LM Studio '
-                  '(with its server enabled) is running.',
-                  textAlign: TextAlign.center,
-                ),
-              ],
+          const SizedBox(height: 48),
+          Container(
+            width: 72,
+            height: 72,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: scheme.errorContainer,
+              shape: BoxShape.circle,
             ),
+            child: Icon(Icons.cloud_off_rounded,
+                size: 34, color: scheme.onErrorContainer),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'Could not list models',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.titleLarge,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            baseUrl,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            state.error!,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 16),
+          Center(
+            child: FilledButton.icon(
+              onPressed: () =>
+                  ref.read(serverModelsProvider.notifier).refresh(),
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Retry'),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Check the endpoint in Settings and that LM Studio '
+            '(with its server enabled) is running.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
           ),
         ],
       );
     }
     if (state.models.isEmpty) {
       return ListView(
-        children: const [
-          Padding(
-            padding: EdgeInsets.all(24),
-            child: Text(
-              'The server reported no models. Load a model in LM Studio '
-              'on your computer, then pull to refresh.',
-              textAlign: TextAlign.center,
-            ),
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(24),
+        children: [
+          const SizedBox(height: 48),
+          Icon(Icons.inbox_outlined, size: 56, color: scheme.onSurfaceVariant),
+          const SizedBox(height: 12),
+          Text(
+            'No models reported',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.titleLarge,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Load a model in LM Studio on your computer, then pull to refresh.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium
+                ?.copyWith(color: scheme.onSurfaceVariant),
           ),
         ],
       );
     }
-    return ListView.builder(
-      itemCount: state.models.length + 1,
-      itemBuilder: (context, i) {
-        if (i == 0) {
-          return ListTile(
-            dense: true,
-            title: Text('Server: $baseUrl'),
-            subtitle: const Text(
-              'Tap a model to use it for chat. The download icon asks the '
-              'server to load it into memory now (optional).',
-            ),
-          );
-        }
-        final model = state.models[i - 1];
-        final isActive = model.id == state.activeModelId;
-        final isLoading = state.isLoadingModel(model.id);
-        return ListTile(
-          leading: Icon(
-            isActive ? Icons.radio_button_checked : Icons.radio_button_off,
+
+    final query = _query.trim().toLowerCase();
+    final visible = query.isEmpty
+        ? state.models
+        : state.models
+            .where((m) => m.id.toLowerCase().contains(query))
+            .toList();
+
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      children: [
+        _ConnectionCard(
+          baseUrl: baseUrl,
+          isConnected: state.error == null,
+          modelCount: state.models.length,
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _filter,
+          onChanged: (v) => setState(() => _query = v),
+          decoration: InputDecoration(
+            hintText: 'Filter models…',
+            prefixIcon: const Icon(Icons.search_rounded),
+            suffixIcon: _query.isEmpty
+                ? null
+                : IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    tooltip: 'Clear filter',
+                    onPressed: () {
+                      _filter.clear();
+                      setState(() => _query = '');
+                    },
+                  ),
           ),
-          title: Text(model.id),
-          subtitle: model.ownedBy == null ? null : Text(model.ownedBy!),
-          selected: isActive,
-          trailing: isLoading
-              ? const SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+        const SizedBox(height: 8),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            'Tap a model to use it for chat. The download icon asks the '
+            'server to load it into memory now (optional).',
+            style: theme.textTheme.bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (visible.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              'No model matches "$_query".',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          )
+        else
+          for (final model in visible)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _ModelCard(
+                model: model,
+                isActive: model.id == state.activeModelId,
+                isLoading: state.isLoadingModel(model.id),
+                onTap: () => _select(model),
+                onLoad: () => _requestLoad(model),
+              ),
+            ),
+      ],
+    );
+  }
+}
+
+class _ConnectionCard extends StatelessWidget {
+  const _ConnectionCard({
+    required this.baseUrl,
+    required this.isConnected,
+    required this.modelCount,
+  });
+
+  final String baseUrl;
+  final bool isConnected;
+  final int modelCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: scheme.secondaryContainer,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(Icons.dns_rounded,
+                  size: 20, color: scheme.onSecondaryContainer),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Server',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    baseUrl,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: isConnected
+                    ? scheme.primaryContainer
+                    : scheme.errorContainer,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text(
+                isConnected ? '$modelCount models' : 'Offline',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: isConnected
+                      ? scheme.onPrimaryContainer
+                      : scheme.onErrorContainer,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ModelCard extends StatelessWidget {
+  const _ModelCard({
+    required this.model,
+    required this.isActive,
+    required this.isLoading,
+    required this.onTap,
+    required this.onLoad,
+  });
+
+  final ServerModel model;
+  final bool isActive;
+  final bool isLoading;
+  final VoidCallback onTap;
+  final VoidCallback onLoad;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isEmbedding = model.id.toLowerCase().contains('embed');
+
+    return Card(
+      color: isActive ? scheme.primaryContainer.withValues(alpha: 0.45) : null,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: isActive
+              ? scheme.primary
+              : scheme.outlineVariant.withValues(alpha: 0.5),
+          width: isActive ? 1.4 : 1,
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+          child: Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: isActive
+                      ? scheme.primary
+                      : scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: Icon(
+                  isActive ? Icons.check_rounded : Icons.smart_toy_outlined,
+                  size: 20,
+                  color: isActive ? scheme.onPrimary : scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      model.id,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        if (isActive)
+                          _Tag(
+                            label: 'Active',
+                            background: scheme.primary,
+                            foreground: scheme.onPrimary,
+                          ),
+                        if (isEmbedding)
+                          _Tag(
+                            label: 'embedding',
+                            background: scheme.tertiaryContainer,
+                            foreground: scheme.onTertiaryContainer,
+                          ),
+                        if (model.ownedBy != null && model.ownedBy!.isNotEmpty)
+                          _Tag(
+                            label: model.ownedBy!,
+                            background: scheme.surfaceContainerHighest,
+                            foreground: scheme.onSurfaceVariant,
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 4),
+              if (isLoading)
+                const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
                 )
-              : IconButton(
+              else
+                IconButton(
                   icon: const Icon(Icons.download_for_offline_outlined),
                   tooltip: 'Ask server to load this model',
-                  onPressed: () => _requestLoad(model),
+                  color: scheme.onSurfaceVariant,
+                  onPressed: onLoad,
                 ),
-          onTap: () =>
-              ref.read(serverModelsProvider.notifier).select(model),
-        );
-      },
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Tag extends StatelessWidget {
+  const _Tag({
+    required this.label,
+    required this.background,
+    required this.foreground,
+  });
+
+  final String label;
+  final Color background;
+  final Color foreground;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: foreground,
+              fontWeight: FontWeight.w600,
+            ),
+      ),
     );
   }
 }

@@ -1,10 +1,16 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/chat_db.dart';
 import '../../services/inference_engine.dart';
 import '../../state/providers.dart';
+import '../../theme/app_theme.dart';
+import '../../utils/time_format.dart';
 import 'chat_controller.dart';
 
 class ChatScreen extends ConsumerStatefulWidget {
@@ -19,6 +25,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _systemPrompt = TextEditingController();
   final _scroll = ScrollController();
 
+  /// Follow new tokens only while the user is sitting at the bottom of the
+  /// list — scrolling up to re-read earlier messages must not be yanked
+  /// back down on every streamed token.
+  bool _stickToBottom = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_onScroll);
+  }
+
   @override
   void dispose() {
     _composer.dispose();
@@ -27,14 +44,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     super.dispose();
   }
 
-  void _scrollToBottom() {
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    _stickToBottom = (pos.maxScrollExtent - pos.pixels) < 160;
+  }
+
+  void _scrollToBottom({bool animate = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
+      if (!_scroll.hasClients) return;
+      final target = _scroll.position.maxScrollExtent;
+      if (animate) {
         _scroll.animateTo(
-          _scroll.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 150),
+          target,
+          duration: const Duration(milliseconds: 180),
           curve: Curves.easeOut,
         );
+      } else {
+        _scroll.jumpTo(target);
       }
     });
   }
@@ -42,8 +69,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   Future<void> _send() async {
     final text = _composer.text;
     if (text.trim().isEmpty) return;
-    final accepted =
-        await ref.read(chatControllerProvider.notifier).send(text);
+    _stickToBottom = true;
+    final accepted = await ref.read(chatControllerProvider.notifier).send(text);
     // Only clear once the send was accepted, and only if the user has not
     // already typed something new in the meantime — never eat a draft.
     if (accepted && _composer.text == text) {
@@ -51,12 +78,107 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
   }
 
+  Future<void> _openSystemPromptSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 20,
+            right: 20,
+            top: 4,
+            bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 20,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('System prompt',
+                  style: Theme.of(sheetContext).textTheme.titleLarge),
+              const SizedBox(height: 6),
+              Text(
+                'Instructions applied to this conversation only. Stored on '
+                'this device and saved automatically.',
+                style: Theme.of(sheetContext).textTheme.bodySmall?.copyWith(
+                      color:
+                          Theme.of(sheetContext).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _systemPrompt,
+                autofocus: true,
+                minLines: 3,
+                maxLines: 6,
+                decoration: const InputDecoration(
+                  hintText: 'e.g. You are a concise assistant.',
+                ),
+                onChanged:
+                    ref.read(chatControllerProvider.notifier).setSystemPrompt,
+              ),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton.icon(
+                    icon: const Icon(Icons.clear_all),
+                    label: const Text('Clear'),
+                    onPressed: () {
+                      _systemPrompt.clear();
+                      ref
+                          .read(chatControllerProvider.notifier)
+                          .setSystemPrompt('');
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                    child: const Text('Done'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _openModelPicker() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => const _ModelPickerSheet(),
+    );
+  }
+
+  Future<void> _openHistory() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => const _HistorySheet(),
+    );
+  }
+
+  void _startNewChat() {
+    _systemPrompt.clear();
+    ref.read(chatControllerProvider.notifier).newConversation();
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(chatControllerProvider);
-    final models = ref.watch(serverModelsProvider);
+    final scheme = Theme.of(context).colorScheme;
 
-    ref.listen(chatControllerProvider, (_, __) => _scrollToBottom());
+    ref.listen(chatControllerProvider, (prev, next) {
+      final grew = next.messages.length > (prev?.messages.length ?? 0);
+      final prevGenerating = prev?.isGenerating ?? false;
+      if (next.isGenerating && !prevGenerating) _stickToBottom = true;
+      if (!_stickToBottom) return;
+      _scrollToBottom(animate: grew);
+    });
+
     // Keep the system-prompt field in sync when a conversation is opened
     // (its stored prompt is loaded into state by the controller).
     ref.listen(
@@ -68,307 +190,400 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(models.activeModel?.id ?? 'LM Mini Chat'),
+        titleSpacing: 8,
+        title: _ModelChip(onTap: _openModelPicker),
         actions: [
           IconButton(
-            icon: const Icon(Icons.search),
-            tooltip: 'Search history',
-            onPressed: () => _showSearch(context),
+            icon: Badge(
+              isLabelVisible: state.systemPrompt.trim().isNotEmpty,
+              smallSize: 8,
+              child: const Icon(Icons.tune_rounded),
+            ),
+            tooltip: 'System prompt',
+            onPressed: _openSystemPromptSheet,
           ),
           IconButton(
-            icon: const Icon(Icons.history),
-            tooltip: 'Conversations',
-            onPressed: () => _showHistory(context),
+            icon: const Icon(Icons.history_rounded),
+            tooltip: 'History & search',
+            onPressed: _openHistory,
           ),
           IconButton(
             icon: const Icon(Icons.add_comment_outlined),
             tooltip: 'New chat',
-            onPressed: () {
-              _systemPrompt.clear();
-              ref.read(chatControllerProvider.notifier).newConversation();
-            },
+            onPressed: _startNewChat,
           ),
+          const SizedBox(width: 4),
         ],
       ),
       body: Column(
         children: [
-          ExpansionTile(
-            title: const Text('System prompt'),
-            childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-            children: [
-              TextField(
-                controller: _systemPrompt,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  hintText: 'e.g. You are a concise assistant.',
-                  border: OutlineInputBorder(),
-                ),
-                onChanged: ref
-                    .read(chatControllerProvider.notifier)
-                    .setSystemPrompt,
-              ),
-            ],
-          ),
           if (state.error != null)
-            MaterialBanner(
-              content: Text(state.error!),
-              actions: [
-                TextButton(
-                  onPressed: () =>
-                      ref.read(chatControllerProvider.notifier).clearError(),
-                  child: const Text('Dismiss'),
-                ),
-              ],
+            _ErrorBanner(
+              message: state.error!,
+              onDismiss: () =>
+                  ref.read(chatControllerProvider.notifier).clearError(),
             ),
           Expanded(
             child: state.messages.isEmpty
-                ? const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text(
-                        'Pick a model in the Models tab, then say hello.\n'
-                        'Chats are stored only on this phone; prompts go '
-                        'only to your own server.',
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
+                ? _EmptyState(
+                    onChooseModel: _openModelPicker,
+                    onSuggestion: (text) {
+                      _composer.text = text;
+                      _composer.selection =
+                          TextSelection.collapsed(offset: text.length);
+                    },
                   )
                 : ListView.builder(
                     controller: _scroll,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
                     itemCount: state.messages.length,
                     itemBuilder: (context, i) =>
                         _MessageBubble(message: state.messages[i]),
                   ),
           ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _composer,
-                      minLines: 1,
-                      maxLines: 5,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _send(),
-                      decoration: const InputDecoration(
-                        hintText: 'Message…',
-                        border: OutlineInputBorder(),
-                      ),
+          _Composer(
+            controller: _composer,
+            isGenerating: state.isGenerating,
+            onSend: _send,
+            onStop: () => ref.read(chatControllerProvider.notifier).stop(),
+          ),
+          if (state.isGenerating)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                'Generating — tap stop to keep the partial reply',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  if (state.isGenerating)
-                    IconButton.filled(
-                      icon: const Icon(Icons.stop),
-                      tooltip: 'Stop generating',
-                      onPressed: () =>
-                          ref.read(chatControllerProvider.notifier).stop(),
-                    )
-                  else
-                    IconButton.filled(
-                      icon: const Icon(Icons.send),
-                      tooltip: 'Send',
-                      onPressed: _send,
-                    ),
-                ],
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// App bar model chip
+// ---------------------------------------------------------------------------
+
+class _ModelChip extends ConsumerWidget {
+  const _ModelChip({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final models = ref.watch(serverModelsProvider);
+    final active = models.activeModel;
+    final scheme = Theme.of(context).colorScheme;
+    final connected = models.error == null && models.models.isNotEmpty;
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: active != null
+                    ? (connected ? Colors.green : Colors.orange)
+                    : scheme.error,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                active?.id ?? 'Select model',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(Icons.expand_more_rounded,
+                size: 20, color: scheme.onSurfaceVariant),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Error banner
+// ---------------------------------------------------------------------------
+
+class _ErrorBanner extends StatelessWidget {
+  const _ErrorBanner({required this.message, required this.onDismiss});
+
+  final String message;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+      decoration: BoxDecoration(
+        color: scheme.errorContainer,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.error_outline_rounded,
+              color: scheme.onErrorContainer, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onErrorContainer,
+                  ),
+            ),
+          ),
+          IconButton(
+            icon: Icon(Icons.close_rounded,
+                size: 18, color: scheme.onErrorContainer),
+            tooltip: 'Dismiss',
+            visualDensity: VisualDensity.compact,
+            onPressed: onDismiss,
           ),
         ],
       ),
     );
   }
+}
 
-  Future<void> _showHistory(BuildContext context) async {
-    final db = ref.read(chatDbProvider);
-    await showModalBottomSheet<void>(
-      context: context,
-      builder: (sheetContext) {
-        return StreamBuilder<List<Conversation>>(
-          stream: db.watchConversations(),
-          builder: (context, snapshot) {
-            final conversations = snapshot.data ?? const <Conversation>[];
-            if (conversations.isEmpty) {
-              return const Padding(
-                padding: EdgeInsets.all(24),
-                child: Text('No conversations yet.'),
-              );
-            }
-            return ListView.builder(
-              shrinkWrap: true,
-              itemCount: conversations.length,
-              itemBuilder: (context, i) {
-                final c = conversations[i];
-                return ListTile(
-                  title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(c.updatedAt.toLocal().toString()),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    // Route through the controller: if this is the open
-                    // conversation, it also resets the active id/state.
-                    onPressed: () => ref
-                        .read(chatControllerProvider.notifier)
-                        .deleteConversation(c.id),
-                  ),
-                  onTap: () {
-                    Navigator.of(sheetContext).pop();
-                    ref
-                        .read(chatControllerProvider.notifier)
-                        .loadConversation(c.id);
-                  },
-                );
-              },
-            );
-          },
-        );
-      },
-    );
-  }
+// ---------------------------------------------------------------------------
+// Empty state
+// ---------------------------------------------------------------------------
 
-  Future<void> _showSearch(BuildContext context) async {
-    final db = ref.read(chatDbProvider);
-    final queryController = TextEditingController();
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Search history'),
-          content: StatefulBuilder(
-            builder: (context, setState) {
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: queryController,
-                    autofocus: true,
-                    decoration: const InputDecoration(
-                      hintText: 'Search message text…',
+class _EmptyState extends ConsumerWidget {
+  const _EmptyState({
+    required this.onChooseModel,
+    required this.onSuggestion,
+  });
+
+  final VoidCallback onChooseModel;
+  final ValueChanged<String> onSuggestion;
+
+  static const _suggestions = <String>[
+    'Explain a tricky concept simply',
+    'Help me debug a snippet of code',
+    'Draft a short message for my team',
+  ];
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final models = ref.watch(serverModelsProvider);
+    final active = models.activeModel;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight - 32),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 72,
+                  height: 72,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [scheme.primary, scheme.tertiary],
                     ),
-                    onChanged: (_) => setState(() {}),
+                    boxShadow: [
+                      BoxShadow(
+                        color: scheme.primary.withValues(alpha: 0.25),
+                        blurRadius: 24,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    height: 240,
-                    width: 320,
-                    child: queryController.text.trim().isEmpty
-                        ? const Center(child: Text('Type to search.'))
-                        : FutureBuilder<List<Message>>(
-                            future: db.searchMessages(queryController.text),
-                            builder: (context, snapshot) {
-                              final results =
-                                  snapshot.data ?? const <Message>[];
-                              if (results.isEmpty) {
-                                return const Center(
-                                    child: Text('No matches.'));
-                              }
-                              return ListView.builder(
-                                itemCount: results.length,
-                                itemBuilder: (context, i) {
-                                  final m = results[i];
-                                  return ListTile(
-                                    title: Text(
-                                      m.content,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    subtitle: Text(m.role),
-                                    onTap: () {
-                                      Navigator.of(dialogContext).pop();
-                                      ref
-                                          .read(chatControllerProvider.notifier)
-                                          .loadConversation(m.conversationId);
-                                    },
-                                  );
-                                },
-                              );
-                            },
-                          ),
+                  child: Icon(Icons.auto_awesome_rounded,
+                      color: scheme.onPrimary, size: 32),
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  active != null
+                      ? 'How can I help?'
+                      : 'Connect to your own model',
+                  style: theme.textTheme.headlineSmall,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  active != null
+                      ? 'Chatting with ${active.id} on your server. Everything you send stays between this device and that server.'
+                      : 'Pick a model from your LM Studio / OpenAI-compatible server to start chatting.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
                   ),
-                ],
-              );
-            },
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Close'),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 20),
+                if (active == null)
+                  FilledButton.icon(
+                    onPressed: onChooseModel,
+                    icon: const Icon(Icons.smart_toy_outlined),
+                    label: const Text('Choose a model'),
+                  )
+                else
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final s in _suggestions)
+                        ActionChip(
+                          label: Text(s),
+                          onPressed: () => onSuggestion(s),
+                        ),
+                    ],
+                  ),
+                const SizedBox(height: 24),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.lock_outline_rounded,
+                        size: 14, color: scheme.onSurfaceVariant),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Private by design · chats stay on this device',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
-          ],
+          ),
         );
       },
     );
-    queryController.dispose();
   }
 }
 
-/// The chain-of-thought attached to an assistant message.
-///
-/// While the model is still only thinking (streaming, no reply text yet)
-/// the reasoning is shown live under a "Thinking…" label — otherwise a
-/// reasoning model looks hung. Once it's a finished artifact (or the
-/// reply has started) it collapses into a "Thinking" tile the user can
-/// expand.
-class _ReasoningView extends StatelessWidget {
-  const _ReasoningView({required this.message});
+// ---------------------------------------------------------------------------
+// Composer
+// ---------------------------------------------------------------------------
 
-  final UiMessage message;
+class _Composer extends StatelessWidget {
+  const _Composer({
+    required this.controller,
+    required this.isGenerating,
+    required this.onSend,
+    required this.onStop,
+  });
+
+  final TextEditingController controller;
+  final bool isGenerating;
+  final VoidCallback onSend;
+  final VoidCallback onStop;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final reasoningText = SelectableText(
-      message.reasoning,
-      style: theme.textTheme.bodySmall?.copyWith(
-        color: theme.colorScheme.onSurfaceVariant,
-        fontStyle: FontStyle.italic,
-      ),
-    );
-    final showLive = message.isStreaming && message.content.isEmpty;
-    if (showLive) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'Thinking…',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+    final scheme = Theme.of(context).colorScheme;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(26),
+            border:
+                Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+            boxShadow: [
+              BoxShadow(
+                color: scheme.shadow.withValues(alpha: 0.05),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
               ),
-            ),
-            const SizedBox(height: 2),
-            reasoningText,
-          ],
-        ),
-      );
-    }
-    return ExpansionTile(
-      title: Text(
-        'Thinking',
-        style: theme.textTheme.labelMedium?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
+            ],
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: controller,
+                  minLines: 1,
+                  maxLines: 5,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => onSend(),
+                  decoration: const InputDecoration(
+                    hintText: 'Message…',
+                    filled: false,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    contentPadding:
+                        EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              if (isGenerating)
+                IconButton.filled(
+                  icon: const Icon(Icons.stop_rounded),
+                  tooltip: 'Stop generating',
+                  style: IconButton.styleFrom(
+                    backgroundColor: scheme.errorContainer,
+                    foregroundColor: scheme.onErrorContainer,
+                  ),
+                  onPressed: onStop,
+                )
+              else
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: controller,
+                  builder: (context, value, _) {
+                    final canSend = value.text.trim().isNotEmpty;
+                    return IconButton.filled(
+                      icon: const Icon(Icons.arrow_upward_rounded),
+                      tooltip: 'Send',
+                      onPressed: canSend ? onSend : null,
+                    );
+                  },
+                ),
+            ],
+          ),
         ),
       ),
-      tilePadding: EdgeInsets.zero,
-      childrenPadding: const EdgeInsets.only(bottom: 6),
-      shape: const Border(),
-      collapsedShape: const Border(),
-      children: [
-        Align(
-          alignment: Alignment.centerLeft,
-          child: reasoningText,
-        ),
-      ],
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+void _copyText(BuildContext context, String text) {
+  Clipboard.setData(ClipboardData(text: text));
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(const SnackBar(content: Text('Copied to clipboard')));
 }
 
 class _MessageBubble extends StatelessWidget {
@@ -378,48 +593,703 @@ class _MessageBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isUser = message.role == ChatRole.user;
+    return message.role == ChatRole.user
+        ? _UserBubble(message: message)
+        : _AssistantBubble(message: message);
+  }
+}
+
+class _UserBubble extends StatelessWidget {
+  const _UserBubble({required this.message});
+
+  final UiMessage message;
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.85,
+      alignment: Alignment.centerRight,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: GestureDetector(
+          onLongPress: () => _copyText(context, message.content),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.of(context).size.width * 0.82,
+            ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    scheme.primary,
+                    Color.lerp(scheme.primary, scheme.tertiary, 0.35) ??
+                        scheme.primary,
+                  ],
+                ),
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(20),
+                  topRight: Radius.circular(20),
+                  bottomLeft: Radius.circular(20),
+                  bottomRight: Radius.circular(6),
+                ),
+              ),
+              child: SelectableText(
+                message.content,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onPrimary,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ),
         ),
-        decoration: BoxDecoration(
-          color: isUser
-              ? theme.colorScheme.primaryContainer
-              : theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: isUser
-            ? SelectableText(message.content)
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (message.reasoning.isNotEmpty)
-                    _ReasoningView(message: message),
-                  if (message.content.isNotEmpty)
-                    MarkdownBody(
-                      data: message.content,
-                      selectable: true,
-                    )
-                  else if (message.isStreaming && message.reasoning.isEmpty)
-                    const Text('…'),
-                  if (message.isStreaming)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 6),
-                      child: SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
+      ),
+    );
+  }
+}
+
+class _AssistantBubble extends StatelessWidget {
+  const _AssistantBubble({required this.message});
+
+  final UiMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            margin: const EdgeInsets.only(top: 2),
+            decoration: BoxDecoration(
+              color: scheme.secondaryContainer,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              Icons.auto_awesome_rounded,
+              size: 15,
+              color: scheme.onSecondaryContainer,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (message.reasoning.isNotEmpty)
+                  _ReasoningPanel(message: message),
+                if (message.content.isNotEmpty)
+                  MarkdownBody(
+                    data: message.content,
+                    selectable: true,
+                    styleSheet: AppTheme.markdownStyleSheet(context),
+                  )
+                else if (message.isStreaming && message.reasoning.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 6),
+                    child: _TypingDots(),
+                  ),
+                if (message.isStreaming &&
+                    message.content.isNotEmpty &&
+                    message.reasoning.isNotEmpty)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 4),
+                    child: _TypingDots(),
+                  ),
+                if (!message.isStreaming && message.content.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _MiniAction(
+                          icon: Icons.copy_rounded,
+                          tooltip: 'Copy reply',
+                          onPressed: () => _copyText(context, message.content),
+                        ),
+                      ],
                     ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniAction extends StatelessWidget {
+  const _MiniAction({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      icon: Icon(icon, size: 16),
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.all(6),
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+      onPressed: onPressed,
+    );
+  }
+}
+
+/// The chain-of-thought attached to an assistant message.
+///
+/// While the model is still only thinking (streaming, no reply text yet)
+/// the reasoning is shown live under a "Thinking…" label — otherwise a
+/// reasoning model looks hung. Once it's a finished artifact (or the reply
+/// has started) it collapses into a "Thinking" tile the user can expand.
+class _ReasoningPanel extends StatefulWidget {
+  const _ReasoningPanel({required this.message});
+
+  final UiMessage message;
+
+  @override
+  State<_ReasoningPanel> createState() => _ReasoningPanelState();
+}
+
+class _ReasoningPanelState extends State<_ReasoningPanel> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final message = widget.message;
+    final live = message.isStreaming && message.content.isEmpty;
+    final reasoningStyle = theme.textTheme.bodySmall?.copyWith(
+      color: scheme.onSurfaceVariant,
+      fontStyle: FontStyle.italic,
+      height: 1.45,
+    );
+
+    final body = SelectableText(message.reasoning, style: reasoningStyle);
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            onTap: live ? null : () => setState(() => _expanded = !_expanded),
+            child: Row(
+              children: [
+                Icon(Icons.psychology_outlined,
+                    size: 16, color: scheme.onSurfaceVariant),
+                const SizedBox(width: 6),
+                Text(
+                  live ? 'Thinking…' : 'Thinking',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const Spacer(),
+                if (live)
+                  const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(strokeWidth: 1.6),
+                  )
+                else
+                  Icon(
+                    _expanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 18,
+                    color: scheme.onSurfaceVariant,
+                  ),
+              ],
+            ),
+          ),
+          if (live || _expanded)
+            Padding(
+              padding: const EdgeInsets.only(top: 8, left: 2, right: 4),
+              child: live
+                  ? ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 200),
+                      child: SingleChildScrollView(child: body),
+                    )
+                  : body,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TypingDots extends StatefulWidget {
+  const _TypingDots();
+
+  @override
+  State<_TypingDots> createState() => _TypingDotsState();
+}
+
+class _TypingDotsState extends State<_TypingDots>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1000),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.onSurfaceVariant;
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < 3; i++)
+              Padding(
+                padding: EdgeInsets.only(right: i == 2 ? 0 : 4),
+                child: Opacity(
+                  opacity: 0.3 +
+                      0.7 *
+                          ((math.sin(_controller.value * 2 * math.pi -
+                                      i * 0.9) +
+                                  1) /
+                              2),
+                  child: Container(
+                    width: 6,
+                    height: 6,
+                    decoration:
+                        BoxDecoration(color: color, shape: BoxShape.circle),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Model picker sheet
+// ---------------------------------------------------------------------------
+
+class _ModelPickerSheet extends ConsumerStatefulWidget {
+  const _ModelPickerSheet();
+
+  @override
+  ConsumerState<_ModelPickerSheet> createState() => _ModelPickerSheetState();
+}
+
+class _ModelPickerSheetState extends ConsumerState<_ModelPickerSheet> {
+  @override
+  Widget build(BuildContext context) {
+    final models = ref.watch(serverModelsProvider);
+    final settings = ref.watch(settingsProvider);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.7,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Select model', style: theme.textTheme.titleLarge),
+                        const SizedBox(height: 2),
+                        Text(
+                          settings.baseUrl,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.refresh_rounded),
+                    tooltip: 'Refresh model list',
+                    onPressed: models.isLoading
+                        ? null
+                        : () =>
+                            ref.read(serverModelsProvider.notifier).refresh(),
+                  ),
                 ],
               ),
+            ),
+            if (models.isLoading && models.models.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (models.error != null && models.models.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Could not reach your server',
+                        style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 6),
+                    Text(
+                      models.error!,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.tonal(
+                      onPressed: () =>
+                          ref.read(serverModelsProvider.notifier).refresh(),
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              )
+            else if (models.models.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                child: Text(
+                  'No models reported by the server. Load a model in LM Studio, '
+                  'then refresh.',
+                  style: theme.textTheme.bodyMedium
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              )
+            else
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+                  itemCount: models.models.length,
+                  itemBuilder: (context, i) {
+                    final model = models.models[i];
+                    final active = model.id == models.activeModelId;
+                    return ListTile(
+                      leading: Icon(
+                        active
+                            ? Icons.radio_button_checked_rounded
+                            : Icons.radio_button_off_rounded,
+                        color:
+                            active ? scheme.primary : scheme.onSurfaceVariant,
+                      ),
+                      title: Text(
+                        model.id,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      selected: active,
+                      onTap: () async {
+                        await ref
+                            .read(serverModelsProvider.notifier)
+                            .select(model);
+                        if (context.mounted) Navigator.of(context).pop();
+                      },
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// History & search sheet
+// ---------------------------------------------------------------------------
+
+class _HistorySheet extends ConsumerStatefulWidget {
+  const _HistorySheet();
+
+  @override
+  ConsumerState<_HistorySheet> createState() => _HistorySheetState();
+}
+
+class _HistorySheetState extends ConsumerState<_HistorySheet> {
+  final _query = TextEditingController();
+  Timer? _debounce;
+  String _searchTerm = '';
+  Future<List<Message>>? _results;
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _query.dispose();
+    super.dispose();
+  }
+
+  void _onQueryChanged(String value) {
+    _debounce?.cancel();
+    final trimmed = value.trim();
+    _debounce = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      setState(() {
+        _searchTerm = trimmed;
+        _results = trimmed.isEmpty
+            ? null
+            : ref.read(chatDbProvider).searchMessages(trimmed);
+      });
+    });
+    if (trimmed.isEmpty && _searchTerm.isNotEmpty) {
+      setState(() {
+        _searchTerm = '';
+        _results = null;
+      });
+    }
+  }
+
+  Future<void> _confirmDelete(Conversation c) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete conversation?'),
+        content: Text(
+          '"${c.title}" and all of its messages will be permanently deleted '
+          'from this device.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await ref.read(chatControllerProvider.notifier).deleteConversation(c.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('Conversation deleted')));
+  }
+
+  void _openConversation(int id) {
+    Navigator.of(context).pop();
+    ref.read(chatControllerProvider.notifier).loadConversation(id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final db = ref.read(chatDbProvider);
+    final activeId = ref.watch(chatControllerProvider).conversationId;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return SizedBox(
+      height: MediaQuery.of(context).size.height * 0.72,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text('History', style: theme.textTheme.titleLarge),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: TextField(
+              controller: _query,
+              onChanged: _onQueryChanged,
+              decoration: const InputDecoration(
+                hintText: 'Search messages…',
+                prefixIcon: Icon(Icons.search_rounded),
+              ),
+            ),
+          ),
+          Expanded(
+            child: _searchTerm.isNotEmpty
+                ? FutureBuilder<List<Message>>(
+                    future: _results,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState != ConnectionState.done) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      final results = snapshot.data ?? const <Message>[];
+                      if (results.isEmpty) {
+                        return _SheetEmpty(
+                          icon: Icons.search_off_rounded,
+                          title: 'No matches',
+                          subtitle: 'No saved message contains "$_searchTerm".',
+                        );
+                      }
+                      return ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                        itemCount: results.length,
+                        itemBuilder: (context, i) {
+                          final m = results[i];
+                          final isUser = m.role == 'user';
+                          return ListTile(
+                            leading: Icon(
+                              isUser
+                                  ? Icons.person_outline_rounded
+                                  : Icons.auto_awesome_rounded,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            title: Text(
+                              m.content,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              '${isUser ? 'You' : 'Assistant'} · '
+                              '${formatRelativeTime(m.createdAt)}',
+                            ),
+                            onTap: () => _openConversation(m.conversationId),
+                          );
+                        },
+                      );
+                    },
+                  )
+                : StreamBuilder<List<Conversation>>(
+                    stream: db.watchConversations(),
+                    builder: (context, snapshot) {
+                      final conversations =
+                          snapshot.data ?? const <Conversation>[];
+                      if (conversations.isEmpty) {
+                        return const _SheetEmpty(
+                          icon: Icons.chat_bubble_outline_rounded,
+                          title: 'No conversations yet',
+                          subtitle:
+                              'Send your first message and it will show up here.',
+                        );
+                      }
+                      return ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                        itemCount: conversations.length,
+                        itemBuilder: (context, i) {
+                          final c = conversations[i];
+                          final isActive = c.id == activeId;
+                          return ListTile(
+                            leading: Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: isActive
+                                    ? scheme.primaryContainer
+                                    : scheme.surfaceContainerHighest,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                Icons.chat_bubble_outline_rounded,
+                                size: 18,
+                                color: isActive
+                                    ? scheme.onPrimaryContainer
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            title: Text(
+                              c.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              isActive
+                                  ? 'Current · ${formatRelativeTime(c.updatedAt)}'
+                                  : formatRelativeTime(c.updatedAt),
+                            ),
+                            selected: isActive,
+                            trailing: IconButton(
+                              icon: const Icon(Icons.delete_outline_rounded),
+                              tooltip: 'Delete conversation',
+                              onPressed: () => _confirmDelete(c),
+                            ),
+                            onTap: () => _openConversation(c.id),
+                          );
+                        },
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SheetEmpty extends StatelessWidget {
+  const _SheetEmpty({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 40, color: scheme.onSurfaceVariant),
+            const SizedBox(height: 12),
+            Text(title, style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

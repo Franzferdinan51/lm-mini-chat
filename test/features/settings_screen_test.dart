@@ -1,0 +1,135 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:lm_mini_chat/services/model_service.dart';
+import 'package:lm_mini_chat/state/providers.dart';
+
+import '../helpers.dart';
+import '../widget_helpers.dart';
+
+void main() {
+  setUp(enableSecureStorageMock);
+
+  testWidgets('renders all sections with defaults', (tester) async {
+    final container = await pumpSettingsScreen(tester);
+    expect(find.text('Server'), findsWidgets);
+    expect(find.text('Generation'), findsOneWidget);
+    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Privacy by design'), findsOneWidget);
+    expect(find.text('Test connection'), findsOneWidget);
+    final settings = container.read(settingsProvider);
+    expect(settings.baseUrl, kDefaultBaseUrl);
+    expect(find.byType(Slider), findsNWidgets(4));
+  });
+
+  testWidgets('invalid URL shows validation error and is not saved',
+      (tester) async {
+    final container = await pumpSettingsScreen(tester);
+    final urlField = find.byType(TextField).first;
+
+    await tester.enterText(urlField, 'not-a-url');
+    await tester.pump();
+    expect(find.text('Enter a valid http:// or https:// URL'), findsOneWidget);
+    expect(container.read(settingsProvider).baseUrl, kDefaultBaseUrl);
+
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(container.read(settingsProvider).baseUrl, kDefaultBaseUrl);
+
+    await tester.enterText(urlField, 'http://192.168.1.20:1234/v1');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Enter a valid http:// or https:// URL'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(container.read(settingsProvider).baseUrl,
+        'http://192.168.1.20:1234/v1');
+  });
+
+  testWidgets('API key is obscured and the visibility toggle reveals it',
+      (tester) async {
+    final container = await pumpSettingsScreen(tester);
+    final keyField = find.byType(TextField).at(1);
+    expect(tester.widget<TextField>(keyField).obscureText, isTrue);
+
+    await tester.tap(find.byTooltip('Show API key'));
+    await tester.pump();
+    expect(tester.widget<TextField>(keyField).obscureText, isFalse);
+
+    await tester.enterText(keyField, 'sk-test');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(container.read(settingsProvider).apiKey, 'sk-test');
+  });
+
+  testWidgets('test connection reports Reachable for a healthy server',
+      (tester) async {
+    final stub = StubHttpClient((_) async => http.StreamedResponse(
+          Stream.value(utf8.encode(jsonEncode({
+            'data': [
+              {'id': 'model-a'}
+            ]
+          }))),
+          200,
+        ));
+    final container = await pumpSettingsScreen(
+      tester,
+      extra: [
+        modelServiceProvider.overrideWithValue(ModelService(client: stub))
+      ],
+    );
+
+    await tester.tap(find.text('Test connection'));
+    await tester.pumpAndSettle();
+    expect(find.text('Reachable'), findsOneWidget);
+    expect(stub.requests, hasLength(1));
+    expect(
+        stub.requests.first.url.toString(), 'http://localhost:1234/v1/models');
+    expect(container.read(settingsProvider).baseUrl, kDefaultBaseUrl);
+  });
+
+  testWidgets('test connection reports Unreachable for a failing server',
+      (tester) async {
+    final stub = StubHttpClient((_) async => http.StreamedResponse(
+          Stream.value(utf8.encode('down')),
+          503,
+        ));
+    await pumpSettingsScreen(
+      tester,
+      extra: [
+        modelServiceProvider.overrideWithValue(ModelService(client: stub))
+      ],
+    );
+
+    await tester.tap(find.text('Test connection'));
+    await tester.pumpAndSettle();
+    expect(find.text('Unreachable'), findsOneWidget);
+  });
+
+  testWidgets('generation sliders update params and Reset restores defaults',
+      (tester) async {
+    final container = await pumpSettingsScreen(tester);
+    final temperature = tester.widget<Slider>(find.byType(Slider).first);
+    temperature.onChanged!(1.5);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(container.read(settingsProvider).params.temperature, 1.5);
+    expect(find.text('Reset'), findsOneWidget);
+
+    await tester.tap(find.text('Reset'));
+    await tester.pump();
+    final params = container.read(settingsProvider).params;
+    expect(params.temperature, 0.7);
+    expect(params.topP, 0.95);
+    expect(params.topK, 40);
+    expect(params.maxTokens, 1024);
+    expect(find.text('Reset'), findsNothing);
+  });
+
+  testWidgets('theme segmented button switches theme mode', (tester) async {
+    final container = await pumpSettingsScreen(tester);
+    await tester.tap(find.text('Dark'));
+    await tester.pump();
+    expect(container.read(settingsProvider).themeMode, ThemeMode.dark);
+  });
+}

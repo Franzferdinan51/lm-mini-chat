@@ -62,7 +62,7 @@ class ChatState {
       messages: messages ?? this.messages,
       systemPrompt: systemPrompt ?? this.systemPrompt,
       isGenerating: isGenerating ?? this.isGenerating,
-      error: clearError ? null : (error ?? this.error),
+      error: error ?? (clearError ? null : this.error),
     );
   }
 }
@@ -81,13 +81,27 @@ class ChatController extends StateNotifier<ChatState> {
   /// not touch current state.
   int _opId = 0;
 
+  /// The operation currently writing its finished reply to the DB. Lets
+  /// [stop] avoid persisting the same partial reply twice if the user hits
+  /// Stop while the completion is already being saved.
+  int? _persistingOp;
+
+  Timer? _promptDebounce;
+
   void setSystemPrompt(String value) {
+    if (state.systemPrompt == value) return;
     state = state.copyWith(systemPrompt: value);
     // Persist edits against the open conversation so reopening it later
     // restores the prompt (it is stored per conversation in the DB).
+    // Debounced: one DB write per pause in typing instead of one per key,
+    // and the captured id means switching conversations mid-typing still
+    // saves the edit to the conversation it was typed for.
     final id = state.conversationId;
+    _promptDebounce?.cancel();
     if (id != null) {
-      unawaited(_persistSystemPrompt(id, value));
+      _promptDebounce = Timer(const Duration(milliseconds: 350), () {
+        if (mounted) unawaited(_persistSystemPrompt(id, value));
+      });
     }
   }
 
@@ -126,21 +140,27 @@ class ChatController extends StateNotifier<ChatState> {
   Future<void> loadConversation(int id) async {
     _abandonInFlight();
     final op = _opId;
-    final db = _ref.read(chatDbProvider);
-    final rows = await db.getMessages(id);
-    final conversation = await db.getConversation(id);
-    if (!mounted || op != _opId) return; // superseded while loading
-    state = ChatState(
-      conversationId: id,
-      messages: rows
-          .map((r) => UiMessage(
-                role: ChatRoleWire.fromWire(r.role),
-                content: r.content,
-                reasoning: r.reasoning ?? '',
-              ))
-          .toList(),
-      systemPrompt: conversation?.systemPrompt ?? '',
-    );
+    try {
+      final db = _ref.read(chatDbProvider);
+      final rows = await db.getMessages(id);
+      final conversation = await db.getConversation(id);
+      if (!mounted || op != _opId) return; // superseded while loading
+      state = ChatState(
+        conversationId: id,
+        messages: rows
+            .map((r) => UiMessage(
+                  role: ChatRoleWire.fromWire(r.role),
+                  content: r.content,
+                  reasoning: r.reasoning ?? '',
+                ))
+            .toList(),
+        systemPrompt: conversation?.systemPrompt ?? '',
+      );
+    } catch (e) {
+      if (mounted && op == _opId) {
+        state = state.copyWith(error: 'Could not open the conversation: $e');
+      }
+    }
   }
 
   /// Delete a conversation (and, via ON DELETE CASCADE, its messages).
@@ -151,7 +171,13 @@ class ChatController extends StateNotifier<ChatState> {
       _abandonInFlight();
       state = const ChatState();
     }
-    await _ref.read(chatDbProvider).deleteConversation(id);
+    try {
+      await _ref.read(chatDbProvider).deleteConversation(id);
+    } catch (e) {
+      if (mounted && state.conversationId == id) {
+        state = state.copyWith(error: 'Could not delete the conversation: $e');
+      }
+    }
   }
 
   /// Send [rawText]. Returns true when the message was accepted (persisted
@@ -226,14 +252,28 @@ class ChatController extends StateNotifier<ChatState> {
     ];
 
     final engine = _ref.read(engineProvider);
-    await engine.loadModel(active.toModelInfo());
+    try {
+      await engine.loadModel(active.toModelInfo());
+    } catch (e) {
+      if (mounted && op == _opId) {
+        state = state.copyWith(
+          isGenerating: false,
+          error: e is InferenceException
+              ? e.message
+              : 'Could not select the model: $e',
+        );
+      }
+      // The user message was already persisted above, so it was accepted.
+      return true;
+    }
     if (!mounted || op != _opId) return true;
 
     // Placeholder assistant bubble that tokens stream into.
     state = state.copyWith(
       messages: [
         ...state.messages,
-        const UiMessage(role: ChatRole.assistant, content: '', isStreaming: true),
+        const UiMessage(
+            role: ChatRole.assistant, content: '', isStreaming: true),
       ],
     );
 
@@ -244,43 +284,59 @@ class ChatController extends StateNotifier<ChatState> {
     final contentBuffer = StringBuffer();
     final reasoningBuffer = StringBuffer();
 
-    _subscription = engine.generate(request).listen(
-      (event) {
-        if (op != _opId) return;
-        switch (event) {
-          case ContentEvent(:final text):
-            contentBuffer.write(text);
-          case ReasoningEvent(:final text):
-            reasoningBuffer.write(text);
-        }
-        final messages = [...state.messages];
-        if (messages.isNotEmpty && messages.last.isStreaming) {
-          messages[messages.length - 1] = messages.last.copyWith(
-            content: contentBuffer.toString(),
-            reasoning: reasoningBuffer.toString(),
-          );
-          state = state.copyWith(messages: messages);
-        }
-      },
-      onError: (Object e) {
-        unawaited(_finishGeneration(
-          op,
-          cid,
-          contentBuffer.toString(),
-          reasoningBuffer.toString(),
-          error: e is InferenceException ? e.message : 'Generation failed: $e',
-        ));
-      },
-      onDone: () {
-        unawaited(_finishGeneration(
-          op,
-          cid,
-          contentBuffer.toString(),
-          reasoningBuffer.toString(),
-        ));
-      },
-      cancelOnError: true,
-    );
+    late final StreamSubscription<EngineEvent> subscription;
+    try {
+      subscription = engine.generate(request).listen(
+        (event) {
+          if (op != _opId) return;
+          switch (event) {
+            case ContentEvent(:final text):
+              contentBuffer.write(text);
+            case ReasoningEvent(:final text):
+              reasoningBuffer.write(text);
+          }
+          final messages = [...state.messages];
+          if (messages.isNotEmpty && messages.last.isStreaming) {
+            messages[messages.length - 1] = messages.last.copyWith(
+              content: contentBuffer.toString(),
+              reasoning: reasoningBuffer.toString(),
+            );
+            state = state.copyWith(messages: messages);
+          }
+        },
+        onError: (Object e) {
+          unawaited(_finishGeneration(
+            op,
+            cid,
+            contentBuffer.toString(),
+            reasoningBuffer.toString(),
+            error:
+                e is InferenceException ? e.message : 'Generation failed: $e',
+          ));
+        },
+        onDone: () {
+          unawaited(_finishGeneration(
+            op,
+            cid,
+            contentBuffer.toString(),
+            reasoningBuffer.toString(),
+          ));
+        },
+        cancelOnError: true,
+      );
+    } catch (e) {
+      // A synchronous throw from the engine must not leave the send stuck
+      // in generating state.
+      await _finishGeneration(
+        op,
+        cid,
+        contentBuffer.toString(),
+        reasoningBuffer.toString(),
+        error: e is InferenceException ? e.message : 'Generation failed: $e',
+      );
+      return true;
+    }
+    _subscription = subscription;
     return true;
   }
 
@@ -294,12 +350,18 @@ class ChatController extends StateNotifier<ChatState> {
     String reasoning, {
     String? error,
   }) async {
+    // Bail before writing anything if the operation was already superseded
+    // (stop / conversation switch), so a stale completion can never append
+    // a duplicate reply to history.
+    if (!mounted || op != _opId) return;
     var persistError = error;
     if (content.isNotEmpty || reasoning.isNotEmpty) {
       // A reasoning-only reply (thinking but no final text — happens when
       // a reasoning model is stopped by its token cap mid-thought) is
       // still a real reply and is persisted as such.
+      _persistingOp = op;
       final ok = await _persistAssistant(conversationId, content, reasoning);
+      if (_persistingOp == op) _persistingOp = null;
       if (!ok && persistError == null) {
         persistError = 'The reply could not be saved to chat history.';
       }
@@ -309,9 +371,9 @@ class ChatController extends StateNotifier<ChatState> {
 
     final messages = [...state.messages];
     if (messages.isNotEmpty && messages.last.isStreaming) {
-      if (content.isEmpty && reasoning.isEmpty && error != null) {
-        // A failed generation with zero output of either kind must not
-        // leave an empty assistant bubble behind in the visible history.
+      if (content.isEmpty && reasoning.isEmpty) {
+        // Zero output (failed or empty completion) must never leave an
+        // empty assistant bubble behind in the visible history.
         messages.removeLast();
       } else {
         messages[messages.length - 1] = messages.last.copyWith(
@@ -325,6 +387,7 @@ class ChatController extends StateNotifier<ChatState> {
       messages: messages,
       isGenerating: false,
       error: persistError,
+      clearError: persistError == null,
     );
   }
 
@@ -355,6 +418,9 @@ class ChatController extends StateNotifier<ChatState> {
   /// stream subscription closes the HTTP request, which is what tells the
   /// server to stop. Partial output is kept and persisted.
   void stop() {
+    // If the completion is already being persisted, let it own the single
+    // assistant row; stop only finalizes the visible bubble.
+    final finishInFlight = _persistingOp == _opId;
     // Invalidate the pending completion handlers first: cancelling the
     // subscription must not let a late onDone/onError finalize twice.
     _opId++;
@@ -379,7 +445,7 @@ class ChatController extends StateNotifier<ChatState> {
     }
     state = state.copyWith(messages: messages, isGenerating: false);
     final id = state.conversationId;
-    if (id != null && partial != null) {
+    if (id != null && partial != null && !finishInFlight) {
       unawaited(_persistPartial(id, partial, partialReasoning));
     }
   }
@@ -399,12 +465,12 @@ class ChatController extends StateNotifier<ChatState> {
 
   @override
   void dispose() {
+    _promptDebounce?.cancel();
     _subscription?.cancel();
     super.dispose();
   }
 }
 
-final chatControllerProvider =
-    StateNotifierProvider<ChatController, ChatState>(
+final chatControllerProvider = StateNotifierProvider<ChatController, ChatState>(
   (ref) => ChatController(ref),
 );

@@ -308,6 +308,69 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 }
 
+/// The chain-of-thought attached to an assistant message.
+///
+/// While the model is still only thinking (streaming, no reply text yet)
+/// the reasoning is shown live under a "Thinking…" label — otherwise a
+/// reasoning model looks hung. Once it's a finished artifact (or the
+/// reply has started) it collapses into a "Thinking" tile the user can
+/// expand.
+class _ReasoningView extends StatelessWidget {
+  const _ReasoningView({required this.message});
+
+  final UiMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final reasoningText = SelectableText(
+      message.reasoning,
+      style: theme.textTheme.bodySmall?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+        fontStyle: FontStyle.italic,
+      ),
+    );
+    final showLive = message.isStreaming && message.content.isEmpty;
+    if (showLive) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Thinking…',
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 2),
+            reasoningText,
+          ],
+        ),
+      );
+    }
+    return ExpansionTile(
+      title: Text(
+        'Thinking',
+        style: theme.textTheme.labelMedium?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: const EdgeInsets.only(bottom: 6),
+      shape: const Border(),
+      collapsedShape: const Border(),
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: reasoningText,
+        ),
+      ],
+    );
+  }
+}
+
 class _MessageBubble extends StatelessWidget {
   const _MessageBubble({required this.message});
 
@@ -337,13 +400,15 @@ class _MessageBubble extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (message.content.isEmpty && message.isStreaming)
-                    const Text('…')
-                  else
+                  if (message.reasoning.isNotEmpty)
+                    _ReasoningView(message: message),
+                  if (message.content.isNotEmpty)
                     MarkdownBody(
                       data: message.content,
                       selectable: true,
-                    ),
+                    )
+                  else if (message.isStreaming && message.reasoning.isEmpty)
+                    const Text('…'),
                   if (message.isStreaming)
                     const Padding(
                       padding: EdgeInsets.only(top: 6),

@@ -38,7 +38,7 @@ void main() {
     final engine = RemoteEngine(baseUrl: baseUrl);
     await engine.loadModel(chatModel.toModelInfo());
 
-    final tokens = await engine
+    final events = await engine
         .generate(
           const ChatRequest(
             messages: [
@@ -56,7 +56,26 @@ void main() {
         .timeout(const Duration(seconds: 120))
         .toList();
 
-    final text = tokens.join().trim();
-    expect(text, isNotEmpty, reason: 'stream produced no tokens');
+    expect(events, isNotEmpty, reason: 'stream produced no events');
+
+    final text = events
+        .whereType<ContentEvent>()
+        .map((e) => e.text)
+        .join()
+        .trim();
+    final reasoning = events
+        .whereType<ReasoningEvent>()
+        .map((e) => e.text)
+        .join()
+        .trim();
+
+    // Reasoning is model-dependent — a non-reasoning model emits none —
+    // so its arrival is a bonus signal, never a hard requirement.
+    expect(
+      reasoning.isNotEmpty || text.isNotEmpty,
+      isTrue,
+      reason: 'stream produced neither reasoning nor content',
+    );
+    expect(text, isNotEmpty, reason: 'stream produced no content tokens');
   });
 }

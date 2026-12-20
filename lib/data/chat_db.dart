@@ -28,6 +28,11 @@ class Messages extends Table {
       integer().references(Conversations, #id, onDelete: KeyAction.cascade)();
   TextColumn get role => text()(); // 'system' | 'user' | 'assistant'
   TextColumn get content => text()();
+
+  /// Chain-of-thought streamed alongside an assistant reply (reasoning
+  /// models only). Null for user/system messages and non-reasoning models.
+  /// Added in schema v2.
+  TextColumn get reasoning => text().nullable()();
   DateTimeColumn get createdAt => dateTime()();
 }
 
@@ -42,12 +47,18 @@ class ChatDb extends _$ChatDb {
   ChatDb.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onCreate: (m) async {
           await m.createAll();
+        },
+        onUpgrade: (m, from, to) async {
+          if (from < 2) {
+            // v2: assistant messages gain a nullable reasoning column.
+            await m.addColumn(messages, messages.reasoning);
+          }
         },
         beforeOpen: (details) async {
           // SQLite does not enforce foreign keys unless asked, per
@@ -144,12 +155,14 @@ class ChatDb extends _$ChatDb {
     required int conversationId,
     required String role,
     required String content,
+    String? reasoning,
   }) {
     return into(messages).insert(
       MessagesCompanion.insert(
         conversationId: conversationId,
         role: role,
         content: content,
+        reasoning: Value(reasoning),
         createdAt: DateTime.now(),
       ),
     );

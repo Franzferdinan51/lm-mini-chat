@@ -109,6 +109,35 @@ class ChatRequest {
   final GenerationParams params;
 }
 
+/// One piece of a streamed generation, as emitted by
+/// [InferenceEngine.generate].
+///
+/// Reasoning models stream their chain-of-thought separately from the
+/// actual reply: [ReasoningEvent] carries thinking fragments,
+/// [ContentEvent] carries reply fragments. Concatenating every
+/// [ContentEvent.text] gives the full reply; concatenating every
+/// [ReasoningEvent.text] gives the full thinking. Keeping the two apart
+/// lets the UI render thinking collapsed instead of mixing it into the
+/// reply.
+sealed class EngineEvent {
+  const EngineEvent();
+}
+
+/// A fragment of the model's actual reply.
+final class ContentEvent extends EngineEvent {
+  const ContentEvent(this.text);
+
+  final String text;
+}
+
+/// A fragment of the model's reasoning / chain-of-thought. Only reasoning
+/// models produce these; other models emit [ContentEvent]s only.
+final class ReasoningEvent extends EngineEvent {
+  const ReasoningEvent(this.text);
+
+  final String text;
+}
+
 /// Raised for any engine-level failure (network, server, native, parse).
 /// UI code catches this and shows [message] verbatim.
 class InferenceException implements Exception {
@@ -135,11 +164,12 @@ abstract class InferenceEngine {
   /// model_service.dart).
   Future<void> loadModel(ModelInfo model);
 
-  /// Generate a reply for [request], yielding decoded token fragments as
-  /// they arrive. Concatenating every fragment gives the full reply.
-  /// Cancelling the subscription must stop generation where the backend
-  /// supports it.
-  Stream<String> generate(ChatRequest request);
+  /// Generate a reply for [request], yielding [EngineEvent]s as they
+  /// arrive: [ContentEvent]s for the reply itself and [ReasoningEvent]s
+  /// for any chain-of-thought the model streams ahead of (or alongside)
+  /// it. Cancelling the subscription must stop generation where the
+  /// backend supports it.
+  Stream<EngineEvent> generate(ChatRequest request);
 
   /// Release the current model. The engine stays usable afterwards.
   Future<void> unload();

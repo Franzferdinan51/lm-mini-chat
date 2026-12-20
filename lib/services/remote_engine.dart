@@ -10,7 +10,10 @@ import 'inference_engine.dart';
 ///
 /// Talks to `POST {baseUrl}/chat/completions` with `stream: true` and parses
 /// the Server-Sent Events stream (`data: {...}` events separated by blank
-/// lines, terminated by `data: [DONE]`).
+/// lines, terminated by `data: [DONE]`). Both `delta.content` and
+/// `delta.reasoning_content` are surfaced, as [ContentEvent] and
+/// [ReasoningEvent] respectively, so reasoning models show their thinking
+/// instead of appearing silent until the reply starts.
 ///
 /// Privacy note: this engine only ever connects to the base URL the user
 /// configured in Settings. There is no default cloud endpoint and no
@@ -73,11 +76,11 @@ class RemoteEngine implements InferenceEngine {
   }
 
   @override
-  Stream<String> generate(ChatRequest request) {
+  Stream<EngineEvent> generate(ChatRequest request) {
     // A StreamController (rather than async*) so cancellation can actually
     // interrupt the in-flight HTTP request: onCancel closes the
     // per-generation client, which aborts the socket.
-    late final StreamController<String> controller;
+    late final StreamController<EngineEvent> controller;
     http.Client? generationClient;
     var cancelled = false;
 
@@ -160,9 +163,13 @@ class RemoteEngine implements InferenceEngine {
           eventData.clear();
           final event = _parseSsePayload(payload);
           if (event.done || event.finished) sawCompletion = true;
+          final reasoning = event.reasoning;
+          if (reasoning is String && reasoning.isNotEmpty) {
+            controller.add(ReasoningEvent(reasoning));
+          }
           final token = event.token;
           if (token is String && token.isNotEmpty) {
-            controller.add(token);
+            controller.add(ContentEvent(token));
           }
         }
 
@@ -205,7 +212,7 @@ class RemoteEngine implements InferenceEngine {
       }
     }
 
-    controller = StreamController<String>(
+    controller = StreamController<EngineEvent>(
       onListen: () {
         unawaited(run());
       },
@@ -223,21 +230,27 @@ class RemoteEngine implements InferenceEngine {
     return controller.stream;
   }
 
-  /// Parsed result of one SSE event payload.
-  ({String? token, bool done, bool finished}) _parseSsePayload(String payload) {
+  /// Parsed result of one SSE event payload: the reply fragment ([token]),
+  /// the reasoning fragment ([reasoning]), and the completion markers.
+  ({String? token, String? reasoning, bool done, bool finished})
+      _parseSsePayload(String payload) {
     final trimmed = payload.trim();
-    if (trimmed == '[DONE]') return (token: null, done: true, finished: false);
-    if (trimmed.isEmpty) return (token: null, done: false, finished: false);
+    if (trimmed == '[DONE]') {
+      return (token: null, reasoning: null, done: true, finished: false);
+    }
+    if (trimmed.isEmpty) {
+      return (token: null, reasoning: null, done: false, finished: false);
+    }
 
     final Object? decoded;
     try {
       decoded = jsonDecode(trimmed);
     } on FormatException {
       // A malformed chunk should not kill the whole reply; skip it.
-      return (token: null, done: false, finished: false);
+      return (token: null, reasoning: null, done: false, finished: false);
     }
     if (decoded is! Map<String, dynamic>) {
-      return (token: null, done: false, finished: false);
+      return (token: null, reasoning: null, done: false, finished: false);
     }
 
     // Surface server-side stream errors (some servers send them in-band).
@@ -251,29 +264,40 @@ class RemoteEngine implements InferenceEngine {
 
     final choices = decoded['choices'];
     if (choices is! List || choices.isEmpty) {
-      return (token: null, done: false, finished: false);
+      return (token: null, reasoning: null, done: false, finished: false);
     }
     final first = choices.first;
     if (first is! Map<String, dynamic>) {
-      return (token: null, done: false, finished: false);
+      return (token: null, reasoning: null, done: false, finished: false);
     }
 
     // A non-null finish_reason marks the final chunk even when the server
     // omits the [DONE] sentinel afterwards.
     final finished = first['finish_reason'] != null;
 
-    // Chat completions stream `delta.content`; some servers also stream a
-    // plain `text` field (completions-style). Accept either.
+    // Chat completions stream `delta.content`; reasoning models also
+    // stream `delta.reasoning_content` (LM Studio / llama.cpp style).
+    // A single chunk can carry either or both, so read both before
+    // returning. Some servers instead stream a plain `text` field
+    // (completions-style) — accept that as content.
     final delta = first['delta'];
     if (delta is Map<String, dynamic>) {
       final content = delta['content'];
-      if (content is String) {
-        return (token: content, done: false, finished: finished);
+      final reasoning = delta['reasoning_content'];
+      if (content is String || reasoning is String) {
+        return (
+          token: content is String ? content : null,
+          reasoning: reasoning is String ? reasoning : null,
+          done: false,
+          finished: finished,
+        );
       }
     }
     final text = first['text'];
-    if (text is String) return (token: text, done: false, finished: finished);
-    return (token: null, done: false, finished: finished);
+    if (text is String) {
+      return (token: text, reasoning: null, done: false, finished: finished);
+    }
+    return (token: null, reasoning: null, done: false, finished: finished);
   }
 
   String _summarize(String body) {

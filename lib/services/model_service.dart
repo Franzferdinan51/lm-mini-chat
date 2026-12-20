@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -78,9 +79,20 @@ class ModelService {
       // Settings must surface as an InferenceException, not wedge callers
       // with an unhandled FormatException.
       final uri = Uri.parse('${_normalize(baseUrl)}/models');
-      response = await _client
-          .get(uri, headers: _headers(apiKey))
-          .timeout(timeout);
+      if (!uri.hasScheme || (uri.scheme != 'http' && uri.scheme != 'https')) {
+        throw const InferenceException(
+          'The endpoint must be an http:// or https:// URL.',
+        );
+      }
+      response =
+          await _client.get(uri, headers: _headers(apiKey)).timeout(timeout);
+    } on InferenceException {
+      rethrow;
+    } on TimeoutException catch (e) {
+      throw InferenceException(
+        'Timed out waiting for the server at $baseUrl.',
+        cause: e,
+      );
     } catch (e) {
       throw InferenceException(
         'Could not reach the server at $baseUrl.',

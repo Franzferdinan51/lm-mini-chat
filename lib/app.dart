@@ -5,11 +5,15 @@ import 'features/chat/chat_screen.dart';
 import 'features/models/models_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'state/providers.dart';
+import 'theme/app_theme.dart';
 
 /// Root widget: theme from [settingsProvider], three-tab shell
 /// (Chat / Models / Settings) with an [IndexedStack] so each tab keeps state.
 class LmMiniChatApp extends ConsumerWidget {
-  const LmMiniChatApp({super.key});
+  const LmMiniChatApp({super.key, this.initialIndex = 0});
+
+  /// Which tab opens first (0 = Chat, 1 = Models, 2 = Settings).
+  final int initialIndex;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -19,31 +23,24 @@ class LmMiniChatApp extends ConsumerWidget {
       title: 'LM Mini Chat',
       debugShowCheckedModeBanner: false,
       themeMode: settings.themeMode,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.teal,
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
-      home: const _HomeShell(),
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      home: _HomeShell(initialIndex: initialIndex),
     );
   }
 }
 
 class _HomeShell extends StatefulWidget {
-  const _HomeShell();
+  const _HomeShell({this.initialIndex = 0});
+
+  final int initialIndex;
 
   @override
   State<_HomeShell> createState() => _HomeShellState();
 }
 
 class _HomeShellState extends State<_HomeShell> {
-  int _index = 0;
+  late int _index = widget.initialIndex.clamp(0, _pages.length - 1);
 
   static const _pages = <Widget>[
     ChatScreen(),

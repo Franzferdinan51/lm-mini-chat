@@ -92,8 +92,9 @@ class SettingsController extends StateNotifier<SettingsState> {
 
       final cur = state;
       state = SettingsState(
-        baseUrl:
-            cur.baseUrl != start.baseUrl ? cur.baseUrl : (baseUrl ?? kDefaultBaseUrl),
+        baseUrl: cur.baseUrl != start.baseUrl
+            ? cur.baseUrl
+            : (baseUrl ?? kDefaultBaseUrl),
         apiKey: cur.apiKey != start.apiKey ? cur.apiKey : apiKey,
         params: identical(cur.params, start.params) ? loadedParams : cur.params,
         themeMode:
@@ -143,7 +144,7 @@ final settingsProvider =
 
 /// The one engine instance, kept configured from Settings. Only rebuilds
 /// when the endpoint or API key changes (not on param/theme edits).
-final engineProvider = Provider<RemoteEngine>((ref) {
+final engineProvider = Provider<InferenceEngine>((ref) {
   final (baseUrl, apiKey) =
       ref.watch(settingsProvider.select((s) => (s.baseUrl, s.apiKey)));
   final engine = RemoteEngine(baseUrl: baseUrl, apiKey: apiKey);
@@ -202,13 +203,15 @@ class ServerModelsState {
     String? error,
     bool clearError = false,
     String? activeModelId,
+    bool clearActiveModelId = false,
     Set<String>? loadingModelIds,
   }) {
     return ServerModelsState(
       models: models ?? this.models,
       isLoading: isLoading ?? this.isLoading,
       error: clearError ? null : (error ?? this.error),
-      activeModelId: activeModelId ?? this.activeModelId,
+      activeModelId:
+          clearActiveModelId ? null : (activeModelId ?? this.activeModelId),
       loadingModelIds: loadingModelIds ?? this.loadingModelIds,
     );
   }
@@ -221,7 +224,14 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
     // changes, refetch instead of showing the old server's models.
     _settingsSub = _ref.listen(
       settingsProvider.select((s) => (s.baseUrl, s.apiKey)),
-      (_, __) => unawaited(refresh()),
+      (_, __) {
+        // Never leave the previous server's models on screen while the new
+        // endpoint is being queried: they belong to a different server and
+        // selecting one would send a bogus model id.
+        _selectionMade = false;
+        state = const ServerModelsState();
+        unawaited(refresh());
+      },
     );
   }
 

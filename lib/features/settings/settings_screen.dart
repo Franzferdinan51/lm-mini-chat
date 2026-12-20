@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../services/inference_engine.dart';
 import '../../state/providers.dart';
 
 /// Settings: server endpoint + API key, a connection test, generation
@@ -17,10 +20,18 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late final TextEditingController _baseUrl;
   late final TextEditingController _apiKey;
-  bool _fieldsSeeded = false;
+
+  bool _urlTouched = false;
+  bool _keyTouched = false;
+  bool _obscureKey = true;
 
   bool _testing = false;
   bool? _testOk;
+
+  Timer? _urlDebounce;
+  Timer? _keyDebounce;
+  String? _pendingUrl;
+  String? _pendingKey;
 
   @override
   void initState() {
@@ -32,23 +43,74 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   @override
   void dispose() {
+    _urlDebounce?.cancel();
+    _keyDebounce?.cancel();
+    // Flush a debounced edit that has not hit storage yet.
+    final pendingUrl = _pendingUrl;
+    final pendingKey = _pendingKey;
+    if (pendingUrl != null) {
+      unawaited(ref.read(settingsProvider.notifier).setBaseUrl(pendingUrl));
+    }
+    if (pendingKey != null) {
+      unawaited(ref.read(settingsProvider.notifier).setApiKey(pendingKey));
+    }
     _baseUrl.dispose();
     _apiKey.dispose();
     super.dispose();
   }
 
-  /// Settings load from secure storage asynchronously; seed the text
-  /// fields once the stored values arrive (if they differ from defaults).
-  void _seedFields(SettingsState settings) {
-    if (_fieldsSeeded) return;
-    if (settings.baseUrl != kDefaultBaseUrl || settings.apiKey != null) {
-      _baseUrl.text = settings.baseUrl;
-      _apiKey.text = settings.apiKey ?? '';
-      _fieldsSeeded = true;
-    }
+  static bool _isValidUrl(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    return uri != null &&
+        uri.hasScheme &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+  }
+
+  void _onUrlChanged(String value) {
+    _urlTouched = true;
+    setState(() {});
+    _urlDebounce?.cancel();
+    final valid = _isValidUrl(value);
+    _pendingUrl = valid ? value.trim() : null;
+    if (!valid) return;
+    final save = value.trim();
+    _urlDebounce = Timer(const Duration(milliseconds: 450), () {
+      _pendingUrl = null;
+      ref.read(settingsProvider.notifier).setBaseUrl(save);
+    });
+  }
+
+  void _onKeyChanged(String value) {
+    _keyTouched = true;
+    _keyDebounce?.cancel();
+    _pendingKey = value.trim();
+    _keyDebounce = Timer(const Duration(milliseconds: 450), () {
+      _pendingKey = null;
+      ref.read(settingsProvider.notifier).setApiKey(value.trim());
+    });
+  }
+
+  Future<void> _flushUrl() async {
+    _urlDebounce?.cancel();
+    if (!_isValidUrl(_baseUrl.text)) return;
+    _pendingUrl = null;
+    await ref.read(settingsProvider.notifier).setBaseUrl(_baseUrl.text);
+  }
+
+  Future<void> _flushKey() async {
+    _keyDebounce?.cancel();
+    _pendingKey = null;
+    await ref.read(settingsProvider.notifier).setApiKey(_apiKey.text);
   }
 
   Future<void> _testConnection() async {
+    if (!_isValidUrl(_baseUrl.text)) {
+      setState(() => _testOk = false);
+      return;
+    }
     setState(() {
       _testing = true;
       _testOk = null;
@@ -57,9 +119,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     // follows must both run against the same configuration — otherwise a
     // successful test of a new endpoint would refresh the model list from
     // the previously saved one.
-    final settingsController = ref.read(settingsProvider.notifier);
-    await settingsController.setBaseUrl(_baseUrl.text);
-    await settingsController.setApiKey(_apiKey.text);
+    await _flushUrl();
+    await _flushKey();
     final settings = ref.read(settingsProvider);
     final ok = await ref.read(modelServiceProvider).ping(
           baseUrl: settings.baseUrl,
@@ -79,151 +140,350 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
-    _seedFields(settings);
+
+    // Seed the text fields once stored values arrive, without clobbering
+    // anything the user is already typing.
+    ref.listen(settingsProvider, (_, next) {
+      if (!_urlTouched && _baseUrl.text != next.baseUrl) {
+        _baseUrl.text = next.baseUrl;
+      }
+      final key = next.apiKey ?? '';
+      if (!_keyTouched && _apiKey.text != key) _apiKey.text = key;
+    });
+
     final params = settings.params;
     final controller = ref.read(settingsProvider.notifier);
+    final urlInvalid = _urlTouched && !_isValidUrl(_baseUrl.text);
+    final isDefaultParams = params.temperature == 0.7 &&
+        params.topP == 0.95 &&
+        params.topK == 40 &&
+        params.maxTokens == 1024;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
         children: [
-          const Text('Server', style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _baseUrl,
-            keyboardType: TextInputType.url,
-            autocorrect: false,
-            decoration: const InputDecoration(
-              labelText: 'Endpoint URL',
-              hintText: kDefaultBaseUrl,
-              border: OutlineInputBorder(),
-              helperText: 'Your LM Studio / LM Link / LocalAI base URL, '
-                  'including /v1.',
-            ),
-            onSubmitted: controller.setBaseUrl,
-            onEditingComplete: () => controller.setBaseUrl(_baseUrl.text),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _apiKey,
-            obscureText: true,
-            autocorrect: false,
-            decoration: const InputDecoration(
-              labelText: 'API key (optional)',
-              border: OutlineInputBorder(),
-              helperText: 'Only if your server requires one. Stored in the '
-                  'device secure store, never sent anywhere else.',
-            ),
-            onSubmitted: controller.setApiKey,
-            onEditingComplete: () => controller.setApiKey(_apiKey.text),
-          ),
-          const SizedBox(height: 12),
-          Row(
+          _SectionCard(
+            icon: Icons.dns_rounded,
+            title: 'Server',
+            subtitle: 'The only server this app ever contacts.',
             children: [
-              FilledButton.icon(
-                onPressed: _testing ? null : _testConnection,
-                icon: _testing
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.network_check),
-                label: const Text('Test connection'),
-              ),
-              const SizedBox(width: 12),
-              if (_testOk != null)
-                Row(
-                  children: [
-                    Icon(
-                      _testOk! ? Icons.check_circle : Icons.error,
-                      color: _testOk! ? Colors.green : Colors.red,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(_testOk! ? 'Reachable' : 'Unreachable'),
-                  ],
+              TextField(
+                controller: _baseUrl,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                onChanged: _onUrlChanged,
+                onSubmitted: (_) => _flushUrl(),
+                onEditingComplete: _flushUrl,
+                decoration: InputDecoration(
+                  labelText: 'Endpoint URL',
+                  floatingLabelBehavior: FloatingLabelBehavior.always,
+                  contentPadding:
+                      const EdgeInsets.fromLTRB(16, 22, 16, 12),
+                  hintText: kDefaultBaseUrl,
+                  errorText: urlInvalid
+                      ? 'Enter a valid http:// or https:// URL'
+                      : null,
+                  helperText: 'Your LM Studio / LM Link / LocalAI base URL, '
+                      'including /v1.',
+                  helperMaxLines: 2,
+                  prefixIcon: const Icon(Icons.link_rounded),
                 ),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _apiKey,
+                obscureText: _obscureKey,
+                autocorrect: false,
+                onChanged: _onKeyChanged,
+                onSubmitted: (_) => _flushKey(),
+                onEditingComplete: _flushKey,
+                decoration: InputDecoration(
+                  labelText: 'API key (optional)',
+                  floatingLabelBehavior: FloatingLabelBehavior.always,
+                  contentPadding:
+                      const EdgeInsets.fromLTRB(16, 22, 16, 12),
+                  helperText: 'Only if your server requires one. Stored in the '
+                      'device secure store, never sent anywhere else.',
+                  helperMaxLines: 2,
+                  prefixIcon: const Icon(Icons.key_rounded),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscureKey
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                    tooltip: _obscureKey ? 'Show API key' : 'Hide API key',
+                    onPressed: () => setState(() => _obscureKey = !_obscureKey),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: _testing ? null : _testConnection,
+                    icon: _testing
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.network_check_rounded),
+                    label: const Text('Test connection'),
+                  ),
+                  if (_testOk != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _testOk!
+                            ? Theme.of(context).colorScheme.primaryContainer
+                            : Theme.of(context).colorScheme.errorContainer,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _testOk!
+                                ? Icons.check_circle_rounded
+                                : Icons.error_rounded,
+                            size: 16,
+                            color: _testOk!
+                                ? Theme.of(context)
+                                    .colorScheme
+                                    .onPrimaryContainer
+                                : Theme.of(context)
+                                    .colorScheme
+                                    .onErrorContainer,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            _testOk! ? 'Reachable' : 'Unreachable',
+                            style: Theme.of(context).textTheme.labelMedium,
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Changes are saved automatically on this device.',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+              ),
             ],
           ),
-          const Divider(height: 32),
-          const Text(
-            'Generation',
-            style: TextStyle(fontWeight: FontWeight.bold),
-          ),
-          _ParamSlider(
-            label: 'Temperature',
-            value: params.temperature,
-            min: 0,
-            max: 2,
-            divisions: 40,
-            display: params.temperature.toStringAsFixed(2),
-            onChanged: (v) =>
-                controller.setParams(params.copyWith(temperature: v)),
-          ),
-          _ParamSlider(
-            label: 'Top P',
-            value: params.topP,
-            min: 0,
-            max: 1,
-            divisions: 20,
-            display: params.topP.toStringAsFixed(2),
-            onChanged: (v) => controller.setParams(params.copyWith(topP: v)),
-          ),
-          _ParamSlider(
-            label: 'Top K',
-            value: params.topK.toDouble(),
-            min: 0,
-            max: 100,
-            divisions: 100,
-            display: '${params.topK}',
-            onChanged: (v) =>
-                controller.setParams(params.copyWith(topK: v.round())),
-          ),
-          _ParamSlider(
-            label: 'Max tokens',
-            value: params.maxTokens.toDouble(),
-            min: 128,
-            max: 8192,
-            divisions: 63,
-            display: '${params.maxTokens}',
-            onChanged: (v) =>
-                controller.setParams(params.copyWith(maxTokens: v.round())),
-          ),
-          const Divider(height: 32),
-          const Text('Appearance', style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          SegmentedButton<ThemeMode>(
-            segments: const [
-              ButtonSegment(
-                value: ThemeMode.system,
-                label: Text('System'),
-                icon: Icon(Icons.brightness_auto),
+          const SizedBox(height: 16),
+          _SectionCard(
+            icon: Icons.tune_rounded,
+            title: 'Generation',
+            subtitle: 'Defaults for every new message.',
+            action: isDefaultParams
+                ? null
+                : TextButton(
+                    onPressed: () =>
+                        controller.setParams(const GenerationParams()),
+                    child: const Text('Reset'),
+                  ),
+            children: [
+              _ParamSlider(
+                label: 'Temperature',
+                value: params.temperature,
+                min: 0,
+                max: 2,
+                divisions: 40,
+                display: params.temperature.toStringAsFixed(2),
+                onChanged: (v) =>
+                    controller.setParams(params.copyWith(temperature: v)),
               ),
-              ButtonSegment(
-                value: ThemeMode.light,
-                label: Text('Light'),
-                icon: Icon(Icons.light_mode),
+              _ParamSlider(
+                label: 'Top P',
+                value: params.topP,
+                min: 0,
+                max: 1,
+                divisions: 20,
+                display: params.topP.toStringAsFixed(2),
+                onChanged: (v) =>
+                    controller.setParams(params.copyWith(topP: v)),
               ),
-              ButtonSegment(
-                value: ThemeMode.dark,
-                label: Text('Dark'),
-                icon: Icon(Icons.dark_mode),
+              _ParamSlider(
+                label: 'Top K',
+                value: params.topK.toDouble(),
+                min: 0,
+                max: 100,
+                divisions: 100,
+                display: '${params.topK}',
+                onChanged: (v) =>
+                    controller.setParams(params.copyWith(topK: v.round())),
+              ),
+              _ParamSlider(
+                label: 'Max tokens',
+                value: params.maxTokens.toDouble(),
+                min: 128,
+                max: 8192,
+                divisions: 63,
+                display: '${params.maxTokens}',
+                onChanged: (v) =>
+                    controller.setParams(params.copyWith(maxTokens: v.round())),
               ),
             ],
-            selected: {settings.themeMode},
-            onSelectionChanged: (selection) =>
-                controller.setThemeMode(selection.first),
           ),
-          const SizedBox(height: 24),
-          const Text(
-            'Privacy: this app has no account, no analytics and no '
-            'telemetry. Chat history is stored only on this phone. Prompts '
-            'are sent only to the endpoint above.',
-            style: TextStyle(fontSize: 12),
+          const SizedBox(height: 16),
+          _SectionCard(
+            icon: Icons.palette_outlined,
+            title: 'Appearance',
+            children: [
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<ThemeMode>(
+                  segments: const [
+                    ButtonSegment(
+                      value: ThemeMode.system,
+                      label: Text('System'),
+                      icon: Icon(Icons.brightness_auto_rounded),
+                    ),
+                    ButtonSegment(
+                      value: ThemeMode.light,
+                      label: Text('Light'),
+                      icon: Icon(Icons.light_mode_rounded),
+                    ),
+                    ButtonSegment(
+                      value: ThemeMode.dark,
+                      label: Text('Dark'),
+                      icon: Icon(Icons.dark_mode_rounded),
+                    ),
+                  ],
+                  selected: {settings.themeMode},
+                  onSelectionChanged: (selection) =>
+                      controller.setThemeMode(selection.first),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.primaryContainer,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.lock_outline_rounded,
+                      size: 18,
+                      color: Theme.of(context).colorScheme.onPrimaryContainer,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Privacy by design',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'No account, no analytics, no telemetry. Chat history '
+                          'is stored only on this phone. Prompts are sent only to '
+                          'the endpoint above.',
+                          style:
+                              Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Center(
+            child: Text(
+              'LM Mini Chat · 0.1.0',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+            ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SectionCard extends StatelessWidget {
+  const _SectionCard({
+    required this.icon,
+    required this.title,
+    required this.children,
+    this.subtitle,
+    this.action,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final Widget? action;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 20, color: scheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: theme.textTheme.titleMedium),
+                      if (subtitle != null)
+                        Text(
+                          subtitle!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (action != null) action!,
+              ],
+            ),
+            const SizedBox(height: 14),
+            ...children,
+          ],
+        ),
       ),
     );
   }
@@ -250,11 +510,32 @@ class _ParamSlider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(width: 96, child: Text(label)),
-        Expanded(
-          child: Slider(
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  display,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Slider(
             value: value.clamp(min, max),
             min: min,
             max: max,
@@ -262,12 +543,8 @@ class _ParamSlider extends StatelessWidget {
             label: display,
             onChanged: onChanged,
           ),
-        ),
-        SizedBox(
-          width: 48,
-          child: Text(display, textAlign: TextAlign.right),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

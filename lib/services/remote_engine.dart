@@ -44,6 +44,11 @@ class RemoteEngine implements InferenceEngine {
   /// response headers before giving up.
   static const Duration _connectTimeout = Duration(seconds: 30);
 
+  /// How long a quiet stream may stay open between chunks before the app
+  /// gives up. Without this a half-open socket leaves the UI spinning on
+  /// "generating" forever.
+  static const Duration _streamIdleTimeout = Duration(seconds: 120);
+
   /// Update connection settings without recreating the engine
   /// (used when the user edits Settings).
   void configure({required String baseUrl, String? apiKey}) {
@@ -152,7 +157,17 @@ class RemoteEngine implements InferenceEngine {
         // so accumulate them and only parse at the event boundary.
         final lines = response.stream
             .transform(utf8.decoder)
-            .transform(const LineSplitter());
+            .transform(const LineSplitter())
+            .timeout(
+          _streamIdleTimeout,
+          onTimeout: (sink) {
+            sink.addError(const InferenceException(
+              'The server stopped responding mid-reply. The partial '
+              'reply above may be incomplete.',
+            ));
+            sink.close();
+          },
+        );
 
         var sawCompletion = false;
         final eventData = StringBuffer();
@@ -283,7 +298,11 @@ class RemoteEngine implements InferenceEngine {
     final delta = first['delta'];
     if (delta is Map<String, dynamic>) {
       final content = delta['content'];
-      final reasoning = delta['reasoning_content'];
+      // LM Studio / llama.cpp stream `reasoning_content`; several other
+      // OpenAI-compatible servers use `reasoning` or `reasoning_text`.
+      final reasoning = delta['reasoning_content'] ??
+          delta['reasoning'] ??
+          delta['reasoning_text'];
       if (content is String || reasoning is String) {
         return (
           token: content is String ? content : null,

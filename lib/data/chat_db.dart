@@ -170,12 +170,13 @@ class ChatDb extends _$ChatDb {
 
   /// Full-text-ish search across all message bodies (chat history search).
   /// Uses LIKE for the scaffold; swap for an FTS5 virtual table if history
-  /// grows large.
-  Future<List<Message>> searchMessages(String query) {
+  /// grows large. An empty query matches nothing (never the whole history).
+  Future<List<Message>> searchMessages(String query, {int limit = 200}) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return Future.value(const <Message>[]);
     // Escape LIKE wildcards so user text is matched literally, not as a
     // pattern ('%' and '_' in the query would otherwise match anything).
-    final escaped = query
-        .trim()
+    final escaped = trimmed
         .replaceAll(r'\', r'\\')
         .replaceAll('%', r'\%')
         .replaceAll('_', r'\_');
@@ -185,7 +186,8 @@ class ChatDb extends _$ChatDb {
           ..orderBy([
             (t) => OrderingTerm.desc(t.createdAt),
             (t) => OrderingTerm.desc(t.id),
-          ]))
+          ])
+          ..limit(limit))
         .get();
   }
 }

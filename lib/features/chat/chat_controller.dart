@@ -278,65 +278,93 @@ class ChatController extends StateNotifier<ChatState> {
     );
 
     final settings = _ref.read(settingsProvider);
-    final request = ChatRequest(messages: history, params: settings.params);
-    // Reply text and reasoning accumulate separately: the engine streams
-    // them as distinct event types.
-    final contentBuffer = StringBuffer();
-    final reasoningBuffer = StringBuffer();
 
-    late final StreamSubscription<EngineEvent> subscription;
-    try {
-      subscription = engine.generate(request).listen(
-        (event) {
-          if (op != _opId) return;
-          switch (event) {
-            case ContentEvent(:final text):
-              contentBuffer.write(text);
-            case ReasoningEvent(:final text):
-              reasoningBuffer.write(text);
-          }
-          final messages = [...state.messages];
-          if (messages.isNotEmpty && messages.last.isStreaming) {
-            messages[messages.length - 1] = messages.last.copyWith(
-              content: contentBuffer.toString(),
-              reasoning: reasoningBuffer.toString(),
-            );
-            state = state.copyWith(messages: messages);
-          }
-        },
-        onError: (Object e) {
-          unawaited(_finishGeneration(
-            op,
-            cid,
-            contentBuffer.toString(),
-            reasoningBuffer.toString(),
-            error:
-                e is InferenceException ? e.message : 'Generation failed: $e',
-          ));
-        },
-        onDone: () {
-          unawaited(_finishGeneration(
-            op,
-            cid,
-            contentBuffer.toString(),
-            reasoningBuffer.toString(),
-          ));
-        },
-        cancelOnError: true,
-      );
-    } catch (e) {
-      // A synchronous throw from the engine must not leave the send stuck
-      // in generating state.
-      await _finishGeneration(
-        op,
-        cid,
-        contentBuffer.toString(),
-        reasoningBuffer.toString(),
-        error: e is InferenceException ? e.message : 'Generation failed: $e',
-      );
-      return true;
+    // Stream one generation attempt into the placeholder bubble. A
+    // reasoning model can spend its whole token budget thinking and finish
+    // with reasoning only; in that case retry once with a doubled budget so
+    // the user actually gets an answer instead of a silent empty reply.
+    Future<void> startStream(GenerationParams params, int attempt) async {
+      if (!mounted || op != _opId) return;
+      final contentBuffer = StringBuffer();
+      final reasoningBuffer = StringBuffer();
+
+      late final StreamSubscription<EngineEvent> subscription;
+      try {
+        subscription = engine
+            .generate(ChatRequest(messages: history, params: params))
+            .listen(
+          (event) {
+            if (op != _opId) return;
+            switch (event) {
+              case ContentEvent(:final text):
+                contentBuffer.write(text);
+              case ReasoningEvent(:final text):
+                reasoningBuffer.write(text);
+            }
+            final messages = [...state.messages];
+            if (messages.isNotEmpty && messages.last.isStreaming) {
+              messages[messages.length - 1] = messages.last.copyWith(
+                content: contentBuffer.toString(),
+                reasoning: reasoningBuffer.toString(),
+              );
+              state = state.copyWith(messages: messages);
+            }
+          },
+          onError: (Object e) {
+            unawaited(_finishGeneration(
+              op,
+              cid,
+              contentBuffer.toString(),
+              reasoningBuffer.toString(),
+              error:
+                  e is InferenceException ? e.message : 'Generation failed: $e',
+            ));
+          },
+          onDone: () {
+            if (op != _opId) return;
+            final content = contentBuffer.toString();
+            final reasoning = reasoningBuffer.toString();
+            if (content.isEmpty && reasoning.isNotEmpty && attempt == 0) {
+              final doubled = params.maxTokens * 2;
+              final nextTokens =
+                  doubled > 8192 ? 8192 : (doubled < 2048 ? 2048 : doubled);
+              if (nextTokens > params.maxTokens) {
+                // Reset the bubble to its "thinking" state for the retry.
+                final messages = [...state.messages];
+                if (messages.isNotEmpty && messages.last.isStreaming) {
+                  messages[messages.length - 1] = const UiMessage(
+                    role: ChatRole.assistant,
+                    content: '',
+                    isStreaming: true,
+                  );
+                  state = state.copyWith(messages: messages);
+                }
+                unawaited(
+                  startStream(params.copyWith(maxTokens: nextTokens), 1),
+                );
+                return;
+              }
+            }
+            unawaited(_finishGeneration(op, cid, content, reasoning));
+          },
+          cancelOnError: true,
+        );
+      } catch (e) {
+        // A synchronous throw from the engine must not leave the send
+        // stuck in generating state.
+        await _finishGeneration(
+          op,
+          cid,
+          contentBuffer.toString(),
+          reasoningBuffer.toString(),
+          error: e is InferenceException ? e.message : 'Generation failed: $e',
+        );
+        return;
+      }
+      _subscription = subscription;
     }
-    _subscription = subscription;
+
+    unawaited(startStream(settings.params, 0));
     return true;
   }
 

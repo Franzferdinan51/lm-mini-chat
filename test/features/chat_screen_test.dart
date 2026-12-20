@@ -31,6 +31,18 @@ void main() {
       expect(find.byTooltip('Send'), findsOneWidget);
     });
 
+    testWidgets('empty chat survives a tiny landscape viewport with keyboard',
+        (tester) async {
+      tester.view.physicalSize = const Size(900, 360);
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 120);
+      addTearDown(tester.view.reset);
+
+      await pumpChatScreen(tester, engine: FakeEngine());
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('tapping a suggestion fills the composer', (tester) async {
       await pumpChatScreen(tester);
       await tester.tap(find.text('Explain a tricky concept simply'));
@@ -152,7 +164,7 @@ void main() {
       await settle(tester);
     });
 
-    testWidgets('reasoning-only reply stays visible and shows a clear error',
+    testWidgets('reasoning-only reply retries, then shows a clear error',
         (tester) async {
       final engine = FakeEngine();
       await pumpChatScreen(tester, engine: engine);
@@ -161,6 +173,16 @@ void main() {
       await tester.tap(find.byTooltip('Send'));
       await settle(tester);
 
+      engine.emitReasoning('Long chain of thought with no answer');
+      await settle(tester);
+      await engine.finish();
+      await settle(tester);
+
+      // First reasoning-only finish triggers a retry with a bigger budget.
+      expect(engine.requests, hasLength(2));
+      expect(find.byTooltip('Stop generating'), findsOneWidget);
+
+      // Retry is also reasoning-only: keep thinking visible and explain why.
       engine.emitReasoning('Long chain of thought with no answer');
       await settle(tester);
       await engine.finish();

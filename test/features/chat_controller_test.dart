@@ -134,14 +134,46 @@ void main() {
       expect(messages.any((m) => m.content.contains('Let me think')), isFalse);
     });
 
-    test('reasoning-only completion surfaces an error and keeps thinking',
+    test('reasoning-only reply retries once with a larger token budget',
+        () async {
+      await controller.send('hard question');
+      engine.emitReasoning('Thinking without an answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      // The first attempt burned its budget thinking: retry with 2x tokens.
+      expect(engine.requests, hasLength(2));
+      expect(engine.requests.last.params.maxTokens,
+          greaterThan(engine.requests.first.params.maxTokens));
+      expect(s().isGenerating, isTrue);
+      expect(s().messages.last.isStreaming, isTrue);
+
+      engine.emitContent('Real answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      final state = s();
+      expect(state.isGenerating, isFalse);
+      expect(state.error, isNull);
+      expect(state.messages.last.content, 'Real answer');
+      final rows = await db.getMessages(state.conversationId!);
+      expect(rows.last.content, 'Real answer');
+    });
+
+    test('reasoning-only completion still surfaces an error after retry',
         () async {
       await controller.send('hard question');
       engine.emitReasoning('Thinking forever without an answer');
       await engine.finish();
       await pumpEventQueue(times: 40);
 
+      // Second attempt is also reasoning-only: give up and explain why.
+      engine.emitReasoning('Thinking forever without an answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
       final state = s();
+      expect(engine.requests, hasLength(2));
       expect(state.isGenerating, isFalse);
       expect(state.messages.last.content, isEmpty);
       expect(

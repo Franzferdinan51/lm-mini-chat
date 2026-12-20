@@ -212,81 +212,98 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       },
     );
 
-    return Scaffold(
-      appBar: AppBar(
-        titleSpacing: 8,
-        title: _ModelChip(onTap: _openModelPicker),
-        actions: [
-          IconButton(
-            icon: Badge(
-              isLabelVisible: state.systemPrompt.trim().isNotEmpty,
-              smallSize: 8,
-              child: const Icon(Icons.tune_rounded),
-            ),
-            tooltip: 'System prompt',
-            onPressed: _openSystemPromptSheet,
-          ),
-          IconButton(
-            icon: const Icon(Icons.history_rounded),
-            tooltip: 'History & search',
-            onPressed: _openHistory,
-          ),
-          IconButton(
-            icon: const Icon(Icons.add_comment_outlined),
-            tooltip: 'New chat',
-            onPressed: _startNewChat,
-          ),
-          const SizedBox(width: 4),
-        ],
-      ),
-      body: Column(
-        children: [
-          if (state.error != null)
-            _ErrorBanner(
-              message: state.error!,
-              onDismiss: () =>
-                  ref.read(chatControllerProvider.notifier).clearError(),
-            ),
-          Expanded(
-            child: state.messages.isEmpty
-                ? _EmptyState(
-                    onChooseModel: _openModelPicker,
-                    onSuggestion: (text) {
-                      _composer.text = text;
-                      _composer.selection =
-                          TextSelection.collapsed(offset: text.length);
-                    },
-                  )
-                : ListView.builder(
-                    controller: _scroll,
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
-                    itemCount: state.messages.length,
-                    itemBuilder: (context, i) => _MessageBubble(
-                      message: state.messages[i],
-                      onGenUiAction: _applyGenUiPrompt,
+    final media = MediaQuery.of(context);
+    // The outer tab shell resizes for the soft keyboard (and consumes the
+    // viewInsets), so detect a cramped keyboard layout from the height this
+    // screen actually receives. Collapsing the app bar there keeps the body
+    // from overflowing behind the keyboard in landscape.
+    return LayoutBuilder(
+      builder: (context, outerConstraints) {
+        final tightLandscape = outerConstraints.maxHeight < 240 &&
+            media.size.width > media.size.height;
+
+        return Scaffold(
+          appBar: tightLandscape
+              ? PreferredSize(
+                  preferredSize: Size.zero,
+                  child: const SizedBox.shrink(),
+                )
+              : AppBar(
+                  titleSpacing: 8,
+                  title: _ModelChip(onTap: _openModelPicker),
+                  actions: [
+                    IconButton(
+                      icon: Badge(
+                        isLabelVisible: state.systemPrompt.trim().isNotEmpty,
+                        smallSize: 8,
+                        child: const Icon(Icons.tune_rounded),
+                      ),
+                      tooltip: 'System prompt',
+                      onPressed: _openSystemPromptSheet,
                     ),
-                  ),
-          ),
-          _Composer(
-            controller: _composer,
-            isGenerating: state.isGenerating,
-            onSend: _send,
-            onStop: () => ref.read(chatControllerProvider.notifier).stop(),
-          ),
-          if (state.isGenerating)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Text(
-                'Generating — tap stop to keep the partial reply',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
+                    IconButton(
+                      icon: const Icon(Icons.history_rounded),
+                      tooltip: 'History & search',
+                      onPressed: _openHistory,
                     ),
+                    IconButton(
+                      icon: const Icon(Icons.add_comment_outlined),
+                      tooltip: 'New chat',
+                      onPressed: _startNewChat,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                ),
+          body: Column(
+            children: [
+              if (state.error != null)
+                _ErrorBanner(
+                  message: state.error!,
+                  onDismiss: () =>
+                      ref.read(chatControllerProvider.notifier).clearError(),
+                ),
+              Expanded(
+                child: state.messages.isEmpty
+                    ? _EmptyState(
+                        onChooseModel: _openModelPicker,
+                        onSuggestion: (text) {
+                          _composer.text = text;
+                          _composer.selection =
+                              TextSelection.collapsed(offset: text.length);
+                        },
+                      )
+                    : ListView.builder(
+                        controller: _scroll,
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
+                        itemCount: state.messages.length,
+                        itemBuilder: (context, i) => _MessageBubble(
+                          message: state.messages[i],
+                          onGenUiAction: _applyGenUiPrompt,
+                        ),
+                      ),
               ),
-            ),
-        ],
-      ),
+              _Composer(
+                controller: _composer,
+                isGenerating: state.isGenerating,
+                onSend: _send,
+                onStop: () => ref.read(chatControllerProvider.notifier).stop(),
+              ),
+              if (state.isGenerating && !tightLandscape)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    'Generating — tap stop to keep the partial reply',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -423,7 +440,12 @@ class _EmptyState extends ConsumerWidget {
         return SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
           child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: constraints.maxHeight - 32),
+            // With the landscape keyboard open the list can be shorter than
+            // 32px; never pass a negative minHeight to BoxConstraints.
+            constraints: BoxConstraints(
+              minHeight:
+                  constraints.maxHeight > 32 ? constraints.maxHeight - 32 : 0,
+            ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [

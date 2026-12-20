@@ -258,10 +258,20 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
           );
       if (!mounted || seq != _refreshSeq) return; // stale response
       // Keep the saved selection if the server still offers it; otherwise
-      // default to the first model so chat is usable immediately.
+      // default to the first chat-capable model so chat is usable
+      // immediately (embedding models can't chat, so skip ids that look
+      // like embedders when anything else is available).
+      final fallback = models.isEmpty
+          ? null
+          : models
+              .firstWhere(
+                (m) => !m.id.toLowerCase().contains('embed'),
+                orElse: () => models.first,
+              )
+              .id;
       final active = models.any((m) => m.id == state.activeModelId)
           ? state.activeModelId
-          : (models.isNotEmpty ? models.first.id : null);
+          : fallback;
       if (active != null) _selectionMade = true;
       state = state.copyWith(
         models: models,

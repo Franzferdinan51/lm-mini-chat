@@ -22,6 +22,39 @@ void main() {
     });
   });
 
+  group('isUtilityModelId', () {
+    test('hides decision models and speculative drafters', () {
+      for (final id in [
+        'd1-omni-2b',
+        'd1_decide',
+        'qwen-decision-model',
+        'qwen2.5-0.5b-drafter',
+        'Qwen3-0.6B-Draft',
+        'google/gemma-3-270m-drafters',
+        'lfm3-dflash',
+        'eagle3-llama',
+        'mtp-draft-model',
+        'speculative-decoder',
+      ]) {
+        expect(isUtilityModelId(id), isTrue, reason: id);
+      }
+    });
+
+    test('keeps chat, embedding, and vision model ids', () {
+      for (final id in [
+        'qwen4-35b-chat',
+        'llama-3.1-8b-instruct',
+        'nemo-chonk-95b',
+        'muse-glimmer-1.5-30b',
+        'text-embedding-nomic',
+        'llava-vision-7b',
+        'drafty-chat-7b',
+      ]) {
+        expect(isUtilityModelId(id), isFalse, reason: id);
+      }
+    });
+  });
+
   group('ModelService.fetchModels', () {
     test('parses the model list and skips malformed entries', () async {
       final stub = StubHttpClient((_) async => http.StreamedResponse(

@@ -5,6 +5,35 @@ import 'package:http/http.dart' as http;
 
 import 'inference_engine.dart';
 
+/// True for server models that are not chat models: decision models (e.g.
+/// `d1-omni-2b`, or ids containing `decision`) and speculative-decoding
+/// drafters (`drafter`, `draft`, `dflash`, `eagle`, `mtp`, `speculative`).
+/// These are hidden from the model list because they cannot hold a chat
+/// conversation and only clutter the picker.
+bool isUtilityModelId(String id) {
+  final lower = id.toLowerCase();
+  final tokens =
+      lower.split(RegExp(r'[^a-z0-9]+')).where((t) => t.isNotEmpty).toSet();
+  const utilityTokens = {
+    'd1',
+    'decision',
+    'draft',
+    'drafter',
+    'drafters',
+    'drafting',
+    'dflash',
+    'eagle',
+    'mtp',
+    'speculative',
+  };
+  return tokens.any(
+    (t) =>
+        utilityTokens.contains(t) ||
+        t.startsWith('eagle') ||
+        t.startsWith('dflash'),
+  );
+}
+
 /// One model as reported by the server's `GET /v1/models`.
 class ServerModel {
   const ServerModel({required this.id, this.ownedBy});

@@ -30,8 +30,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Timer? _urlDebounce;
   Timer? _keyDebounce;
-  String? _pendingUrl;
-  String? _pendingKey;
 
   @override
   void initState() {
@@ -43,17 +41,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   @override
   void dispose() {
+    // Cancel only: mutating providers during dispose would notify listeners
+    // of an element that is already unmounting. The 450 ms debounce lands
+    // well before the app closes in practice, and the Settings tab lives in
+    // an IndexedStack so tab switches never dispose this state.
     _urlDebounce?.cancel();
     _keyDebounce?.cancel();
-    // Flush a debounced edit that has not hit storage yet.
-    final pendingUrl = _pendingUrl;
-    final pendingKey = _pendingKey;
-    if (pendingUrl != null) {
-      unawaited(ref.read(settingsProvider.notifier).setBaseUrl(pendingUrl));
-    }
-    if (pendingKey != null) {
-      unawaited(ref.read(settingsProvider.notifier).setApiKey(pendingKey));
-    }
     _baseUrl.dispose();
     _apiKey.dispose();
     super.dispose();
@@ -74,11 +67,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     setState(() {});
     _urlDebounce?.cancel();
     final valid = _isValidUrl(value);
-    _pendingUrl = valid ? value.trim() : null;
     if (!valid) return;
     final save = value.trim();
     _urlDebounce = Timer(const Duration(milliseconds: 450), () {
-      _pendingUrl = null;
       ref.read(settingsProvider.notifier).setBaseUrl(save);
     });
   }
@@ -86,9 +77,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _onKeyChanged(String value) {
     _keyTouched = true;
     _keyDebounce?.cancel();
-    _pendingKey = value.trim();
     _keyDebounce = Timer(const Duration(milliseconds: 450), () {
-      _pendingKey = null;
       ref.read(settingsProvider.notifier).setApiKey(value.trim());
     });
   }
@@ -96,17 +85,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _flushUrl() async {
     _urlDebounce?.cancel();
     if (!_isValidUrl(_baseUrl.text)) return;
-    _pendingUrl = null;
     await ref.read(settingsProvider.notifier).setBaseUrl(_baseUrl.text);
   }
 
   Future<void> _flushKey() async {
     _keyDebounce?.cancel();
-    _pendingKey = null;
     await ref.read(settingsProvider.notifier).setApiKey(_apiKey.text);
   }
 
+  void _dismissKeyboard() {
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
   Future<void> _testConnection() async {
+    _dismissKeyboard();
     if (!_isValidUrl(_baseUrl.text)) {
       setState(() => _testOk = false);
       return;
@@ -161,273 +153,286 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-        children: [
-          _SectionCard(
-            icon: Icons.dns_rounded,
-            title: 'Server',
-            subtitle: 'The only server this app ever contacts.',
-            children: [
-              TextField(
-                controller: _baseUrl,
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                onChanged: _onUrlChanged,
-                onSubmitted: (_) => _flushUrl(),
-                onEditingComplete: _flushUrl,
-                decoration: InputDecoration(
-                  labelText: 'Endpoint URL',
-                  floatingLabelBehavior: FloatingLabelBehavior.always,
-                  contentPadding:
-                      const EdgeInsets.fromLTRB(16, 22, 16, 12),
-                  hintText: kDefaultBaseUrl,
-                  errorText: urlInvalid
-                      ? 'Enter a valid http:// or https:// URL'
-                      : null,
-                  helperText: 'Your LM Studio / LM Link / LocalAI base URL, '
-                      'including /v1.',
-                  helperMaxLines: 2,
-                  prefixIcon: const Icon(Icons.link_rounded),
+      body: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _dismissKeyboard,
+        child: ListView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+          children: [
+            _SectionCard(
+              icon: Icons.dns_rounded,
+              title: 'Server',
+              subtitle: 'The only server this app ever contacts.',
+              children: [
+                TextField(
+                  controller: _baseUrl,
+                  keyboardType: TextInputType.url,
+                  textInputAction: TextInputAction.done,
+                  autocorrect: false,
+                  onChanged: _onUrlChanged,
+                  onSubmitted: (_) {
+                    _flushUrl();
+                    _dismissKeyboard();
+                  },
+                  onEditingComplete: _flushUrl,
+                  decoration: InputDecoration(
+                    labelText: 'Endpoint URL',
+                    floatingLabelBehavior: FloatingLabelBehavior.always,
+                    contentPadding: const EdgeInsets.fromLTRB(16, 22, 16, 12),
+                    hintText: kDefaultBaseUrl,
+                    errorText: urlInvalid
+                        ? 'Enter a valid http:// or https:// URL'
+                        : null,
+                    helperText: 'Your LM Studio / LM Link / LocalAI base URL, '
+                        'including /v1.',
+                    helperMaxLines: 2,
+                    prefixIcon: const Icon(Icons.link_rounded),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: _apiKey,
-                obscureText: _obscureKey,
-                autocorrect: false,
-                onChanged: _onKeyChanged,
-                onSubmitted: (_) => _flushKey(),
-                onEditingComplete: _flushKey,
-                decoration: InputDecoration(
-                  labelText: 'API key (optional)',
-                  floatingLabelBehavior: FloatingLabelBehavior.always,
-                  contentPadding:
-                      const EdgeInsets.fromLTRB(16, 22, 16, 12),
-                  helperText: 'Only if your server requires one. Stored in the '
-                      'device secure store, never sent anywhere else.',
-                  helperMaxLines: 2,
-                  prefixIcon: const Icon(Icons.key_rounded),
-                  suffixIcon: IconButton(
-                    icon: Icon(
-                      _obscureKey
-                          ? Icons.visibility_outlined
-                          : Icons.visibility_off_outlined,
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _apiKey,
+                  obscureText: _obscureKey,
+                  textInputAction: TextInputAction.done,
+                  autocorrect: false,
+                  onChanged: _onKeyChanged,
+                  onSubmitted: (_) {
+                    _flushKey();
+                    _dismissKeyboard();
+                  },
+                  onEditingComplete: _flushKey,
+                  decoration: InputDecoration(
+                    labelText: 'API key (optional)',
+                    floatingLabelBehavior: FloatingLabelBehavior.always,
+                    contentPadding: const EdgeInsets.fromLTRB(16, 22, 16, 12),
+                    helperText:
+                        'Only if your server requires one. Stored in the '
+                        'device secure store, never sent anywhere else.',
+                    helperMaxLines: 2,
+                    prefixIcon: const Icon(Icons.key_rounded),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        _obscureKey
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                      tooltip: _obscureKey ? 'Show API key' : 'Hide API key',
+                      onPressed: () =>
+                          setState(() => _obscureKey = !_obscureKey),
                     ),
-                    tooltip: _obscureKey ? 'Show API key' : 'Hide API key',
-                    onPressed: () => setState(() => _obscureKey = !_obscureKey),
                   ),
                 ),
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 12,
-                runSpacing: 8,
-                children: [
-                  FilledButton.icon(
-                    onPressed: _testing ? null : _testConnection,
-                    icon: _testing
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.network_check_rounded),
-                    label: const Text('Test connection'),
+                const SizedBox(height: 14),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: _testing ? null : _testConnection,
+                      icon: _testing
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.network_check_rounded),
+                      label: const Text('Test connection'),
+                    ),
+                    if (_testOk != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _testOk!
+                              ? Theme.of(context).colorScheme.primaryContainer
+                              : Theme.of(context).colorScheme.errorContainer,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _testOk!
+                                  ? Icons.check_circle_rounded
+                                  : Icons.error_rounded,
+                              size: 16,
+                              color: _testOk!
+                                  ? Theme.of(context)
+                                      .colorScheme
+                                      .onPrimaryContainer
+                                  : Theme.of(context)
+                                      .colorScheme
+                                      .onErrorContainer,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              _testOk! ? 'Reachable' : 'Unreachable',
+                              style: Theme.of(context).textTheme.labelMedium,
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Changes are saved automatically on this device.',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _SectionCard(
+              icon: Icons.tune_rounded,
+              title: 'Generation',
+              subtitle: 'Defaults for every new message.',
+              action: isDefaultParams
+                  ? null
+                  : TextButton(
+                      onPressed: () =>
+                          controller.setParams(const GenerationParams()),
+                      child: const Text('Reset'),
+                    ),
+              children: [
+                _ParamSlider(
+                  label: 'Temperature',
+                  value: params.temperature,
+                  min: 0,
+                  max: 2,
+                  divisions: 40,
+                  display: params.temperature.toStringAsFixed(2),
+                  onChanged: (v) =>
+                      controller.setParams(params.copyWith(temperature: v)),
+                ),
+                _ParamSlider(
+                  label: 'Top P',
+                  value: params.topP,
+                  min: 0,
+                  max: 1,
+                  divisions: 20,
+                  display: params.topP.toStringAsFixed(2),
+                  onChanged: (v) =>
+                      controller.setParams(params.copyWith(topP: v)),
+                ),
+                _ParamSlider(
+                  label: 'Top K',
+                  value: params.topK.toDouble(),
+                  min: 0,
+                  max: 100,
+                  divisions: 100,
+                  display: '${params.topK}',
+                  onChanged: (v) =>
+                      controller.setParams(params.copyWith(topK: v.round())),
+                ),
+                _ParamSlider(
+                  label: 'Max tokens',
+                  value: params.maxTokens.toDouble(),
+                  min: 128,
+                  max: 8192,
+                  divisions: 63,
+                  display: '${params.maxTokens}',
+                  onChanged: (v) => controller
+                      .setParams(params.copyWith(maxTokens: v.round())),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _SectionCard(
+              icon: Icons.palette_outlined,
+              title: 'Appearance',
+              children: [
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<ThemeMode>(
+                    segments: const [
+                      ButtonSegment(
+                        value: ThemeMode.system,
+                        label: Text('System'),
+                        icon: Icon(Icons.brightness_auto_rounded),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.light,
+                        label: Text('Light'),
+                        icon: Icon(Icons.light_mode_rounded),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.dark,
+                        label: Text('Dark'),
+                        icon: Icon(Icons.dark_mode_rounded),
+                      ),
+                    ],
+                    selected: {settings.themeMode},
+                    onSelectionChanged: (selection) =>
+                        controller.setThemeMode(selection.first),
                   ),
-                  if (_testOk != null)
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                     Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
+                      width: 36,
+                      height: 36,
                       decoration: BoxDecoration(
-                        color: _testOk!
-                            ? Theme.of(context).colorScheme.primaryContainer
-                            : Theme.of(context).colorScheme.errorContainer,
-                        borderRadius: BorderRadius.circular(20),
+                        color: Theme.of(context).colorScheme.primaryContainer,
+                        shape: BoxShape.circle,
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
+                      child: Icon(
+                        Icons.lock_outline_rounded,
+                        size: 18,
+                        color: Theme.of(context).colorScheme.onPrimaryContainer,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(
-                            _testOk!
-                                ? Icons.check_circle_rounded
-                                : Icons.error_rounded,
-                            size: 16,
-                            color: _testOk!
-                                ? Theme.of(context)
-                                    .colorScheme
-                                    .onPrimaryContainer
-                                : Theme.of(context)
-                                    .colorScheme
-                                    .onErrorContainer,
-                          ),
-                          const SizedBox(width: 6),
                           Text(
-                            _testOk! ? 'Reachable' : 'Unreachable',
-                            style: Theme.of(context).textTheme.labelMedium,
+                            'Privacy by design',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'No account, no analytics, no telemetry. Chat history '
+                            'is stored only on this phone. Prompts are sent only to '
+                            'the endpoint above.',
+                            style:
+                                Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
                           ),
                         ],
                       ),
                     ),
-                ],
+                  ],
+                ),
               ),
-              const SizedBox(height: 8),
-              Text(
-                'Changes are saved automatically on this device.',
+            ),
+            const SizedBox(height: 16),
+            Center(
+              child: Text(
+                'LM Mini Chat · 0.1.0',
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
               ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          _SectionCard(
-            icon: Icons.tune_rounded,
-            title: 'Generation',
-            subtitle: 'Defaults for every new message.',
-            action: isDefaultParams
-                ? null
-                : TextButton(
-                    onPressed: () =>
-                        controller.setParams(const GenerationParams()),
-                    child: const Text('Reset'),
-                  ),
-            children: [
-              _ParamSlider(
-                label: 'Temperature',
-                value: params.temperature,
-                min: 0,
-                max: 2,
-                divisions: 40,
-                display: params.temperature.toStringAsFixed(2),
-                onChanged: (v) =>
-                    controller.setParams(params.copyWith(temperature: v)),
-              ),
-              _ParamSlider(
-                label: 'Top P',
-                value: params.topP,
-                min: 0,
-                max: 1,
-                divisions: 20,
-                display: params.topP.toStringAsFixed(2),
-                onChanged: (v) =>
-                    controller.setParams(params.copyWith(topP: v)),
-              ),
-              _ParamSlider(
-                label: 'Top K',
-                value: params.topK.toDouble(),
-                min: 0,
-                max: 100,
-                divisions: 100,
-                display: '${params.topK}',
-                onChanged: (v) =>
-                    controller.setParams(params.copyWith(topK: v.round())),
-              ),
-              _ParamSlider(
-                label: 'Max tokens',
-                value: params.maxTokens.toDouble(),
-                min: 128,
-                max: 8192,
-                divisions: 63,
-                display: '${params.maxTokens}',
-                onChanged: (v) =>
-                    controller.setParams(params.copyWith(maxTokens: v.round())),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          _SectionCard(
-            icon: Icons.palette_outlined,
-            title: 'Appearance',
-            children: [
-              SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<ThemeMode>(
-                  segments: const [
-                    ButtonSegment(
-                      value: ThemeMode.system,
-                      label: Text('System'),
-                      icon: Icon(Icons.brightness_auto_rounded),
-                    ),
-                    ButtonSegment(
-                      value: ThemeMode.light,
-                      label: Text('Light'),
-                      icon: Icon(Icons.light_mode_rounded),
-                    ),
-                    ButtonSegment(
-                      value: ThemeMode.dark,
-                      label: Text('Dark'),
-                      icon: Icon(Icons.dark_mode_rounded),
-                    ),
-                  ],
-                  selected: {settings.themeMode},
-                  onSelectionChanged: (selection) =>
-                      controller.setThemeMode(selection.first),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.primaryContainer,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Icons.lock_outline_rounded,
-                      size: 18,
-                      color: Theme.of(context).colorScheme.onPrimaryContainer,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Privacy by design',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'No account, no analytics, no telemetry. Chat history '
-                          'is stored only on this phone. Prompts are sent only to '
-                          'the endpoint above.',
-                          style:
-                              Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant,
-                                  ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
             ),
-          ),
-          const SizedBox(height: 16),
-          Center(
-            child: Text(
-              'LM Mini Chat · 0.1.0',
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

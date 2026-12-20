@@ -132,4 +132,66 @@ void main() {
     await tester.pump();
     expect(container.read(settingsProvider).themeMode, ThemeMode.dark);
   });
+
+  group('keyboard dismissal', () {
+    testWidgets('scroll drag dismisses the keyboard', (tester) async {
+      await pumpSettingsScreen(tester);
+      final listView = tester.widget<ListView>(find.byType(ListView));
+      expect(listView.keyboardDismissBehavior,
+          ScrollViewKeyboardDismissBehavior.onDrag);
+
+      // Use a phone-sized viewport so the list can actually scroll.
+      await tester.binding.setSurfaceSize(const Size(800, 700));
+      await tester.pump();
+
+      await tester.tap(find.byType(TextField).first);
+      await tester.pump();
+      await tester.enterText(
+        find.byType(TextField).first,
+        'http://100.101.102.103:1234/v1',
+      );
+      await tester.pump();
+      final node = FocusManager.instance.primaryFocus!;
+      expect(node.hasFocus, isTrue);
+
+      await tester.drag(find.text('Generation'), const Offset(0, -200));
+      await tester.pumpAndSettle();
+      expect(node.hasFocus, isFalse);
+    });
+
+    testWidgets('tapping outside the fields dismisses the keyboard',
+        (tester) async {
+      await pumpSettingsScreen(tester);
+
+      await tester.tap(find.byType(TextField).first);
+      await tester.pump();
+      final node = FocusManager.instance.primaryFocus!;
+      expect(node.hasFocus, isTrue);
+
+      await tester.tap(find.text('Privacy by design'));
+      await tester.pump();
+      expect(node.hasFocus, isFalse);
+    });
+
+    testWidgets('Done on the URL field saves and dismisses the keyboard',
+        (tester) async {
+      final container = await pumpSettingsScreen(tester);
+
+      await tester.tap(find.byType(TextField).first);
+      await tester.pump();
+      await tester.enterText(
+        find.byType(TextField).first,
+        'http://100.101.102.103:1234/v1',
+      );
+      await tester.pump();
+      final node = FocusManager.instance.primaryFocus!;
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(node.hasFocus, isFalse);
+      expect(container.read(settingsProvider).baseUrl,
+          'http://100.101.102.103:1234/v1');
+    });
+  });
 }

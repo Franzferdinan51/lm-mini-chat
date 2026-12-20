@@ -236,8 +236,9 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Text(
-            'Tap a model to use it for chat. The download icon asks the '
-            'server to load it into memory now (optional).',
+            'Tap a model to use it for chat. Decision and drafter models are '
+            'hidden. The download icon asks the server to load a model into '
+            'memory now (optional).',
             style: theme.textTheme.bodySmall
                 ?.copyWith(color: scheme.onSurfaceVariant),
           ),

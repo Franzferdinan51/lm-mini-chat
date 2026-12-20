@@ -262,11 +262,14 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
     final seq = ++_refreshSeq;
     state = state.copyWith(isLoading: true, clearError: true);
     try {
-      final models = await _ref.read(modelServiceProvider).fetchModels(
+      final fetched = await _ref.read(modelServiceProvider).fetchModels(
             baseUrl: settings.baseUrl,
             apiKey: settings.apiKey,
           );
       if (!mounted || seq != _refreshSeq) return; // stale response
+      // Decision models and speculative drafters cannot hold a chat
+      // conversation: hide them from the list and the picker.
+      final models = fetched.where((m) => !isUtilityModelId(m.id)).toList();
       // Keep the saved selection if the server still offers it; otherwise
       // default to the first chat-capable model so chat is usable
       // immediately (embedding models can't chat, so skip ids that look

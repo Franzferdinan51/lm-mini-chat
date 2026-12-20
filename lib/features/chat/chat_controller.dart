@@ -196,6 +196,7 @@ class ChatController extends StateNotifier<ChatState> {
         if (match.isNotEmpty && models.activeModelId != modelId) {
           try {
             await _ref.read(serverModelsProvider.notifier).select(match.first);
+            if (!mounted || op != _opId) return;
           } catch (_) {
             // Keep the current model if selecting the stored one fails.
           }
@@ -355,16 +356,8 @@ class ChatController extends StateNotifier<ChatState> {
       clearError: true,
     );
 
-    try {
-      final hasAssistantReply = previous.length > lastUser + 1 &&
-          previous[lastUser + 1].role == ChatRole.assistant;
-      if (hasAssistantReply) {
-        await _ref.read(chatDbProvider).deleteLastAssistantMessage(cid);
-      }
-    } catch (_) {
-      // Non-fatal: the visible conversation still regenerates; the old row
-      // may linger in history if the DB delete failed.
-    }
+    final hasAssistantReply = previous.length > lastUser + 1 &&
+        previous[lastUser + 1].role == ChatRole.assistant;
 
     final engine = _ref.read(engineProvider);
     try {
@@ -382,6 +375,17 @@ class ChatController extends StateNotifier<ChatState> {
       return false;
     }
     if (!mounted || op != _opId) return true;
+
+    // Only remove the old reply from the DB once the model is ready, so a
+    // failed selection can never leave the UI and DB out of sync.
+    try {
+      final db = _ref.read(chatDbProvider);
+      if (hasAssistantReply) await db.deleteLastAssistantMessage(cid);
+      await db.touchConversation(cid, modelId: active.id);
+    } catch (_) {
+      // Non-fatal: the visible conversation still regenerates; the old row
+      // may linger in history if the DB delete failed.
+    }
 
     final history = _historyFrom(kept);
     state = state.copyWith(
@@ -447,7 +451,7 @@ class ChatController extends StateNotifier<ChatState> {
       final db = _ref.read(chatDbProvider);
       await db.updateMessageContent(target.id!, text);
       await db.deleteMessagesAfter(cid, target.id!);
-      await db.touchConversation(cid);
+      await db.touchConversation(cid, modelId: active.id);
     } catch (e) {
       if (mounted && op == _opId) {
         state = state.copyWith(
@@ -496,9 +500,12 @@ class ChatController extends StateNotifier<ChatState> {
   String _effectiveSystemPrompt() {
     final settings = _ref.read(settingsProvider);
     final custom = state.systemPrompt.trim();
+    final hasGenUiBlock = RegExp(r'```genui\b[\s\S]*?```').hasMatch(custom);
     final parts = <String>[
       if (custom.isNotEmpty) custom,
-      if (settings.genUiEnabled && !custom.contains('```genui'))
+      if (settings.genUiEnabled &&
+          !hasGenUiBlock &&
+          !custom.contains(genUiSystemPrompt.trim()))
         genUiSystemPrompt.trim(),
       if (settings.timeToolEnabled) formatTimeToolContext(DateTime.now()),
     ];

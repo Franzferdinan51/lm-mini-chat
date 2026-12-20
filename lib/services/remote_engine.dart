@@ -287,7 +287,10 @@ class RemoteEngine implements InferenceEngine {
         }
       }
       if (parts.isEmpty) {
-        parts.add({'type': 'text', 'text': ''});
+        // Nothing text- or media-wise survived (e.g. attachment-only message
+        // whose files are gone). Skip it rather than sending an empty part
+        // that some OpenAI-compatible servers reject.
+        continue;
       }
       payload.add({
         'role': message.role.wireName,

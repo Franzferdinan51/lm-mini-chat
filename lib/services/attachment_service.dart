@@ -151,9 +151,18 @@ class AttachmentService {
   Future<List<ChatAttachment>> pickImages() async {
     final files = await _picker.pickImages();
     final stored = <ChatAttachment>[];
-    for (final file in files) {
-      if (stored.length >= maxImagesPerMessage) break;
-      stored.add(await storeFile(file, fallbackKind: AttachmentKind.image));
+    try {
+      for (final file in files) {
+        if (stored.length >= maxImagesPerMessage) break;
+        stored.add(await storeFile(file, fallbackKind: AttachmentKind.image));
+      }
+    } catch (_) {
+      // A rejected file later in the batch must not leave earlier copies
+      // behind as orphaned files in app storage.
+      for (final attachment in stored) {
+        await deleteFile(attachment);
+      }
+      rethrow;
     }
     return stored;
   }

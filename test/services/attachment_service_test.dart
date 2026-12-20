@@ -114,6 +114,25 @@ void main() {
       expect(result, hasLength(AttachmentService.maxImagesPerMessage));
     });
 
+    test('cleans up earlier copies when a later image is too large', () async {
+      final svc = AttachmentService(
+        picker: _FakePicker(images: [
+          pickFile('ok.png', [1]),
+          pickFile('big.png', [1, 2, 3, 4, 5]),
+        ]),
+        directoryProvider: () async => tempDir,
+        maxImageBytes: 4,
+      );
+      await expectLater(svc.pickImages(), throwsA(isA<AttachmentException>()));
+      final attachmentsDir = Directory(p.join(tempDir.path, 'attachments'));
+      expect(
+        attachmentsDir.existsSync()
+            ? attachmentsDir.listSync()
+            : const <FileSystemEntity>[],
+        isEmpty,
+      );
+    });
+
     test('rejects oversized files without copying them', () async {
       final svc = AttachmentService(
         picker: _FakePicker(),

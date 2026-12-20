@@ -39,7 +39,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Timer? _urlDebounce;
   Timer? _keyDebounce;
-  Timer? _searchDebounce;
+  Timer? _searxngDebounce;
+  Timer? _tavilyDebounce;
+  Timer? _braveDebounce;
 
   @override
   void initState() {
@@ -60,7 +62,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     // an IndexedStack so tab switches never dispose this state.
     _urlDebounce?.cancel();
     _keyDebounce?.cancel();
-    _searchDebounce?.cancel();
+    _searxngDebounce?.cancel();
+    _tavilyDebounce?.cancel();
+    _braveDebounce?.cancel();
     _baseUrl.dispose();
     _apiKey.dispose();
     _searxngUrl.dispose();
@@ -113,31 +117,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _onSearxngChanged(String value) {
     _searxngTouched = true;
     setState(() {});
-    _searchDebounce?.cancel();
+    _searxngDebounce?.cancel();
     if (value.trim().isNotEmpty && !_isValidUrl(value)) return;
-    _searchDebounce = Timer(const Duration(milliseconds: 450), () {
+    _searxngDebounce = Timer(const Duration(milliseconds: 450), () {
       ref.read(settingsProvider.notifier).setSearxngUrl(value);
     });
   }
 
   void _onTavilyChanged(String value) {
     _tavilyTouched = true;
-    _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 450), () {
+    _tavilyDebounce?.cancel();
+    _tavilyDebounce = Timer(const Duration(milliseconds: 450), () {
       ref.read(settingsProvider.notifier).setTavilyApiKey(value);
     });
   }
 
   void _onBraveChanged(String value) {
     _braveTouched = true;
-    _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 450), () {
+    _braveDebounce?.cancel();
+    _braveDebounce = Timer(const Duration(milliseconds: 450), () {
       ref.read(settingsProvider.notifier).setBraveApiKey(value);
     });
   }
 
   Future<void> _flushSearchKeys() async {
-    _searchDebounce?.cancel();
+    _searxngDebounce?.cancel();
+    _tavilyDebounce?.cancel();
+    _braveDebounce?.cancel();
     final controller = ref.read(settingsProvider.notifier);
     if (_searxngTouched &&
         (_searxngUrl.text.trim().isEmpty || _isValidUrl(_searxngUrl.text))) {

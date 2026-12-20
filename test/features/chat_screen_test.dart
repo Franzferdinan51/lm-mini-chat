@@ -305,6 +305,31 @@ void main() {
 
       expect(find.text('server went away'), findsOneWidget);
     });
+
+    testWidgets('stream error offers Retry and resends the last message',
+        (tester) async {
+      final engine = FakeEngine();
+      await pumpChatScreen(tester, engine: engine);
+      await tester.enterText(find.byType(TextField), 'hi');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await settle(tester);
+      engine.emitError(const InferenceException('server went away'));
+      await engine.finish();
+      await settle(tester);
+      await settle(tester);
+
+      expect(find.text('Retry'), findsOneWidget);
+      await tester.tap(find.text('Retry'));
+      await settle(tester);
+      expect(engine.requests, hasLength(2));
+
+      engine.emitContent('recovered');
+      await engine.finish();
+      await settle(tester);
+      expect(find.text('recovered'), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+    });
   });
 
   group('system prompt sheet', () {

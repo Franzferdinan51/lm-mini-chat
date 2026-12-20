@@ -390,6 +390,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   message: state.error!,
                   onDismiss: () =>
                       ref.read(chatControllerProvider.notifier).clearError(),
+                  onRetry: state.isGenerating ||
+                          !state.messages.any((m) => m.role == ChatRole.user)
+                      ? null
+                      : () => ref
+                          .read(chatControllerProvider.notifier)
+                          .regenerate(),
                 ),
               Expanded(
                 child: state.messages.isEmpty
@@ -516,10 +522,15 @@ class _ModelChip extends ConsumerWidget {
 // ---------------------------------------------------------------------------
 
 class _ErrorBanner extends StatelessWidget {
-  const _ErrorBanner({required this.message, required this.onDismiss});
+  const _ErrorBanner({
+    required this.message,
+    required this.onDismiss,
+    this.onRetry,
+  });
 
   final String message;
   final VoidCallback onDismiss;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -546,6 +557,15 @@ class _ErrorBanner extends StatelessWidget {
                   ),
             ),
           ),
+          if (onRetry != null)
+            TextButton(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(
+                foregroundColor: scheme.onErrorContainer,
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const Text('Retry'),
+            ),
           IconButton(
             icon: Icon(Icons.close_rounded,
                 size: 18, color: scheme.onErrorContainer),
@@ -1751,8 +1771,12 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
+    final media = MediaQuery.of(context);
+    final available =
+        media.size.height - media.viewInsets.bottom - media.padding.bottom;
+    final height = available.clamp(0.0, media.size.height * 0.72);
     return SizedBox(
-      height: MediaQuery.of(context).size.height * 0.72,
+      height: height,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

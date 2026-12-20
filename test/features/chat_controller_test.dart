@@ -639,6 +639,23 @@ void main() {
       expect(rows.map((r) => r.content), ['hello', 'second answer']);
     });
 
+    test('keeps the stored reply when model selection fails', () async {
+      await controller.send('hello');
+      engine.emitContent('first answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      final cid = s().conversationId!;
+
+      engine.loadModelError = const InferenceException('model unavailable');
+      expect(await controller.regenerate(), isFalse);
+
+      expect(s().messages.map((m) => m.content), ['hello', 'first answer']);
+      expect(s().error, contains('model unavailable'));
+      final rows = await db.getMessages(cid);
+      expect(rows.map((r) => r.content), ['hello', 'first answer']);
+      engine.loadModelError = null;
+    });
+
     test('is rejected with no conversation or a user message', () async {
       expect(await controller.regenerate(), isFalse);
       expect(engine.requests, isEmpty);

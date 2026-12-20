@@ -449,10 +449,13 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
   /// Make [model] the one used for chat. Purely a client-side choice —
   /// the id is sent as the `model` field of each chat request.
   Future<void> select(ServerModel model) async {
+    // Load into the engine first: if the model cannot be selected, the
+    // active model and persisted preference must stay untouched.
+    await _ref.read(engineProvider).loadModel(model.toModelInfo());
+    if (!mounted) return;
     _selectionMade = true;
     state = state.copyWith(activeModelId: model.id);
     await _storage.write(key: _kActiveModel, value: model.id);
-    await _ref.read(engineProvider).loadModel(model.toModelInfo());
   }
 
   /// Re-read which model instances are currently loaded. Safe to call when

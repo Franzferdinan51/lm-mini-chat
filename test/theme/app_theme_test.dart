@@ -34,6 +34,37 @@ void main() {
     }
   });
 
+  test('dark theme is a colorful midnight scheme, not plain grey', () {
+    final dark = AppTheme.dark().colorScheme;
+    final light = AppTheme.light().colorScheme;
+    // Deep navy surface, distinct from the airy light surface.
+    expect(dark.surface, isNot(light.surface));
+    expect(dark.surface.computeLuminance(), lessThan(0.05));
+    // Vibrant accents: bright teal primary, violet secondary, peach tertiary.
+    expect(dark.primary.computeLuminance(), greaterThan(0.5));
+    expect(dark.secondary, isNot(dark.primary));
+    expect(dark.tertiary, isNot(dark.secondary));
+    // Transparent scaffolds let the AppBackdrop gradient show through.
+    expect(AppTheme.dark().scaffoldBackgroundColor, Colors.transparent);
+    expect(AppTheme.light().scaffoldBackgroundColor, Colors.transparent);
+  });
+
+  testWidgets('AppBackdrop paints a gradient behind its child', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.dark(),
+      home: const AppBackdrop(child: Scaffold(body: Text('content'))),
+    ));
+    expect(find.text('content'), findsOneWidget);
+    final decorated =
+        tester.widgetList<DecoratedBox>(find.byType(DecoratedBox));
+    final hasGradient = decorated.any(
+      (box) =>
+          box.decoration is BoxDecoration &&
+          (box.decoration as BoxDecoration).gradient is LinearGradient,
+    );
+    expect(hasGradient, isTrue);
+  });
+
   testWidgets('app shell renders Chat / Models / Settings destinations',
       (tester) async {
     await tester.pumpWidget(const ProviderScope(child: LmMiniChatApp()));

@@ -145,6 +145,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     final params = settings.params;
     final controller = ref.read(settingsProvider.notifier);
+    final scheme = Theme.of(context).colorScheme;
     final urlInvalid = _urlTouched && !_isValidUrl(_baseUrl.text);
     final isDefaultParams = params.temperature == 0.7 &&
         params.topP == 0.95 &&
@@ -160,7 +161,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
           children: [
+            _SettingsHero(scheme: scheme),
+            const SizedBox(height: 16),
             _SectionCard(
+              accent: scheme.primary,
               icon: Icons.dns_rounded,
               title: 'Server',
               subtitle: 'The only server this app ever contacts.',
@@ -289,6 +293,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
             const SizedBox(height: 16),
             _SectionCard(
+              accent: scheme.tertiary,
               icon: Icons.tune_rounded,
               title: 'Generation',
               subtitle: 'Defaults for every new message.',
@@ -344,6 +349,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
             const SizedBox(height: 16),
             _SectionCard(
+              accent: scheme.secondary,
               icon: Icons.palette_outlined,
               title: 'Appearance',
               children: [
@@ -382,16 +388,31 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Container(
-                      width: 36,
-                      height: 36,
+                      width: 38,
+                      height: 38,
                       decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.primaryContainer,
                         shape: BoxShape.circle,
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            scheme.primary,
+                            Color.lerp(scheme.primary, scheme.secondary, 0.8) ??
+                                scheme.secondary,
+                          ],
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: scheme.primary.withValues(alpha: 0.28),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
                       ),
-                      child: Icon(
+                      child: const Icon(
                         Icons.lock_outline_rounded,
                         size: 18,
-                        color: Theme.of(context).colorScheme.onPrimaryContainer,
+                        color: Colors.white,
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -438,6 +459,83 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 }
 
+class _SettingsHero extends StatelessWidget {
+  const _SettingsHero({required this.scheme});
+
+  final ColorScheme scheme;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color.lerp(scheme.primary, scheme.surface, 0.35) ?? scheme.primary,
+            Color.lerp(scheme.secondary, scheme.surface, 0.4) ??
+                scheme.secondary,
+            Color.lerp(scheme.tertiary, scheme.surface, 0.5) ?? scheme.tertiary,
+          ],
+        ),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+        boxShadow: [
+          BoxShadow(
+            color: scheme.primary.withValues(alpha: 0.22),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 52,
+            height: 52,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
+            ),
+            child: const Icon(
+              Icons.tune_rounded,
+              color: Colors.white,
+              size: 26,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Your private AI workspace',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Endpoint, generation defaults and look — stored on this '
+                  'device, nowhere else.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: Colors.white.withValues(alpha: 0.88),
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _SectionCard extends StatelessWidget {
   const _SectionCard({
     required this.icon,
@@ -445,18 +543,21 @@ class _SectionCard extends StatelessWidget {
     required this.children,
     this.subtitle,
     this.action,
+    this.accent,
   });
 
   final IconData icon;
   final String title;
   final String? subtitle;
   final Widget? action;
+  final Color? accent;
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final accent = this.accent ?? scheme.primary;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -465,8 +566,17 @@ class _SectionCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(icon, size: 20, color: scheme.primary),
-                const SizedBox(width: 8),
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: accent.withValues(alpha: 0.35)),
+                  ),
+                  child: Icon(icon, size: 19, color: accent),
+                ),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,

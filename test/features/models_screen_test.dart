@@ -101,6 +101,56 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('loaded models show an unload button that calls the controller',
+      (tester) async {
+    final container = await pumpModelsScreen(
+      tester,
+      models: const ServerModelsState(
+        models: [ServerModel(id: 'big-model')],
+        activeModelId: 'big-model',
+        loadedInstances: {
+          'big-model': ['big-model:1'],
+        },
+      ),
+    );
+    final fake =
+        container.read(serverModelsProvider.notifier) as FakeModelsController;
+
+    expect(find.text('in memory'), findsOneWidget);
+    expect(find.byTooltip('Ask server to load this model'), findsNothing);
+
+    await tester.tap(find.byTooltip('Unload from memory'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(fake.unloadCount, 1);
+    expect(find.text('Unloaded big-model from memory.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('failed unload reports the error in a snackbar', (tester) async {
+    final container = await pumpModelsScreen(
+      tester,
+      models: const ServerModelsState(
+        models: [ServerModel(id: 'big-model')],
+        activeModelId: 'big-model',
+        loadedInstances: {
+          'big-model': ['big-model:1'],
+        },
+      ),
+    );
+    final fake =
+        container.read(serverModelsProvider.notifier) as FakeModelsController;
+    fake.unloadAccepted = false;
+
+    await tester.tap(find.byTooltip('Unload from memory'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Could not unload big-model.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('load request success message is shown', (tester) async {
     final container = await pumpModelsScreen(
       tester,

@@ -200,5 +200,70 @@ class ModelService {
     }
   }
 
+  /// Loaded model instances from LM Studio's management API
+  /// (`GET {origin}/api/v1/models`), keyed by model id -> instance ids.
+  ///
+  /// Returns an empty map when the endpoint is unavailable (older LM Studio,
+  /// LocalAI, self-hosted servers that only implement the OpenAI API) — the
+  /// unload button simply stays hidden in that case.
+  Future<Map<String, List<String>>> fetchLoadedInstances({
+    required String baseUrl,
+    String? apiKey,
+  }) async {
+    try {
+      final uri = Uri.parse('${_managementBase(baseUrl)}/api/v1/models');
+      final response =
+          await _client.get(uri, headers: _headers(apiKey)).timeout(
+                const Duration(seconds: 5),
+              );
+      if (response.statusCode != 200) return const {};
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map) return const {};
+      final list = decoded['models'];
+      if (list is! List) return const {};
+      final loaded = <String, List<String>>{};
+      for (final entry in list) {
+        if (entry is! Map) continue;
+        final key = entry['key'];
+        final instances = entry['loaded_instances'];
+        if (key is! String || instances is! List) continue;
+        final ids = instances
+            .whereType<Map>()
+            .map((i) => i['id'])
+            .whereType<String>()
+            .toList();
+        if (ids.isNotEmpty) loaded[key] = ids;
+      }
+      return loaded;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Unload a loaded model instance via `POST {origin}/api/v1/models/unload`.
+  /// Returns true when the server accepted the request.
+  Future<bool> unloadModel({
+    required String baseUrl,
+    String? apiKey,
+    required String instanceId,
+  }) async {
+    try {
+      final uri = Uri.parse('${_managementBase(baseUrl)}/api/v1/models/unload');
+      final response = await _client
+          .post(
+            uri,
+            headers: {
+              ..._headers(apiKey),
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'instance_id': instanceId}),
+          )
+          .timeout(const Duration(seconds: 30));
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void dispose() => _client.close();
 }

@@ -97,6 +97,25 @@ class FakeModelsController extends ServerModelsController {
 
   @override
   Future<bool> requestLoad(ServerModel model) async => loadAccepted;
+
+  int unloadCount = 0;
+  bool unloadAccepted = true;
+  final List<ServerModel> unloaded = [];
+
+  @override
+  Future<bool> unload(ServerModel model) async {
+    unloadCount++;
+    if (unloadAccepted) {
+      unloaded.add(model);
+      final next = Map<String, List<String>>.from(state.loadedInstances)
+        ..remove(model.id);
+      state = state.copyWith(loadedInstances: next);
+    }
+    return unloadAccepted;
+  }
+
+  @override
+  Future<void> refreshLoaded() async {}
 }
 
 /// In-memory [ChatDb] for tests.

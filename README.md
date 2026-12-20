@@ -10,14 +10,15 @@ Privacy-first mobile chat client for **LM Studio**. Connects to your LM Studio s
 
 ## Features
 
-- Streaming chat with stop-generation, reasoning (collapsible "Thinking" view), markdown and code-block rendering, and copy-to-clipboard for messages
-- Model list pulled live from the server (`GET /v1/models`) — switch models from the app's model picker, with an optional server-side load request where the endpoint supports it
+- Streaming chat with stop-generation, reasoning (collapsible "Thinking" view), rich markdown bubbles (headings, tables, callouts, inline code, code blocks), and copy-to-clipboard for messages
+- GenUI cards in chat: assistant replies can include fenced ```genui JSON blocks that render as native cards (stats, progress bars, lists, chips, callouts, key/value rows, tables, action buttons that prefill the composer). The system-prompt sheet has a one-tap "Add GenUI cards" button that inserts the schema for the model
+- Model list pulled live from the server (`GET /v1/models`) — decision models (`d1-*`) and speculative drafters are hidden. Switch models from the model picker; load a model into memory with the download button and unload loaded models with the eject button where LM Studio's management API is available
 - Per-chat system prompt (edited in a sheet from the Chat screen) and generation parameters (temperature, top-p, top-k, max tokens)
 - Local chat history with full-text search, stored on the phone only
 - Settings: validated endpoint URL, API key, generation defaults, theme (system / light / dark), and test-connection feedback
 - Endpoint + API key stored in the platform secure store (Android Keystore / iOS Keychain)
 - Works with any OpenAI-compatible server (LM Studio incl. LM Link, LocalAI, self-hosted) — LM Studio is the primary target
-- Light and dark Material 3 UI
+- Colorful Material 3 UI: airy mint light mode and a midnight aurora dark mode with teal, violet and peach accents, gradient cards, bubbles, and a soft backdrop
 
 ## Architecture
 

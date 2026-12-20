@@ -25,6 +25,8 @@ class LmMiniChatApp extends ConsumerWidget {
       themeMode: settings.themeMode,
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
+      builder: (context, child) =>
+          AppBackdrop(child: child ?? const SizedBox.shrink()),
       home: _HomeShell(initialIndex: initialIndex),
     );
   }

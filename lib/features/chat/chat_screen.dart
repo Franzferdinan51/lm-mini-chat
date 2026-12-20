@@ -3,7 +3,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/chat_db.dart';
@@ -11,6 +10,7 @@ import '../../services/inference_engine.dart';
 import '../../state/providers.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/time_format.dart';
+import '../../widgets/rich_message.dart';
 import 'chat_controller.dart';
 
 class ChatScreen extends ConsumerStatefulWidget {
@@ -118,8 +118,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     ref.read(chatControllerProvider.notifier).setSystemPrompt,
               ),
               const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+              Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   TextButton.icon(
                     icon: const Icon(Icons.clear_all),
@@ -131,7 +134,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           .setSystemPrompt('');
                     },
                   ),
-                  const SizedBox(width: 8),
+                  TextButton.icon(
+                    icon: const Icon(Icons.auto_awesome_mosaic_outlined),
+                    label: const Text('Add GenUI cards'),
+                    onPressed: () {
+                      if (_systemPrompt.text.contains('```genui')) return;
+                      final current = _systemPrompt.text.trim();
+                      final next = current.isEmpty
+                          ? genUiSystemPrompt
+                          : '$current\n\n$genUiSystemPrompt';
+                      _systemPrompt.text = next;
+                      _systemPrompt.selection =
+                          TextSelection.collapsed(offset: next.length);
+                      ref
+                          .read(chatControllerProvider.notifier)
+                          .setSystemPrompt(next);
+                    },
+                  ),
                   FilledButton(
                     onPressed: () => Navigator.of(sheetContext).pop(),
                     child: const Text('Done'),
@@ -159,6 +178,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       isScrollControlled: true,
       builder: (_) => const _HistorySheet(),
     );
+  }
+
+  void _applyGenUiPrompt(String prompt) {
+    _composer.text = prompt;
+    _composer.selection = TextSelection.collapsed(offset: prompt.length);
   }
 
   void _startNewChat() {
@@ -239,8 +263,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         ScrollViewKeyboardDismissBehavior.onDrag,
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
                     itemCount: state.messages.length,
-                    itemBuilder: (context, i) =>
-                        _MessageBubble(message: state.messages[i]),
+                    itemBuilder: (context, i) => _MessageBubble(
+                      message: state.messages[i],
+                      onGenUiAction: _applyGenUiPrompt,
+                    ),
                   ),
           ),
           _Composer(
@@ -409,18 +435,29 @@ class _EmptyState extends ConsumerWidget {
                     gradient: LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
-                      colors: [scheme.primary, scheme.tertiary],
+                      colors: [
+                        scheme.primary,
+                        Color.lerp(scheme.primary, scheme.secondary, 0.65) ??
+                            scheme.secondary,
+                        scheme.tertiary,
+                      ],
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: scheme.primary.withValues(alpha: 0.25),
-                        blurRadius: 24,
-                        offset: const Offset(0, 8),
+                        color: scheme.primary.withValues(alpha: 0.35),
+                        blurRadius: 28,
+                        spreadRadius: 2,
+                        offset: const Offset(0, 10),
+                      ),
+                      BoxShadow(
+                        color: scheme.secondary.withValues(alpha: 0.25),
+                        blurRadius: 40,
+                        offset: const Offset(0, 16),
                       ),
                     ],
                   ),
                   child: Icon(Icons.auto_awesome_rounded,
-                      color: scheme.onPrimary, size: 32),
+                      color: Colors.white, size: 32),
                 ),
                 const SizedBox(height: 20),
                 Text(
@@ -455,7 +492,17 @@ class _EmptyState extends ConsumerWidget {
                     children: [
                       for (final s in _suggestions)
                         ActionChip(
+                          avatar: Icon(
+                            Icons.auto_awesome_outlined,
+                            size: 16,
+                            color: scheme.primary,
+                          ),
                           label: Text(s),
+                          backgroundColor: scheme.surfaceContainerLow
+                              .withValues(alpha: 0.85),
+                          side: BorderSide(
+                            color: scheme.primary.withValues(alpha: 0.25),
+                          ),
                           onPressed: () => onSuggestion(s),
                         ),
                     ],
@@ -513,13 +560,24 @@ class _Composer extends StatelessWidget {
           decoration: BoxDecoration(
             color: scheme.surfaceContainerLow,
             borderRadius: BorderRadius.circular(26),
-            border:
-                Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+            border: Border.all(
+              color: Color.lerp(
+                    scheme.outlineVariant,
+                    scheme.primary,
+                    0.35,
+                  ) ??
+                  scheme.outlineVariant,
+            ),
             boxShadow: [
               BoxShadow(
-                color: scheme.shadow.withValues(alpha: 0.05),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
+                color: scheme.primary.withValues(alpha: 0.12),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+              BoxShadow(
+                color: scheme.shadow.withValues(alpha: 0.18),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
               ),
             ],
           ),
@@ -587,15 +645,16 @@ void _copyText(BuildContext context, String text) {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message});
+  const _MessageBubble({required this.message, this.onGenUiAction});
 
   final UiMessage message;
+  final ValueChanged<String>? onGenUiAction;
 
   @override
   Widget build(BuildContext context) {
     return message.role == ChatRole.user
         ? _UserBubble(message: message)
-        : _AssistantBubble(message: message);
+        : _AssistantBubble(message: message, onGenUiAction: onGenUiAction);
   }
 }
 
@@ -626,10 +685,22 @@ class _UserBubble extends StatelessWidget {
                   end: Alignment.bottomRight,
                   colors: [
                     scheme.primary,
-                    Color.lerp(scheme.primary, scheme.tertiary, 0.35) ??
+                    Color.lerp(scheme.primary, scheme.secondary, 0.75) ??
                         scheme.primary,
+                    Color.lerp(scheme.secondary, scheme.tertiary, 0.45) ??
+                        scheme.secondary,
                   ],
                 ),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.14),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: scheme.primary.withValues(alpha: 0.28),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
                 borderRadius: const BorderRadius.only(
                   topLeft: Radius.circular(20),
                   topRight: Radius.circular(20),
@@ -653,9 +724,10 @@ class _UserBubble extends StatelessWidget {
 }
 
 class _AssistantBubble extends StatelessWidget {
-  const _AssistantBubble({required this.message});
+  const _AssistantBubble({required this.message, this.onGenUiAction});
 
   final UiMessage message;
+  final ValueChanged<String>? onGenUiAction;
 
   @override
   Widget build(BuildContext context) {
@@ -671,13 +743,20 @@ class _AssistantBubble extends StatelessWidget {
             height: 28,
             margin: const EdgeInsets.only(top: 2),
             decoration: BoxDecoration(
-              color: scheme.secondaryContainer,
               shape: BoxShape.circle,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [scheme.primaryContainer, scheme.secondaryContainer],
+              ),
+              border: Border.all(
+                color: scheme.primary.withValues(alpha: 0.35),
+              ),
             ),
             child: Icon(
               Icons.auto_awesome_rounded,
               size: 15,
-              color: scheme.onSecondaryContainer,
+              color: scheme.onPrimaryContainer,
             ),
           ),
           const SizedBox(width: 10),
@@ -688,10 +767,38 @@ class _AssistantBubble extends StatelessWidget {
                 if (message.reasoning.isNotEmpty)
                   _ReasoningPanel(message: message),
                 if (message.content.isNotEmpty)
-                  MarkdownBody(
-                    data: message.content,
-                    selectable: true,
-                    styleSheet: AppTheme.markdownStyleSheet(context),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          scheme.surfaceContainerLow.withValues(alpha: 0.92),
+                          Color.lerp(
+                                scheme.surfaceContainerLow,
+                                scheme.primaryContainer,
+                                0.18,
+                              )?.withValues(alpha: 0.92) ??
+                              scheme.surfaceContainerLow,
+                        ],
+                      ),
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(6),
+                        topRight: Radius.circular(20),
+                        bottomLeft: Radius.circular(20),
+                        bottomRight: Radius.circular(20),
+                      ),
+                      border: Border.all(
+                        color: scheme.outlineVariant.withValues(alpha: 0.6),
+                      ),
+                    ),
+                    child: RichMessageContent(
+                      content: message.content,
+                      onAction: onGenUiAction,
+                      styleSheet: AppTheme.markdownStyleSheet(context),
+                    ),
                   )
                 else if (message.isStreaming && message.reasoning.isEmpty)
                   const Padding(

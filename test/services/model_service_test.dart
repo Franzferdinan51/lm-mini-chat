@@ -221,6 +221,93 @@ void main() {
     });
   });
 
+  group('ModelService.fetchLoadedInstances', () {
+    test('parses loaded instances from the management API', () async {
+      final stub = StubHttpClient((request) async {
+        expect(request.url.toString(), 'http://host:1234/api/v1/models');
+        return http.StreamedResponse(
+          Stream.value(utf8.encode(jsonEncode({
+            'models': <Object?>[
+              {
+                'key': 'd1-omni-2b',
+                'loaded_instances': [
+                  {'id': 'd1-omni-2b:2'},
+                  {'id': 'd1-omni-2b'},
+                ],
+              },
+              {'key': 'qwen-chat', 'loaded_instances': <Object?>[]},
+              {'key': 'broken', 'loaded_instances': 'nope'},
+              'not-a-map',
+            ]
+          }))),
+          200,
+        );
+      });
+      final loaded = await ModelService(client: stub)
+          .fetchLoadedInstances(baseUrl: 'http://host:1234/v1');
+      expect(loaded, {
+        'd1-omni-2b': ['d1-omni-2b:2', 'd1-omni-2b'],
+      });
+    });
+
+    test('returns an empty map when the endpoint is unsupported or down',
+        () async {
+      final notFound = StubHttpClient((_) async => http.StreamedResponse(
+            Stream.value(utf8.encode('nope')),
+            404,
+          ));
+      expect(
+        await ModelService(client: notFound)
+            .fetchLoadedInstances(baseUrl: 'http://host/v1'),
+        isEmpty,
+      );
+      final throwing = StubHttpClient((_) async => throw StateError('down'));
+      expect(
+        await ModelService(client: throwing)
+            .fetchLoadedInstances(baseUrl: 'http://host/v1'),
+        isEmpty,
+      );
+    });
+  });
+
+  group('ModelService.unloadModel', () {
+    test('posts the instance id to the unload endpoint', () async {
+      final stub = StubHttpClient((_) async => http.StreamedResponse(
+            Stream.value(utf8.encode('{}')),
+            200,
+          ));
+      final ok = await ModelService(client: stub).unloadModel(
+        baseUrl: 'http://host:1234/v1',
+        apiKey: 'k',
+        instanceId: 'model:1',
+      );
+      expect(ok, isTrue);
+      final sent = stub.requests.single as http.Request;
+      expect(sent.method, 'POST');
+      expect(sent.url.toString(), 'http://host:1234/api/v1/models/unload');
+      expect(jsonDecode(sent.body), {'instance_id': 'model:1'});
+      expect(sent.headers['Authorization'], 'Bearer k');
+    });
+
+    test('returns false on errors and network failures', () async {
+      final failing = StubHttpClient((_) async => http.StreamedResponse(
+            Stream.value(utf8.encode('err')),
+            500,
+          ));
+      expect(
+        await ModelService(client: failing)
+            .unloadModel(baseUrl: 'http://host/v1', instanceId: 'x'),
+        isFalse,
+      );
+      final throwing = StubHttpClient((_) async => throw StateError('down'));
+      expect(
+        await ModelService(client: throwing)
+            .unloadModel(baseUrl: 'http://host/v1', instanceId: 'x'),
+        isFalse,
+      );
+    });
+  });
+
   group('ModelService.requestLoad', () {
     test('posts to the management API outside /v1 and reports 2xx success',
         () async {

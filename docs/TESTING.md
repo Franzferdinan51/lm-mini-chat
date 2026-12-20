@@ -23,13 +23,14 @@ The app is a thin client — inference performance is the server's. Budgets cove
 
 ## Test suite structure
 
-The `test/` directory holds 128 unit and widget tests:
+The `test/` directory holds 159 unit and widget tests:
 
 - `test/services/` — `inference_engine_test.dart`, `model_service_test.dart`, `remote_engine_test.dart`
 - `test/data/` — `chat_db_test.dart`, including schema migration tests (v1 → v2)
-- `test/state/` — `providers_test.dart` (model list refresh/filtering)
+- `test/state/` — `providers_test.dart` (model list refresh/filtering, loaded instances, unload)
 - `test/features/` — `chat_controller_test.dart` (controller) and widget tests for the chat, models, and settings screens
-- `test/theme/` — `app_theme_test.dart` (light/dark themes)
+- `test/theme/` — `app_theme_test.dart` (light/dark themes, AppBackdrop gradient)
+- `test/widgets/` — `genui_block_test.dart` (GenUI card renderer), `rich_message_test.dart` (GenUI fence splitting + markdown/GenUI rendering)
 - `test/utils/` — `time_format_test.dart`
 - `test/widget_test.dart` — app-shell widget test
 

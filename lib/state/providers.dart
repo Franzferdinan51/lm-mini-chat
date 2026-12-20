@@ -169,6 +169,8 @@ class ServerModelsState {
     this.error,
     this.activeModelId,
     this.loadingModelIds = const {},
+    this.loadedInstances = const {},
+    this.unloadingModelIds = const {},
   });
 
   final List<ServerModel> models;
@@ -182,6 +184,19 @@ class ServerModelsState {
   /// model: concurrent load requests for different models must not share
   /// a single loading indicator.
   final Set<String> loadingModelIds;
+
+  /// Loaded instances per model id (from LM Studio's management API).
+  /// Empty when the server does not expose loaded-instance state.
+  final Map<String, List<String>> loadedInstances;
+
+  /// Models with an in-flight unload request.
+  final Set<String> unloadingModelIds;
+
+  /// True when [modelId] currently has at least one loaded instance.
+  bool isModelLoaded(String modelId) =>
+      loadedInstances[modelId]?.isNotEmpty ?? false;
+
+  bool isUnloadingModel(String modelId) => unloadingModelIds.contains(modelId);
 
   /// The first in-flight load, if any (kept for callers that only need
   /// "is something loading").
@@ -205,6 +220,8 @@ class ServerModelsState {
     String? activeModelId,
     bool clearActiveModelId = false,
     Set<String>? loadingModelIds,
+    Map<String, List<String>>? loadedInstances,
+    Set<String>? unloadingModelIds,
   }) {
     return ServerModelsState(
       models: models ?? this.models,
@@ -213,6 +230,8 @@ class ServerModelsState {
       activeModelId:
           clearActiveModelId ? null : (activeModelId ?? this.activeModelId),
       loadingModelIds: loadingModelIds ?? this.loadingModelIds,
+      loadedInstances: loadedInstances ?? this.loadedInstances,
+      unloadingModelIds: unloadingModelIds ?? this.unloadingModelIds,
     );
   }
 }
@@ -270,6 +289,13 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
       // Decision models and speculative drafters cannot hold a chat
       // conversation: hide them from the list and the picker.
       final models = fetched.where((m) => !isUtilityModelId(m.id)).toList();
+      // Loaded-instance state powers the Unload button; optional servers
+      // return an empty map and simply never show it.
+      final loaded = await _ref.read(modelServiceProvider).fetchLoadedInstances(
+            baseUrl: settings.baseUrl,
+            apiKey: settings.apiKey,
+          );
+      if (!mounted || seq != _refreshSeq) return;
       // Keep the saved selection if the server still offers it; otherwise
       // default to the first chat-capable model so chat is usable
       // immediately (embedding models can't chat, so skip ids that look
@@ -290,6 +316,7 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
         models: models,
         isLoading: false,
         activeModelId: active,
+        loadedInstances: loaded,
       );
     } on InferenceException catch (e) {
       if (!mounted || seq != _refreshSeq) return;
@@ -309,6 +336,18 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
     await _ref.read(engineProvider).loadModel(model.toModelInfo());
   }
 
+  /// Re-read which model instances are currently loaded. Safe to call when
+  /// the server does not implement the management API (yields an empty map).
+  Future<void> refreshLoaded() async {
+    final settings = _ref.read(settingsProvider);
+    final loaded = await _ref.read(modelServiceProvider).fetchLoadedInstances(
+          baseUrl: settings.baseUrl,
+          apiKey: settings.apiKey,
+        );
+    if (!mounted) return;
+    state = state.copyWith(loadedInstances: loaded);
+  }
+
   /// Ask the server to load [model] into memory now (optional endpoint).
   /// Returns true if the server accepted; false means unsupported — the
   /// server will typically JIT-load on the first chat request instead.
@@ -318,15 +357,60 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
       loadingModelIds: {...state.loadingModelIds, model.id},
     );
     try {
-      return await _ref.read(modelServiceProvider).requestLoad(
+      final ok = await _ref.read(modelServiceProvider).requestLoad(
             baseUrl: settings.baseUrl,
             apiKey: settings.apiKey,
             modelId: model.id,
           );
+      if (ok && mounted) await refreshLoaded();
+      return ok;
     } finally {
       if (mounted) {
         state = state.copyWith(
           loadingModelIds: {...state.loadingModelIds}..remove(model.id),
+        );
+      }
+    }
+  }
+
+  /// Unload every loaded instance of [model] from server memory. Returns
+  /// true when at least one instance was unloaded and none failed.
+  Future<bool> unload(ServerModel model) async {
+    state = state.copyWith(
+      unloadingModelIds: {...state.unloadingModelIds, model.id},
+    );
+    try {
+      var instances = state.loadedInstances[model.id];
+      if (instances == null || instances.isEmpty) {
+        await refreshLoaded();
+        instances = state.loadedInstances[model.id];
+      }
+      if (instances == null || instances.isEmpty) return false;
+      final service = _ref.read(modelServiceProvider);
+      final settings = _ref.read(settingsProvider);
+      var ok = true;
+      for (final instanceId in instances) {
+        final loaded = await service.unloadModel(
+          baseUrl: settings.baseUrl,
+          apiKey: settings.apiKey,
+          instanceId: instanceId,
+        );
+        if (!loaded) ok = false;
+      }
+      if (mounted) {
+        final next = Map<String, List<String>>.from(state.loadedInstances)
+          ..remove(model.id);
+        if (ok) {
+          state = state.copyWith(loadedInstances: next);
+        } else {
+          await refreshLoaded();
+        }
+      }
+      return ok;
+    } finally {
+      if (mounted) {
+        state = state.copyWith(
+          unloadingModelIds: {...state.unloadingModelIds}..remove(model.id),
         );
       }
     }

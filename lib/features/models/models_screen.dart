@@ -50,6 +50,22 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
       );
   }
 
+  Future<void> _unload(ServerModel model) async {
+    final ok = await ref.read(serverModelsProvider.notifier).unload(model);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'Unloaded ${model.id} from memory.'
+                : 'Could not unload ${model.id}.',
+          ),
+        ),
+      );
+  }
+
   Future<void> _select(ServerModel model) async {
     await ref.read(serverModelsProvider.notifier).select(model);
     if (!mounted) return;
@@ -237,8 +253,8 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Text(
             'Tap a model to use it for chat. Decision and drafter models are '
-            'hidden. The download icon asks the server to load a model into '
-            'memory now (optional).',
+            'hidden. The download icon loads a model into memory; models in '
+            'memory show an eject button to unload them.',
             style: theme.textTheme.bodySmall
                 ?.copyWith(color: scheme.onSurfaceVariant),
           ),
@@ -262,8 +278,11 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                 model: model,
                 isActive: model.id == state.activeModelId,
                 isLoading: state.isLoadingModel(model.id),
+                isLoaded: state.isModelLoaded(model.id),
+                isUnloading: state.isUnloadingModel(model.id),
                 onTap: () => _select(model),
                 onLoad: () => _requestLoad(model),
+                onUnload: () => _unload(model),
               ),
             ),
       ],
@@ -286,65 +305,86 @@ class _ConnectionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: scheme.secondaryContainer,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(Icons.dns_rounded,
-                  size: 20, color: scheme.onSecondaryContainer),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Server',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    baseUrl,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: isConnected
-                    ? scheme.primaryContainer
-                    : scheme.errorContainer,
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Text(
-                isConnected ? '$modelCount models' : 'Offline',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: isConnected
-                      ? scheme.onPrimaryContainer
-                      : scheme.onErrorContainer,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            scheme.primaryContainer.withValues(alpha: 0.55),
+            Color.lerp(scheme.primaryContainer, scheme.secondaryContainer, 0.7)
+                    ?.withValues(alpha: 0.55) ??
+                scheme.secondaryContainer.withValues(alpha: 0.55),
           ],
         ),
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [scheme.primary, scheme.secondary],
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: scheme.primary.withValues(alpha: 0.28),
+                  blurRadius: 10,
+                  offset: const Offset(0, 3),
+                ),
+              ],
+            ),
+            child: const Icon(Icons.dns_rounded, size: 20, color: Colors.white),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Server',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  baseUrl,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color:
+                  isConnected ? scheme.primaryContainer : scheme.errorContainer,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              isConnected ? '$modelCount models' : 'Offline',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: isConnected
+                    ? scheme.onPrimaryContainer
+                    : scheme.onErrorContainer,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -355,15 +395,21 @@ class _ModelCard extends StatelessWidget {
     required this.model,
     required this.isActive,
     required this.isLoading,
+    required this.isLoaded,
+    required this.isUnloading,
     required this.onTap,
     required this.onLoad,
+    required this.onUnload,
   });
 
   final ServerModel model;
   final bool isActive;
   final bool isLoading;
+  final bool isLoaded;
+  final bool isUnloading;
   final VoidCallback onTap;
   final VoidCallback onLoad;
+  final VoidCallback onUnload;
 
   @override
   Widget build(BuildContext context) {
@@ -394,15 +440,29 @@ class _ModelCard extends StatelessWidget {
                 height: 42,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: isActive
-                      ? scheme.primary
-                      : scheme.surfaceContainerHighest,
+                  color: isActive ? null : scheme.surfaceContainerHighest,
+                  gradient: isActive
+                      ? LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [scheme.primary, scheme.secondary],
+                        )
+                      : null,
                   borderRadius: BorderRadius.circular(13),
+                  boxShadow: isActive
+                      ? [
+                          BoxShadow(
+                            color: scheme.primary.withValues(alpha: 0.3),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ]
+                      : null,
                 ),
                 child: Icon(
                   isActive ? Icons.check_rounded : Icons.smart_toy_outlined,
                   size: 20,
-                  color: isActive ? scheme.onPrimary : scheme.onSurfaceVariant,
+                  color: isActive ? Colors.white : scheme.onSurfaceVariant,
                 ),
               ),
               const SizedBox(width: 12),
@@ -435,6 +495,12 @@ class _ModelCard extends StatelessWidget {
                             background: scheme.tertiaryContainer,
                             foreground: scheme.onTertiaryContainer,
                           ),
+                        if (isLoaded)
+                          _Tag(
+                            label: 'in memory',
+                            background: scheme.secondaryContainer,
+                            foreground: scheme.onSecondaryContainer,
+                          ),
                         if (model.ownedBy != null && model.ownedBy!.isNotEmpty)
                           _Tag(
                             label: model.ownedBy!,
@@ -447,7 +513,7 @@ class _ModelCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 4),
-              if (isLoading)
+              if (isLoading || isUnloading)
                 const Padding(
                   padding: EdgeInsets.all(12),
                   child: SizedBox(
@@ -455,6 +521,13 @@ class _ModelCard extends StatelessWidget {
                     height: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
+                )
+              else if (isLoaded)
+                IconButton(
+                  icon: const Icon(Icons.eject_rounded),
+                  tooltip: 'Unload from memory',
+                  color: scheme.primary,
+                  onPressed: onUnload,
                 )
               else
                 IconButton(

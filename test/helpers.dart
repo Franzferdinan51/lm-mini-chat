@@ -132,6 +132,7 @@ ProviderContainer testContainer({
   required InferenceEngine engine,
   required ChatDb db,
   ServerModelsState models = defaultTestModels,
+  List<Override> overrides = const [],
 }) {
   return ProviderContainer(
     overrides: [
@@ -140,6 +141,7 @@ ProviderContainer testContainer({
       serverModelsProvider.overrideWith(
         (ref) => FakeModelsController(ref, initial: models),
       ),
+      ...overrides,
     ],
   );
 }

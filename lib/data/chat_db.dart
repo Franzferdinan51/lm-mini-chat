@@ -168,6 +168,20 @@ class ChatDb extends _$ChatDb {
     );
   }
 
+  /// Remove the most recent assistant reply in [conversationId] (used by
+  /// Regenerate, so the replaced reply is not left behind in history).
+  Future<void> deleteLastAssistantMessage(int conversationId) async {
+    final last = await (select(messages)
+          ..where((m) =>
+              m.conversationId.equals(conversationId) &
+              m.role.equals('assistant'))
+          ..orderBy([(t) => OrderingTerm.desc(t.id)])
+          ..limit(1))
+        .getSingleOrNull();
+    if (last == null) return;
+    await (delete(messages)..where((m) => m.id.equals(last.id))).go();
+  }
+
   /// Full-text-ish search across all message bodies (chat history search).
   /// Uses LIKE for the scaffold; swap for an FTS5 virtual table if history
   /// grows large. An empty query matches nothing (never the whole history).

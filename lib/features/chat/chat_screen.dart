@@ -278,10 +278,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             ScrollViewKeyboardDismissBehavior.onDrag,
                         padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
                         itemCount: state.messages.length,
-                        itemBuilder: (context, i) => _MessageBubble(
-                          message: state.messages[i],
-                          onGenUiAction: _applyGenUiPrompt,
-                        ),
+                        itemBuilder: (context, i) {
+                          final message = state.messages[i];
+                          final isLast = i == state.messages.length - 1;
+                          return _MessageBubble(
+                            message: message,
+                            onGenUiAction: _applyGenUiPrompt,
+                            onRegenerate: isLast &&
+                                    message.role == ChatRole.assistant &&
+                                    !state.isGenerating
+                                ? () => ref
+                                    .read(chatControllerProvider.notifier)
+                                    .regenerate()
+                                : null,
+                          );
+                        },
                       ),
               ),
               _Composer(
@@ -294,7 +305,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 4),
                   child: Text(
-                    'Generating — tap stop to keep the partial reply',
+                    state.isSearching
+                        ? 'Searching the web…'
+                        : 'Generating — tap stop to keep the partial reply',
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
@@ -667,16 +680,25 @@ void _copyText(BuildContext context, String text) {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, this.onGenUiAction});
+  const _MessageBubble({
+    required this.message,
+    this.onGenUiAction,
+    this.onRegenerate,
+  });
 
   final UiMessage message;
   final ValueChanged<String>? onGenUiAction;
+  final VoidCallback? onRegenerate;
 
   @override
   Widget build(BuildContext context) {
     return message.role == ChatRole.user
         ? _UserBubble(message: message)
-        : _AssistantBubble(message: message, onGenUiAction: onGenUiAction);
+        : _AssistantBubble(
+            message: message,
+            onGenUiAction: onGenUiAction,
+            onRegenerate: onRegenerate,
+          );
   }
 }
 
@@ -746,10 +768,15 @@ class _UserBubble extends StatelessWidget {
 }
 
 class _AssistantBubble extends StatelessWidget {
-  const _AssistantBubble({required this.message, this.onGenUiAction});
+  const _AssistantBubble({
+    required this.message,
+    this.onGenUiAction,
+    this.onRegenerate,
+  });
 
   final UiMessage message;
   final ValueChanged<String>? onGenUiAction;
+  final VoidCallback? onRegenerate;
 
   @override
   Widget build(BuildContext context) {
@@ -845,6 +872,12 @@ class _AssistantBubble extends StatelessWidget {
                           tooltip: 'Copy reply',
                           onPressed: () => _copyText(context, message.content),
                         ),
+                        if (onRegenerate != null)
+                          _MiniAction(
+                            icon: Icons.refresh_rounded,
+                            tooltip: 'Regenerate reply',
+                            onPressed: onRegenerate!,
+                          ),
                       ],
                     ),
                   ),
@@ -1274,6 +1307,36 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
     ref.read(chatControllerProvider.notifier).loadConversation(id);
   }
 
+  Future<void> _copyConversation(Conversation c) async {
+    try {
+      final rows = await ref.read(chatDbProvider).getMessages(c.id);
+      final buffer = StringBuffer()
+        ..writeln('# ${c.title}')
+        ..writeln();
+      for (final m in rows) {
+        if (m.content.trim().isEmpty) continue;
+        buffer
+          ..writeln(m.role == 'user' ? '**You:**' : '**Assistant:**')
+          ..writeln(m.content.trim())
+          ..writeln();
+      }
+      await Clipboard.setData(ClipboardData(text: buffer.toString().trim()));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Conversation copied as Markdown')),
+        );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Could not copy the conversation')),
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final db = ref.read(chatDbProvider);
@@ -1393,10 +1456,21 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
                                   : formatRelativeTime(c.updatedAt),
                             ),
                             selected: isActive,
-                            trailing: IconButton(
-                              icon: const Icon(Icons.delete_outline_rounded),
-                              tooltip: 'Delete conversation',
-                              onPressed: () => _confirmDelete(c),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.copy_all_rounded),
+                                  tooltip: 'Copy as Markdown',
+                                  onPressed: () => _copyConversation(c),
+                                ),
+                                IconButton(
+                                  icon:
+                                      const Icon(Icons.delete_outline_rounded),
+                                  tooltip: 'Delete conversation',
+                                  onPressed: () => _confirmDelete(c),
+                                ),
+                              ],
                             ),
                             onTap: () => _openConversation(c.id),
                           );

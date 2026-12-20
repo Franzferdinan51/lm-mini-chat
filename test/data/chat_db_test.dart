@@ -125,6 +125,26 @@ void main() {
       final next = await db.watchMessages(id).first;
       expect(next, hasLength(1));
     });
+
+    test('deleteLastAssistantMessage removes only the latest reply', () async {
+      final id = await db.insertConversation(title: 'regen');
+      await db.insertMessage(conversationId: id, role: 'user', content: 'q1');
+      await db.insertMessage(
+          conversationId: id, role: 'assistant', content: 'a1');
+      await db.insertMessage(conversationId: id, role: 'user', content: 'q2');
+      await db.insertMessage(
+          conversationId: id, role: 'assistant', content: 'a2');
+
+      await db.deleteLastAssistantMessage(id);
+      expect(
+          (await db.getMessages(id)).map((m) => m.content), ['q1', 'a1', 'q2']);
+
+      await db.deleteLastAssistantMessage(id);
+      expect((await db.getMessages(id)).map((m) => m.content), ['q1', 'q2']);
+      // No assistant rows left: a further call is a no-op.
+      await db.deleteLastAssistantMessage(id);
+      expect((await db.getMessages(id)).map((m) => m.content), ['q1', 'q2']);
+    });
   });
 
   group('searchMessages', () {

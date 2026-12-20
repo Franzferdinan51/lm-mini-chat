@@ -2,7 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lm_mini_chat/data/chat_db.dart';
 import 'package:lm_mini_chat/features/chat/chat_controller.dart';
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:lm_mini_chat/services/inference_engine.dart';
+import 'package:lm_mini_chat/services/web_search_service.dart';
 import 'package:lm_mini_chat/services/model_service.dart';
 import 'package:lm_mini_chat/state/providers.dart';
 
@@ -470,6 +476,145 @@ void main() {
       await settle(tester);
       expect(container.read(chatControllerProvider).messages, isEmpty);
       expect(find.text('How can I help?'), findsOneWidget);
+    });
+  });
+
+  group('reply actions and tools', () {
+    testWidgets('Regenerate reply replaces the last answer', (tester) async {
+      final engine = FakeEngine();
+      await pumpChatScreen(tester, engine: engine);
+      await tester.enterText(find.byType(TextField), 'Hello');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await settle(tester);
+      engine.emitContent('First answer');
+      await settle(tester);
+      await engine.finish();
+      await settle(tester);
+
+      expect(find.text('First answer'), findsOneWidget);
+      expect(find.byTooltip('Regenerate reply'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Regenerate reply'));
+      await settle(tester);
+      expect(engine.requests, hasLength(2));
+      expect(find.text('Hello'), findsOneWidget); // user message not duplicated
+      expect(find.text('First answer'), findsNothing);
+
+      engine.emitContent('Second answer');
+      await settle(tester);
+      await engine.finish();
+      await settle(tester);
+      expect(find.text('Second answer'), findsOneWidget);
+    });
+
+    testWidgets('shows a web search status while results are fetched',
+        (tester) async {
+      final response = Completer<http.StreamedResponse>();
+      final stub = StubHttpClient((request) {
+        return response.future;
+      });
+      final engine = FakeEngine();
+      final container = await pumpChatScreen(
+        tester,
+        engine: engine,
+        extra: [
+          webSearchServiceProvider.overrideWithValue(
+            WebSearchService(client: stub),
+          ),
+        ],
+      );
+      final notifier = container.read(settingsProvider.notifier);
+      await notifier.setSearchProvider(WebSearchProvider.searxng);
+      await notifier.setSearxngUrl('http://searx.local');
+      await tester.pump();
+
+      await tester.enterText(find.byType(TextField), 'Latest news');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await settle(tester);
+
+      expect(find.text('Searching the web…'), findsOneWidget);
+      expect(engine.requests, isEmpty);
+
+      response.complete(streamedResponse(
+        [
+          utf8.encode(jsonEncode({
+            'results': [
+              {
+                'title': 'Headline',
+                'url': 'https://news.example',
+                'content': 'Something happened.',
+              },
+            ],
+          })),
+        ],
+        headers: const {'content-type': 'application/json'},
+      ));
+      await settle(tester);
+      expect(engine.requests, hasLength(1));
+      expect(engine.requests.single.messages.first.content,
+          contains('https://news.example'));
+      engine.emitContent('Here is the news.');
+      await settle(tester);
+      await engine.finish();
+      await settle(tester);
+      expect(find.text('Here is the news.'), findsOneWidget);
+    });
+
+    testWidgets('history sheet copies a conversation as Markdown',
+        (tester) async {
+      final clipboard = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') clipboard.add(call);
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      final engine = FakeEngine();
+      final db = memoryDb();
+      // Drift uses real async I/O; seed rows outside the fake-async zone.
+      await tester.runAsync(() async {
+        final cid = await db.insertConversation(
+          title: 'Trip plan',
+          systemPrompt: null,
+          modelId: 'test-model',
+        );
+        await db.insertMessage(
+          conversationId: cid,
+          role: 'user',
+          content: 'Where should I go?',
+        );
+        await db.insertMessage(
+          conversationId: cid,
+          role: 'assistant',
+          content: 'Kyoto in spring.',
+        );
+      });
+      await pumpChatScreen(tester, engine: engine, db: db);
+      await tester.tap(find.byTooltip('History & search'));
+      await settle(tester);
+
+      expect(find.text('Trip plan'), findsOneWidget);
+      await tester.tap(find.byTooltip('Copy as Markdown'));
+      await settle(tester);
+      expect(clipboard, hasLength(1));
+      final text = (clipboard.single.arguments as Map)['text'] as String;
+      expect(text, contains('# Trip plan'));
+      expect(text, contains('**You:**'));
+      expect(text, contains('Where should I go?'));
+      expect(text, contains('Kyoto in spring.'));
+
+      // Close the sheet so its drift stream subscription is torn down, and
+      // let the snackbar's auto-dismiss timer elapse.
+      await tester.tapAt(const Offset(400, 20));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
     });
   });
 }

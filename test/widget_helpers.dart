@@ -37,11 +37,12 @@ Future<ProviderContainer> pumpChatScreen(
   FakeEngine? engine,
   ChatDb? db,
   ServerModelsState models = defaultTestModels,
+  List<Override> extra = const [],
 }) async {
   final e = engine ?? FakeEngine();
   final d = db ?? memoryDb();
   final container = ProviderContainer(
-    overrides: screenOverrides(engine: e, db: d, models: models),
+    overrides: screenOverrides(engine: e, db: d, models: models, extra: extra),
   );
   addTearDown(() async {
     container.dispose();

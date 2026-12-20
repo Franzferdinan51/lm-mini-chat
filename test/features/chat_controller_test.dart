@@ -3,7 +3,11 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lm_mini_chat/data/chat_db.dart';
 import 'package:lm_mini_chat/features/chat/chat_controller.dart';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
 import 'package:lm_mini_chat/services/inference_engine.dart';
+import 'package:lm_mini_chat/services/web_search_service.dart';
 import 'package:lm_mini_chat/state/providers.dart';
 
 import '../helpers.dart';
@@ -21,10 +25,16 @@ void main() {
 
   void make({
     ServerModelsState models = defaultTestModels,
+    List<Override> overrides = const [],
   }) {
     engine = FakeEngine();
     db = memoryDb();
-    container = testContainer(engine: engine, db: db, models: models);
+    container = testContainer(
+      engine: engine,
+      db: db,
+      models: models,
+      overrides: overrides,
+    );
     controller = container.read(chatControllerProvider.notifier);
     addTearDown(() async {
       container.dispose();
@@ -33,7 +43,11 @@ void main() {
     });
   }
 
-  setUp(make);
+  setUp(() {
+    // Isolate persisted settings (web-search provider, keys) between tests.
+    FlutterSecureStorage.setMockInitialValues({});
+    make();
+  });
 
   group('send validation', () {
     test('rejects empty and whitespace input without touching the engine',
@@ -413,6 +427,185 @@ void main() {
       expect(s().error, isNotNull);
       controller.clearError();
       expect(s().error, isNull);
+    });
+  });
+
+  group('web search', () {
+    http.StreamedResponse searchJson(Object body, {int status = 200}) =>
+        streamedResponse(
+          [utf8.encode(jsonEncode(body))],
+          statusCode: status,
+          headers: const {'content-type': 'application/json'},
+        );
+
+    test('injects results as a system message before generating', () async {
+      final stub = StubHttpClient((request) async {
+        expect(request.url.host, 'searx.local');
+        return searchJson({
+          'results': [
+            {
+              'title': 'Result One',
+              'url': 'https://one.example',
+              'content': 'Fact one',
+            },
+          ],
+        });
+      });
+      make(overrides: [
+        webSearchServiceProvider.overrideWithValue(
+          WebSearchService(client: stub),
+        ),
+      ]);
+      final notifier = container.read(settingsProvider.notifier);
+      await notifier.setSearchProvider(WebSearchProvider.searxng);
+      await notifier.setSearxngUrl('http://searx.local');
+
+      expect(await controller.send('what happened today'), isTrue);
+      await pumpEventQueue(times: 40);
+
+      final messages = engine.requests.single.messages;
+      expect(messages.first.role, ChatRole.system);
+      expect(messages.first.content, contains('Result One'));
+      expect(messages.first.content, contains('https://one.example'));
+      expect(messages.first.content, contains('Fact one'));
+      expect(messages.first.content, contains('SearXNG'));
+      // The user's question is still in the request.
+      expect(messages.last.content, 'what happened today');
+      expect(s().isSearching, isFalse);
+
+      engine.emitContent('Answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      expect(s().messages.last.content, 'Answer');
+    });
+
+    test('merges results into the existing system prompt', () async {
+      final stub = StubHttpClient((_) async => searchJson({
+            'results': [
+              {
+                'title': 'T',
+                'url': 'https://x.example',
+                'content': 'C',
+              },
+            ],
+          }));
+      make(overrides: [
+        webSearchServiceProvider.overrideWithValue(
+          WebSearchService(client: stub),
+        ),
+      ]);
+      controller.setSystemPrompt('Be brief.');
+      await container
+          .read(settingsProvider.notifier)
+          .setSearchProvider(WebSearchProvider.searxng);
+      await container
+          .read(settingsProvider.notifier)
+          .setSearxngUrl('http://searx.local');
+
+      await controller.send('query');
+      await pumpEventQueue(times: 40);
+      final messages = engine.requests.single.messages;
+      final system = messages.where((m) => m.role == ChatRole.system);
+      expect(system, hasLength(1));
+      expect(system.single.content, startsWith('Be brief.'));
+      expect(system.single.content, contains('https://x.example'));
+    });
+
+    test('turns a search failure into an error without calling the model',
+        () async {
+      final stub = StubHttpClient(
+          (_) async => searchJson({'error': 'down'}, status: 500));
+      make(overrides: [
+        webSearchServiceProvider.overrideWithValue(
+          WebSearchService(client: stub),
+        ),
+      ]);
+      await container
+          .read(settingsProvider.notifier)
+          .setSearchProvider(WebSearchProvider.searxng);
+      await container
+          .read(settingsProvider.notifier)
+          .setSearxngUrl('http://searx.local');
+
+      expect(await controller.send('query'), isTrue);
+      await pumpEventQueue(times: 40);
+
+      final state = s();
+      expect(state.isGenerating, isFalse);
+      expect(state.isSearching, isFalse);
+      expect(state.error, contains('HTTP 500'));
+      // User message kept, no assistant placeholder, no model request.
+      expect(state.messages.map((m) => m.content), ['query']);
+      expect(engine.requests, isEmpty);
+    });
+
+    test('uses the configured Tavily key and provider', () async {
+      final stub = StubHttpClient((request) async {
+        expect(request.url.toString(), WebSearchService.tavilyEndpoint);
+        expect(request.headers['Authorization'], 'Bearer tvly-key');
+        return searchJson({
+          'results': [
+            {
+              'title': 'Tavily hit',
+              'url': 'https://tav.example',
+              'content': 'Snippet',
+            },
+          ],
+        });
+      });
+      make(overrides: [
+        webSearchServiceProvider.overrideWithValue(
+          WebSearchService(client: stub),
+        ),
+      ]);
+      final notifier = container.read(settingsProvider.notifier);
+      await notifier.setTavilyApiKey('tvly-key');
+      await notifier.setSearchProvider(WebSearchProvider.tavily);
+
+      await controller.send('query');
+      await pumpEventQueue(times: 40);
+      expect(engine.requests.single.messages.first.content,
+          contains('Tavily hit'));
+    });
+  });
+
+  group('regenerate', () {
+    test('replaces the last reply without duplicating the user message',
+        () async {
+      await controller.send('hello');
+      engine.emitContent('first answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      final cid = s().conversationId!;
+      expect(s().messages.map((m) => m.content), ['hello', 'first answer']);
+
+      expect(await controller.regenerate(), isTrue);
+      await pumpEventQueue(times: 40);
+      expect(engine.requests, hasLength(2));
+      expect(engine.requests.last.messages.map((m) => m.content), ['hello']);
+      expect(s().isGenerating, isTrue);
+      expect(s().messages.last.isStreaming, isTrue);
+      expect(s().messages.where((m) => m.role == ChatRole.user), hasLength(1));
+
+      engine.emitContent('second answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(s().messages.map((m) => m.content), ['hello', 'second answer']);
+      final rows = await db.getMessages(cid);
+      expect(rows.map((r) => r.content), ['hello', 'second answer']);
+    });
+
+    test('is rejected with no conversation or a user message', () async {
+      expect(await controller.regenerate(), isFalse);
+      expect(engine.requests, isEmpty);
+    });
+
+    test('is rejected while a reply is still streaming', () async {
+      await controller.send('hello');
+      await pumpEventQueue(times: 20);
+      expect(await controller.regenerate(), isFalse);
+      expect(engine.requests, hasLength(1));
     });
   });
 }

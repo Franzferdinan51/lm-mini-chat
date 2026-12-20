@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/inference_engine.dart';
+import '../../services/model_service.dart';
+import '../../services/web_search_service.dart';
 import '../../state/providers.dart';
 
 /// A message as the UI renders it (mirrors the DB row, plus streaming state).
@@ -38,6 +40,7 @@ class ChatState {
     this.messages = const [],
     this.systemPrompt = '',
     this.isGenerating = false,
+    this.isSearching = false,
     this.error,
   });
 
@@ -45,6 +48,10 @@ class ChatState {
   final List<UiMessage> messages;
   final String systemPrompt;
   final bool isGenerating;
+
+  /// True while the configured web-search provider is being queried before
+  /// the model starts replying.
+  final bool isSearching;
   final String? error;
 
   ChatState copyWith({
@@ -53,6 +60,7 @@ class ChatState {
     List<UiMessage>? messages,
     String? systemPrompt,
     bool? isGenerating,
+    bool? isSearching,
     String? error,
     bool clearError = false,
   }) {
@@ -62,6 +70,7 @@ class ChatState {
       messages: messages ?? this.messages,
       systemPrompt: systemPrompt ?? this.systemPrompt,
       isGenerating: isGenerating ?? this.isGenerating,
+      isSearching: isSearching ?? this.isSearching,
       error: error ?? (clearError ? null : this.error),
     );
   }
@@ -187,15 +196,8 @@ class ChatController extends StateNotifier<ChatState> {
     final text = rawText.trim();
     if (text.isEmpty || state.isGenerating) return false;
 
-    final models = _ref.read(serverModelsProvider);
-    final active = models.activeModel;
-    if (active == null) {
-      state = state.copyWith(
-        error: 'No server model selected. Open the Models tab, make sure '
-            'your server is reachable, and pick a model.',
-      );
-      return false;
-    }
+    final active = _requireActiveModel();
+    if (active == null) return false;
 
     // Claim the generation slot synchronously, before the first await, so
     // a second send in the same frame cannot start an overlapping request.
@@ -242,15 +244,6 @@ class ChatController extends StateNotifier<ChatState> {
       messages: [...state.messages, userMessage],
     );
 
-    // Build the request: system prompt (if set) + full history.
-    final history = <ChatMessage>[
-      if (state.systemPrompt.trim().isNotEmpty)
-        ChatMessage(role: ChatRole.system, content: state.systemPrompt.trim()),
-      ...state.messages.map(
-        (m) => ChatMessage(role: m.role, content: m.content),
-      ),
-    ];
-
     final engine = _ref.read(engineProvider);
     try {
       await engine.loadModel(active.toModelInfo());
@@ -268,6 +261,7 @@ class ChatController extends StateNotifier<ChatState> {
     }
     if (!mounted || op != _opId) return true;
 
+    final history = _historyFrom(state.messages);
     // Placeholder assistant bubble that tokens stream into.
     state = state.copyWith(
       messages: [
@@ -277,7 +271,140 @@ class ChatController extends StateNotifier<ChatState> {
       ],
     );
 
+    await _runGeneration(op: op, cid: cid, history: history, query: text);
+    return true;
+  }
+
+  /// Regenerate the most recent assistant reply (optionally re-running web
+  /// search when enabled). The old reply is removed from state and the DB
+  /// and replaced by a fresh streamed response, without duplicating the
+  /// user's message.
+  Future<bool> regenerate() async {
+    if (state.isGenerating) return false;
+    final active = _requireActiveModel();
+    if (active == null) return false;
+    final cid = state.conversationId;
+    if (cid == null) return false;
+    final lastUser =
+        state.messages.lastIndexWhere((m) => m.role == ChatRole.user);
+    if (lastUser < 0) return false;
+    final query = state.messages[lastUser].content;
+
+    final op = ++_opId;
+    final kept = state.messages.sublist(0, lastUser + 1);
+    final previous = state.messages;
+    state = state.copyWith(
+      messages: kept,
+      isGenerating: true,
+      isSearching: false,
+      clearError: true,
+    );
+
+    try {
+      await _ref.read(chatDbProvider).deleteLastAssistantMessage(cid);
+    } catch (_) {
+      // Non-fatal: the visible conversation still regenerates; the old row
+      // may linger in history if the DB delete failed.
+    }
+
+    final engine = _ref.read(engineProvider);
+    try {
+      await engine.loadModel(active.toModelInfo());
+    } catch (e) {
+      if (mounted && op == _opId) {
+        state = state.copyWith(
+          messages: previous,
+          isGenerating: false,
+          error: e is InferenceException
+              ? e.message
+              : 'Could not select the model: $e',
+        );
+      }
+      return false;
+    }
+    if (!mounted || op != _opId) return true;
+
+    final history = _historyFrom(kept);
+    state = state.copyWith(
+      messages: [
+        ...kept,
+        const UiMessage(
+            role: ChatRole.assistant, content: '', isStreaming: true),
+      ],
+    );
+
+    await _runGeneration(op: op, cid: cid, history: history, query: query);
+    return true;
+  }
+
+  ServerModel? _requireActiveModel() {
+    final models = _ref.read(serverModelsProvider);
+    final active = models.activeModel;
+    if (active == null) {
+      state = state.copyWith(
+        error: 'No server model selected. Open the Models tab, make sure '
+            'your server is reachable, and pick a model.',
+      );
+      return null;
+    }
+    return active;
+  }
+
+  /// Chat history for a request: optional system prompt + visible messages
+  /// (never the streaming placeholder or empty assistant rows).
+  List<ChatMessage> _historyFrom(List<UiMessage> messages) => <ChatMessage>[
+        if (state.systemPrompt.trim().isNotEmpty)
+          ChatMessage(
+              role: ChatRole.system, content: state.systemPrompt.trim()),
+        ...messages
+            .where((m) => !m.isStreaming && m.content.isNotEmpty)
+            .map((m) => ChatMessage(role: m.role, content: m.content)),
+      ];
+
+  /// Run optional web search, then stream the model's reply into the
+  /// placeholder assistant bubble that is already in state.
+  Future<void> _runGeneration({
+    required int op,
+    required int cid,
+    required List<ChatMessage> history,
+    required String query,
+  }) async {
     final settings = _ref.read(settingsProvider);
+    var requestHistory = history;
+
+    if (settings.searchProvider != WebSearchProvider.off) {
+      state = state.copyWith(isSearching: true);
+      try {
+        final apiKey = switch (settings.searchProvider) {
+          WebSearchProvider.tavily => settings.tavilyApiKey,
+          WebSearchProvider.brave => settings.braveApiKey,
+          _ => null,
+        };
+        final results = await _ref.read(webSearchServiceProvider).search(
+              provider: settings.searchProvider,
+              query: query,
+              searxngUrl: settings.searxngUrl,
+              apiKey: apiKey,
+            );
+        if (!mounted || op != _opId) return;
+        requestHistory = _withSearchContext(
+          history: history,
+          provider: settings.searchProvider,
+          results: results,
+        );
+      } on WebSearchException catch (e) {
+        _failBeforeReply(op, e.message);
+        return;
+      } catch (e) {
+        _failBeforeReply(op, 'Web search failed: $e');
+        return;
+      }
+      if (!mounted || op != _opId) return;
+      state = state.copyWith(isSearching: false);
+    }
+
+    final engine = _ref.read(engineProvider);
+    final params = settings.params;
 
     // Stream one generation attempt into the placeholder bubble. A
     // reasoning model can spend its whole token budget thinking and finish
@@ -291,7 +418,7 @@ class ChatController extends StateNotifier<ChatState> {
       late final StreamSubscription<EngineEvent> subscription;
       try {
         subscription = engine
-            .generate(ChatRequest(messages: history, params: params))
+            .generate(ChatRequest(messages: requestHistory, params: params))
             .listen(
           (event) {
             if (op != _opId) return;
@@ -364,8 +491,62 @@ class ChatController extends StateNotifier<ChatState> {
       _subscription = subscription;
     }
 
-    unawaited(startStream(settings.params, 0));
-    return true;
+    unawaited(startStream(params, 0));
+  }
+
+  /// Remove the streaming placeholder and surface [message] when web search
+  /// fails before any model tokens were requested.
+  void _failBeforeReply(int op, String message) {
+    if (!mounted || op != _opId) return;
+    final messages = [...state.messages];
+    if (messages.isNotEmpty && messages.last.isStreaming) {
+      messages.removeLast();
+    }
+    state = state.copyWith(
+      messages: messages,
+      isGenerating: false,
+      isSearching: false,
+      error: message,
+    );
+  }
+
+  /// Insert web results as a system instruction. Existing system prompt (if
+  /// any) is merged with it so the request keeps exactly one leading system
+  /// message, which every chat template accepts.
+  List<ChatMessage> _withSearchContext({
+    required List<ChatMessage> history,
+    required WebSearchProvider provider,
+    required List<SearchResult> results,
+  }) {
+    final buffer = StringBuffer()
+      ..writeln('Web search results (${provider.shortName}) for the '
+          "user's latest message. Use them when relevant and cite sources "
+          'inline as [1], [2] with their URLs.')
+      ..writeln();
+    if (results.isEmpty) {
+      buffer.writeln('The web search returned no results. If the answer '
+          'depends on current information, say the search came up empty.');
+    } else {
+      for (var i = 0; i < results.length; i++) {
+        final r = results[i];
+        buffer.writeln('[${i + 1}] ${r.title}');
+        buffer.writeln(r.url);
+        if (r.snippet.isNotEmpty) buffer.writeln(r.snippet);
+        buffer.writeln();
+      }
+    }
+    final context = buffer.toString().trim();
+    if (history.isNotEmpty && history.first.role == ChatRole.system) {
+      final merged = [
+        ChatMessage(
+          role: ChatRole.system,
+          content: '${history.first.content}\n\n$context',
+        ),
+        ...history.skip(1),
+      ];
+      return merged;
+    }
+    return [ChatMessage(role: ChatRole.system, content: context), ...history];
   }
 
   /// Finalize a generation: persist the assistant reply first (awaited, so
@@ -425,6 +606,7 @@ class ChatController extends StateNotifier<ChatState> {
     state = state.copyWith(
       messages: messages,
       isGenerating: false,
+      isSearching: false,
       error: persistError,
       clearError: persistError == null,
     );
@@ -482,7 +664,11 @@ class ChatController extends StateNotifier<ChatState> {
             messages.last.copyWith(isStreaming: false);
       }
     }
-    state = state.copyWith(messages: messages, isGenerating: false);
+    state = state.copyWith(
+      messages: messages,
+      isGenerating: false,
+      isSearching: false,
+    );
     final id = state.conversationId;
     if (id != null && partial != null && !finishInFlight) {
       unawaited(_persistPartial(id, partial, partialReasoning));

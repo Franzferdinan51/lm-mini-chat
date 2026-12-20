@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:lm_mini_chat/services/model_service.dart';
+import 'package:lm_mini_chat/services/web_search_service.dart';
 import 'package:lm_mini_chat/state/providers.dart';
 
 import '../helpers.dart';
@@ -154,7 +155,7 @@ void main() {
       final node = FocusManager.instance.primaryFocus!;
       expect(node.hasFocus, isTrue);
 
-      await tester.drag(find.text('Generation'), const Offset(0, -200));
+      await tester.drag(find.text('Web search'), const Offset(0, -200));
       await tester.pumpAndSettle();
       expect(node.hasFocus, isFalse);
     });
@@ -192,6 +193,67 @@ void main() {
       expect(node.hasFocus, isFalse);
       expect(container.read(settingsProvider).baseUrl,
           'http://100.101.102.103:1234/v1');
+    });
+  });
+
+  group('web search settings', () {
+    testWidgets('provider chips switch fields and persist the selection',
+        (tester) async {
+      final container = await pumpSettingsScreen(tester);
+      expect(find.text('Web search'), findsOneWidget);
+      expect(container.read(settingsProvider).searchProvider,
+          WebSearchProvider.off);
+
+      await tester.tap(find.widgetWithText(ChoiceChip, 'SearXNG'));
+      await tester.pump();
+      expect(container.read(settingsProvider).searchProvider,
+          WebSearchProvider.searxng);
+
+      final searxField = find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.labelText == 'SearXNG URL');
+      expect(searxField, findsOneWidget);
+      await tester.enterText(searxField, 'http://192.168.1.60:8080');
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(container.read(settingsProvider).searxngUrl,
+          'http://192.168.1.60:8080');
+
+      // Invalid URLs show the validation error and are not saved.
+      await tester.enterText(searxField, 'not-a-url');
+      await tester.pump();
+      expect(
+          find.text('Enter a valid http:// or https:// URL'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(container.read(settingsProvider).searxngUrl,
+          'http://192.168.1.60:8080');
+    });
+
+    testWidgets('Tavily and Brave keys save to the settings state',
+        (tester) async {
+      final container = await pumpSettingsScreen(tester);
+
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Tavily'));
+      await tester.pump();
+      final tavilyField = find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.labelText == 'Tavily API key');
+      expect(tavilyField, findsOneWidget);
+      await tester.enterText(tavilyField, 'tvly-secret');
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(container.read(settingsProvider).tavilyApiKey, 'tvly-secret');
+
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Brave Search'));
+      await tester.pump();
+      final braveField = find.byWidgetPredicate((w) =>
+          w is TextField && w.decoration?.labelText == 'Brave Search API key');
+      expect(braveField, findsOneWidget);
+      await tester.enterText(braveField, 'brave-secret');
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(container.read(settingsProvider).braveApiKey, 'brave-secret');
+      expect(container.read(settingsProvider).tavilyApiKey, 'tvly-secret');
+
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Off'));
+      await tester.pump();
+      expect(container.read(settingsProvider).searchProvider,
+          WebSearchProvider.off);
     });
   });
 }

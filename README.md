@@ -1,6 +1,6 @@
 # LM Mini Chat
 
-Privacy-first mobile chat client for **LM Studio**. Connects to your LM Studio server — at home over LAN, or anywhere via LM Link / Tailscale — and gives you a clean, Atomic Chat-style chat experience on your phone. No account, no telemetry, no third-party cloud: the only server the app ever talks to is the one you point it at.
+Privacy-first mobile chat client for **LM Studio**. Connects to your LM Studio server — at home over LAN, or anywhere via LM Link / Tailscale — and gives you a clean, Atomic Chat-style chat experience on your phone. No account, no telemetry, no third-party cloud: the only server the app ever talks to is the one you point it at (plus the optional web-search provider you choose, if any).
 
 - Platforms: Android, iOS
 - Stack: Flutter (Dart) + LM Studio's OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`)
@@ -14,8 +14,11 @@ Privacy-first mobile chat client for **LM Studio**. Connects to your LM Studio s
 - GenUI cards in chat: assistant replies can include fenced ```genui JSON blocks that render as native cards (stats, progress bars, lists, chips, callouts, key/value rows, tables, action buttons that prefill the composer). The system-prompt sheet has a one-tap "Add GenUI cards" button that inserts the schema for the model
 - Model list pulled live from the server (`GET /v1/models`) — decision models (`d1-*`) and speculative drafters are hidden. Switch models from the model picker; load a model into memory with the download button and unload loaded models with the eject button where LM Studio's management API is available
 - Per-chat system prompt (edited in a sheet from the Chat screen) and generation parameters (temperature, top-p, top-k, max tokens)
+- **Web search tools** (Settings → Web search): Off, **SearXNG** (your own instance — enter its base URL and the app calls `{url}/search?format=json`), **Tavily** (API key) or **Brave Search** (API key). Results are injected as cited context before the model answers; the chosen provider is the only extra destination contacted
+- **Regenerate reply** from the last assistant message (replaces the answer without duplicating your question; re-runs web search when enabled)
+- **Copy a conversation as Markdown** from the History sheet
 - Local chat history with full-text search, stored on the phone only
-- Settings: validated endpoint URL, API key, generation defaults, theme (system / light / dark), and test-connection feedback
+- Settings: validated endpoint URL, API key, generation defaults, web-search provider/keys, theme (system / light / dark), and test-connection feedback
 - Endpoint + API key stored in the platform secure store (Android Keystore / iOS Keychain)
 - Works with any OpenAI-compatible server (LM Studio incl. LM Link, LocalAI, self-hosted) — LM Studio is the primary target
 - Colorful Material 3 UI: airy mint light mode and a midnight aurora dark mode with teal, violet and peach accents, gradient cards, bubbles, and a soft backdrop

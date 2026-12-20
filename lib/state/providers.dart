@@ -9,6 +9,7 @@ import '../data/chat_db.dart';
 import '../services/inference_engine.dart';
 import '../services/model_service.dart';
 import '../services/remote_engine.dart';
+import '../services/web_search_service.dart';
 
 /// Placeholder default — the user's own LM Studio address on a dev machine.
 /// Users replace it in Settings (LM Link URL or LAN address). Not a real
@@ -25,6 +26,10 @@ class SettingsState {
     this.apiKey,
     this.params = const GenerationParams(),
     this.themeMode = ThemeMode.system,
+    this.searchProvider = WebSearchProvider.off,
+    this.searxngUrl = '',
+    this.tavilyApiKey,
+    this.braveApiKey,
   });
 
   final String baseUrl;
@@ -32,18 +37,37 @@ class SettingsState {
   final GenerationParams params;
   final ThemeMode themeMode;
 
+  /// Which optional web-search tool runs before chat replies. Off by default.
+  final WebSearchProvider searchProvider;
+
+  /// Base URL of the user's SearXNG instance (e.g. http://192.168.1.5:8080).
+  final String searxngUrl;
+  final String? tavilyApiKey;
+  final String? braveApiKey;
+
   SettingsState copyWith({
     String? baseUrl,
     String? apiKey,
     bool clearApiKey = false,
     GenerationParams? params,
     ThemeMode? themeMode,
+    WebSearchProvider? searchProvider,
+    String? searxngUrl,
+    String? tavilyApiKey,
+    bool clearTavilyApiKey = false,
+    String? braveApiKey,
+    bool clearBraveApiKey = false,
   }) {
     return SettingsState(
       baseUrl: baseUrl ?? this.baseUrl,
       apiKey: clearApiKey ? null : (apiKey ?? this.apiKey),
       params: params ?? this.params,
       themeMode: themeMode ?? this.themeMode,
+      searchProvider: searchProvider ?? this.searchProvider,
+      searxngUrl: searxngUrl ?? this.searxngUrl,
+      tavilyApiKey:
+          clearTavilyApiKey ? null : (tavilyApiKey ?? this.tavilyApiKey),
+      braveApiKey: clearBraveApiKey ? null : (braveApiKey ?? this.braveApiKey),
     );
   }
 }
@@ -63,6 +87,10 @@ class SettingsController extends StateNotifier<SettingsState> {
   static const _kApiKey = 'settings.apiKey';
   static const _kParams = 'settings.params';
   static const _kTheme = 'settings.themeMode';
+  static const _kSearchProvider = 'settings.searchProvider';
+  static const _kSearxngUrl = 'settings.searxngUrl';
+  static const _kTavilyKey = 'settings.tavilyApiKey';
+  static const _kBraveKey = 'settings.braveApiKey';
 
   Future<void> _load() async {
     // Snapshot the state at load start: any field the user edits while the
@@ -73,6 +101,10 @@ class SettingsController extends StateNotifier<SettingsState> {
       final apiKey = await _storage.read(key: _kApiKey);
       final paramsJson = await _storage.read(key: _kParams);
       final theme = await _storage.read(key: _kTheme);
+      final searchProvider = await _storage.read(key: _kSearchProvider);
+      final searxngUrl = await _storage.read(key: _kSearxngUrl);
+      final tavilyKey = await _storage.read(key: _kTavilyKey);
+      final braveKey = await _storage.read(key: _kBraveKey);
       if (!mounted) return;
 
       var loadedParams = const GenerationParams();
@@ -99,6 +131,17 @@ class SettingsController extends StateNotifier<SettingsState> {
         params: identical(cur.params, start.params) ? loadedParams : cur.params,
         themeMode:
             cur.themeMode != start.themeMode ? cur.themeMode : loadedTheme,
+        searchProvider: cur.searchProvider != start.searchProvider
+            ? cur.searchProvider
+            : WebSearchProvider.fromStorage(searchProvider),
+        searxngUrl: cur.searxngUrl != start.searxngUrl
+            ? cur.searxngUrl
+            : (searxngUrl ?? ''),
+        tavilyApiKey: cur.tavilyApiKey != start.tavilyApiKey
+            ? cur.tavilyApiKey
+            : tavilyKey,
+        braveApiKey:
+            cur.braveApiKey != start.braveApiKey ? cur.braveApiKey : braveKey,
       );
     } catch (_) {
       // Secure storage unavailable or unreadable: keep the current
@@ -131,6 +174,38 @@ class SettingsController extends StateNotifier<SettingsState> {
     state = state.copyWith(themeMode: mode);
     await _storage.write(key: _kTheme, value: mode.name);
   }
+
+  Future<void> setSearchProvider(WebSearchProvider provider) async {
+    state = state.copyWith(searchProvider: provider);
+    await _storage.write(key: _kSearchProvider, value: provider.name);
+  }
+
+  Future<void> setSearxngUrl(String value) async {
+    state = state.copyWith(searxngUrl: value.trim());
+    await _storage.write(key: _kSearxngUrl, value: state.searxngUrl);
+  }
+
+  Future<void> setTavilyApiKey(String? value) async {
+    final trimmed = value?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      state = state.copyWith(clearTavilyApiKey: true);
+      await _storage.delete(key: _kTavilyKey);
+    } else {
+      state = state.copyWith(tavilyApiKey: trimmed);
+      await _storage.write(key: _kTavilyKey, value: trimmed);
+    }
+  }
+
+  Future<void> setBraveApiKey(String? value) async {
+    final trimmed = value?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      state = state.copyWith(clearBraveApiKey: true);
+      await _storage.delete(key: _kBraveKey);
+    } else {
+      state = state.copyWith(braveApiKey: trimmed);
+      await _storage.write(key: _kBraveKey, value: trimmed);
+    }
+  }
 }
 
 final settingsProvider =
@@ -154,6 +229,12 @@ final engineProvider = Provider<InferenceEngine>((ref) {
 
 final modelServiceProvider = Provider<ModelService>((ref) {
   final service = ModelService();
+  ref.onDispose(service.dispose);
+  return service;
+});
+
+final webSearchServiceProvider = Provider<WebSearchService>((ref) {
+  final service = WebSearchService();
   ref.onDispose(service.dispose);
   return service;
 });

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/inference_engine.dart';
+import '../../services/web_search_service.dart';
 import '../../state/providers.dart';
 
 /// Settings: server endpoint + API key, a connection test, generation
@@ -20,16 +21,25 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late final TextEditingController _baseUrl;
   late final TextEditingController _apiKey;
+  late final TextEditingController _searxngUrl;
+  late final TextEditingController _tavilyKey;
+  late final TextEditingController _braveKey;
 
   bool _urlTouched = false;
   bool _keyTouched = false;
+  bool _searxngTouched = false;
+  bool _tavilyTouched = false;
+  bool _braveTouched = false;
   bool _obscureKey = true;
+  bool _obscureTavily = true;
+  bool _obscureBrave = true;
 
   bool _testing = false;
   bool? _testOk;
 
   Timer? _urlDebounce;
   Timer? _keyDebounce;
+  Timer? _searchDebounce;
 
   @override
   void initState() {
@@ -37,6 +47,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final settings = ref.read(settingsProvider);
     _baseUrl = TextEditingController(text: settings.baseUrl);
     _apiKey = TextEditingController(text: settings.apiKey ?? '');
+    _searxngUrl = TextEditingController(text: settings.searxngUrl);
+    _tavilyKey = TextEditingController(text: settings.tavilyApiKey ?? '');
+    _braveKey = TextEditingController(text: settings.braveApiKey ?? '');
   }
 
   @override
@@ -47,8 +60,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     // an IndexedStack so tab switches never dispose this state.
     _urlDebounce?.cancel();
     _keyDebounce?.cancel();
+    _searchDebounce?.cancel();
     _baseUrl.dispose();
     _apiKey.dispose();
+    _searxngUrl.dispose();
+    _tavilyKey.dispose();
+    _braveKey.dispose();
     super.dispose();
   }
 
@@ -91,6 +108,43 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _flushKey() async {
     _keyDebounce?.cancel();
     await ref.read(settingsProvider.notifier).setApiKey(_apiKey.text);
+  }
+
+  void _onSearxngChanged(String value) {
+    _searxngTouched = true;
+    setState(() {});
+    _searchDebounce?.cancel();
+    if (value.trim().isNotEmpty && !_isValidUrl(value)) return;
+    _searchDebounce = Timer(const Duration(milliseconds: 450), () {
+      ref.read(settingsProvider.notifier).setSearxngUrl(value);
+    });
+  }
+
+  void _onTavilyChanged(String value) {
+    _tavilyTouched = true;
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 450), () {
+      ref.read(settingsProvider.notifier).setTavilyApiKey(value);
+    });
+  }
+
+  void _onBraveChanged(String value) {
+    _braveTouched = true;
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 450), () {
+      ref.read(settingsProvider.notifier).setBraveApiKey(value);
+    });
+  }
+
+  Future<void> _flushSearchKeys() async {
+    _searchDebounce?.cancel();
+    final controller = ref.read(settingsProvider.notifier);
+    if (_searxngTouched &&
+        (_searxngUrl.text.trim().isEmpty || _isValidUrl(_searxngUrl.text))) {
+      await controller.setSearxngUrl(_searxngUrl.text);
+    }
+    if (_tavilyTouched) await controller.setTavilyApiKey(_tavilyKey.text);
+    if (_braveTouched) await controller.setBraveApiKey(_braveKey.text);
   }
 
   void _dismissKeyboard() {
@@ -141,6 +195,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       }
       final key = next.apiKey ?? '';
       if (!_keyTouched && _apiKey.text != key) _apiKey.text = key;
+      if (!_searxngTouched && _searxngUrl.text != next.searxngUrl) {
+        _searxngUrl.text = next.searxngUrl;
+      }
+      final tavily = next.tavilyApiKey ?? '';
+      if (!_tavilyTouched && _tavilyKey.text != tavily) {
+        _tavilyKey.text = tavily;
+      }
+      final brave = next.braveApiKey ?? '';
+      if (!_braveTouched && _braveKey.text != brave) {
+        _braveKey.text = brave;
+      }
     });
 
     final params = settings.params;
@@ -293,6 +358,139 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
             const SizedBox(height: 16),
             _SectionCard(
+              accent: scheme.primary,
+              icon: Icons.travel_explore_rounded,
+              title: 'Web search',
+              subtitle: 'Optional tool: fetch live results before the model '
+                  'answers.',
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final provider in WebSearchProvider.values)
+                      ChoiceChip(
+                        label: Text(provider.label),
+                        selected: settings.searchProvider == provider,
+                        onSelected: (_) =>
+                            controller.setSearchProvider(provider),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                if (settings.searchProvider == WebSearchProvider.off)
+                  Text(
+                    'Off — the model answers from its own knowledge. Pick a '
+                    'provider to give it fresh web results with each message.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                  )
+                else if (settings.searchProvider == WebSearchProvider.searxng)
+                  TextField(
+                    controller: _searxngUrl,
+                    keyboardType: TextInputType.url,
+                    textInputAction: TextInputAction.done,
+                    autocorrect: false,
+                    onChanged: _onSearxngChanged,
+                    onSubmitted: (_) {
+                      _flushSearchKeys();
+                      _dismissKeyboard();
+                    },
+                    decoration: InputDecoration(
+                      labelText: 'SearXNG URL',
+                      floatingLabelBehavior: FloatingLabelBehavior.always,
+                      contentPadding: const EdgeInsets.fromLTRB(16, 22, 16, 12),
+                      hintText: 'http://192.168.1.50:8080',
+                      errorText: _searxngTouched &&
+                              _searxngUrl.text.trim().isNotEmpty &&
+                              !_isValidUrl(_searxngUrl.text)
+                          ? 'Enter a valid http:// or https:// URL'
+                          : null,
+                      helperText: 'Your own SearXNG instance. The app calls '
+                          '{url}/search?q=…&format=json, so JSON must be '
+                          'enabled on the instance (search.formats: '
+                          '[html, json]).',
+                      helperMaxLines: 3,
+                      prefixIcon: const Icon(Icons.link_rounded),
+                    ),
+                  )
+                else if (settings.searchProvider == WebSearchProvider.tavily)
+                  TextField(
+                    controller: _tavilyKey,
+                    obscureText: _obscureTavily,
+                    textInputAction: TextInputAction.done,
+                    autocorrect: false,
+                    onChanged: _onTavilyChanged,
+                    onSubmitted: (_) {
+                      _flushSearchKeys();
+                      _dismissKeyboard();
+                    },
+                    decoration: InputDecoration(
+                      labelText: 'Tavily API key',
+                      floatingLabelBehavior: FloatingLabelBehavior.always,
+                      contentPadding: const EdgeInsets.fromLTRB(16, 22, 16, 12),
+                      helperText: 'Sent only to api.tavily.com. Stored in the '
+                          'device secure store.',
+                      helperMaxLines: 2,
+                      prefixIcon: const Icon(Icons.key_rounded),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscureTavily
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                        ),
+                        tooltip:
+                            _obscureTavily ? 'Show API key' : 'Hide API key',
+                        onPressed: () =>
+                            setState(() => _obscureTavily = !_obscureTavily),
+                      ),
+                    ),
+                  )
+                else
+                  TextField(
+                    controller: _braveKey,
+                    obscureText: _obscureBrave,
+                    textInputAction: TextInputAction.done,
+                    autocorrect: false,
+                    onChanged: _onBraveChanged,
+                    onSubmitted: (_) {
+                      _flushSearchKeys();
+                      _dismissKeyboard();
+                    },
+                    decoration: InputDecoration(
+                      labelText: 'Brave Search API key',
+                      floatingLabelBehavior: FloatingLabelBehavior.always,
+                      contentPadding: const EdgeInsets.fromLTRB(16, 22, 16, 12),
+                      helperText: 'Sent only to api.search.brave.com. Stored '
+                          'in the device secure store.',
+                      helperMaxLines: 2,
+                      prefixIcon: const Icon(Icons.key_rounded),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscureBrave
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                        ),
+                        tooltip:
+                            _obscureBrave ? 'Show API key' : 'Hide API key',
+                        onPressed: () =>
+                            setState(() => _obscureBrave = !_obscureBrave),
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                Text(
+                  'Queries go only to the provider you pick — never to this '
+                  'app or anyone else.',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _SectionCard(
               accent: scheme.tertiary,
               icon: Icons.tune_rounded,
               title: 'Generation',
@@ -427,8 +625,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           const SizedBox(height: 4),
                           Text(
                             'No account, no analytics, no telemetry. Chat history '
-                            'is stored only on this phone. Prompts are sent only to '
-                            'the endpoint above.',
+                            'is stored only on this phone. Prompts go only to the '
+                            'endpoint above; web-search queries go only to the '
+                            'search provider you select.',
                             style:
                                 Theme.of(context).textTheme.bodySmall?.copyWith(
                                       color: Theme.of(context)
@@ -446,7 +645,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             const SizedBox(height: 16),
             Center(
               child: Text(
-                'LM Mini Chat · 0.1.0',
+                'LM Mini Chat · 0.2.0',
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),

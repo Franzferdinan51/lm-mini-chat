@@ -265,12 +265,19 @@ class RemoteEngine implements InferenceEngine {
       }
       for (final attachment in message.attachments) {
         final file = File(attachment.path);
-        if (!await file.exists()) {
-          // A missing local file must not brick every later turn in this
-          // conversation: skip it and let the message fall back to text.
+        final List<int> bytes;
+        try {
+          if (!await file.exists()) {
+            // A missing local file must not brick every later turn in this
+            // conversation: skip it and let the message fall back to text.
+            continue;
+          }
+          bytes = await file.readAsBytes();
+        } on FileSystemException {
+          // File vanished between the existence check and the read (e.g. an
+          // iOS container path change or cleanup) — degrade gracefully.
           continue;
         }
-        final bytes = await file.readAsBytes();
         final dataUrl =
             'data:${attachment.mimeType};base64,${base64Encode(bytes)}';
         if (attachment.kind == AttachmentKind.video) {

@@ -48,8 +48,12 @@ class _FakeAttachmentService extends AttachmentService {
   @override
   Future<ChatAttachment?> pickVideo() async => null;
 
+  final List<ChatAttachment> deleted = [];
+
   @override
-  Future<void> deleteFile(ChatAttachment attachment) async {}
+  Future<void> deleteFile(ChatAttachment attachment) async {
+    deleted.add(attachment);
+  }
 }
 
 void main() {
@@ -712,6 +716,9 @@ void main() {
       expect(engine.requests, hasLength(1));
       expect(engine.requests.single.messages.last.attachments.single.path,
           image.path);
+      // Sending the first message in a new chat must NOT delete the staged
+      // file when conversationId changes (the regression seen on iPhone).
+      expect(service.deleted, isEmpty);
       // Staged strip cleared; the sent bubble shows the attachment.
       expect(find.byType(AttachmentStrip), findsOneWidget);
 

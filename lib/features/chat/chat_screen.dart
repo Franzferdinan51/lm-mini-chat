@@ -76,18 +76,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final staged = List<ChatAttachment>.from(_attachments);
     if (text.trim().isEmpty && staged.isEmpty) return;
     _stickToBottom = true;
-    final accepted = await ref
-        .read(chatControllerProvider.notifier)
-        .send(text, attachments: staged);
-    // Only clear once the send was accepted, and only if the user has not
-    // already typed/changed something new in the meantime — never eat a draft.
-    if (!mounted) return;
-    if (accepted) {
-      if (_composer.text == text) _composer.clear();
+    // Detach in-flight attachments from the staged list BEFORE calling send:
+    // creating a new conversation changes conversationId, which triggers
+    // _clearStagedAttachments. If those files were still considered staged
+    // they would be deleted right out from under the message being sent.
+    if (staged.isNotEmpty) {
       setState(() {
         _attachments.removeWhere(
           (a) => staged.any((s) => s.path == a.path),
         );
+      });
+    }
+    final accepted = await ref
+        .read(chatControllerProvider.notifier)
+        .send(text, attachments: staged);
+    if (!mounted) return;
+    if (accepted) {
+      // Only clear the draft once accepted, and only if the user has not
+      // already typed/changed something new in the meantime.
+      if (_composer.text == text) _composer.clear();
+    } else if (staged.isNotEmpty) {
+      // Send was rejected (e.g. no model selected): put the picks back so
+      // the user can retry without re-picking them.
+      setState(() {
+        for (final attachment in staged) {
+          if (!_attachments.any((a) => a.path == attachment.path)) {
+            _attachments.add(attachment);
+          }
+        }
       });
     }
   }

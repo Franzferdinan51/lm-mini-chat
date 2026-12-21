@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../theme/app_theme.dart';
 import 'genui_block.dart';
+import '../utils/link_launcher.dart';
 
 /// One piece of an assistant message: either markdown text or a GenUI block.
 sealed class MessageSegment {
@@ -86,48 +86,20 @@ const String genUiSystemPrompt =
     '{"type":"callout","tone":"info|success|warning|error","title":"...","text":"..."},'
     '{"type":"keyvalue","items":[{"key":"...","value":"..."}]},'
     '{"type":"table","headers":["A","B"],"rows":[["1","2"]]}'
-    '],"actions":[{"label":"...","prompt":"..."}]}\n'
+    '],"actions":[{"label":"...","prompt":"..."},'
+    '{"label":"Open ...","url":"https://..."}]}\n'
     '```\n'
-    'Use it only when it clearly improves the answer; plain text is fine for '
-    'simple replies.';
+    'Actions that open a website, profile, map, or file MUST use the '
+    '"url" field (an http/https link); actions that ask the assistant to do '
+    'something next use "prompt". Never put a URL in "prompt" and never ask '
+    'the assistant to "view" something when the user clicked an action with '
+    'a url. Use it only when it clearly improves the answer; plain text is '
+    'fine for simple replies.';
 
 /// Opens a markdown link in the system browser (or the default mail app for
 /// `mailto:`). Returns true when launch was requested.
-Future<bool> openMarkdownLink(BuildContext context, String? rawHref) async {
-  final href = (rawHref ?? '').trim();
-  if (href.isEmpty) return false;
-  var uri = Uri.tryParse(href);
-  if (uri == null) return false;
-  if (!uri.hasScheme) {
-    uri = Uri.tryParse('https://$href');
-  }
-  if (uri == null) return false;
-  final scheme = uri.scheme.toLowerCase();
-  if (scheme != 'http' && scheme != 'https' && scheme != 'mailto') {
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Cannot open this link: $href')),
-      );
-    }
-    return false;
-  }
-  try {
-    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
-    if (!launched && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not open $href')),
-      );
-    }
-    return launched;
-  } catch (_) {
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not open $href')),
-      );
-    }
-    return false;
-  }
-}
+Future<bool> openMarkdownLink(BuildContext context, String? rawHref) =>
+    openExternalLink(context, rawHref);
 
 /// Renders assistant markdown, upgrading ```genui fences to live
 /// [GenUiBlock] widgets while keeping everything else as rich markdown.

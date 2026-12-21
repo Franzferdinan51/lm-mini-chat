@@ -10,6 +10,7 @@ Future<void> pumpBlock(
   String json, {
   ValueChanged<String>? onAction,
   ThemeData? theme,
+  Future<bool> Function(String? url)? onOpenUrl,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -17,7 +18,11 @@ Future<void> pumpBlock(
           theme ?? ThemeData(useMaterial3: true, brightness: Brightness.light),
       home: Scaffold(
         body: SingleChildScrollView(
-          child: GenUiBlock(json: json, onAction: onAction),
+          child: GenUiBlock(
+            json: json,
+            onAction: onAction,
+            onOpenUrl: onOpenUrl,
+          ),
         ),
       ),
     ),
@@ -190,6 +195,53 @@ void main() {
     await tester.tap(find.text('Inspect'));
     await tester.pump();
     expect(calls, <String>['Water the plants now', 'Inspect']);
+  });
+
+  testWidgets('url actions open the link instead of sending a prompt',
+      (WidgetTester tester) async {
+    final List<String> opened = <String>[];
+    final List<String> actions = <String>[];
+    final String json = jsonEncode(<String, dynamic>{
+      'title': 'Profile',
+      'actions': <dynamic>[
+        <String, dynamic>{
+          'label': 'View X profile',
+          'url': 'https://x.com/duckets',
+          'prompt': 'View X profile',
+        },
+        <String, dynamic>{
+          'label': 'Open site',
+          'prompt': 'https://example.com/page',
+        },
+        <String, dynamic>{
+          'label': 'Tell me more',
+          'prompt': 'Tell me more about this profile',
+        },
+      ],
+    });
+    await pumpBlock(
+      tester,
+      json,
+      onAction: actions.add,
+      onOpenUrl: (url) async {
+        opened.add(url ?? '');
+        return true;
+      },
+    );
+
+    await tester.tap(find.text('View X profile'));
+    await tester.pump();
+    expect(opened, <String>['https://x.com/duckets']);
+    expect(actions, isEmpty);
+
+    await tester.tap(find.text('Open site'));
+    await tester.pump();
+    expect(opened.last, 'https://example.com/page');
+    expect(actions, isEmpty);
+
+    await tester.tap(find.text('Tell me more'));
+    await tester.pump();
+    expect(actions, <String>['Tell me more about this profile']);
   });
 
   testWidgets('empty spec shows Nothing to show', (WidgetTester tester) async {

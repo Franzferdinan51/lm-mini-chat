@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../utils/link_launcher.dart';
+
 /// Parses [json] into a GenUI spec map.
 ///
 /// Returns `null` on invalid JSON or when the decoded value is not a JSON
@@ -125,10 +127,18 @@ Color _deltaColor(ColorScheme scheme, String delta) {
 /// On invalid JSON or a non-object payload a compact muted fallback card is
 /// shown instead of throwing.
 class GenUiBlock extends StatelessWidget {
-  const GenUiBlock({super.key, required this.json, this.onAction});
+  const GenUiBlock({
+    super.key,
+    required this.json,
+    this.onAction,
+    this.onOpenUrl,
+  });
 
   final String json;
   final ValueChanged<String>? onAction;
+
+  /// Optional override for opening URL actions (used in tests).
+  final Future<bool> Function(String? url)? onOpenUrl;
 
   @override
   Widget build(BuildContext context) {
@@ -157,17 +167,35 @@ class GenUiBlock extends StatelessWidget {
     }
 
     final List<Widget> actionWidgets = <Widget>[];
+    final Future<bool> Function(String?) openLink =
+        onOpenUrl ?? (url) => openExternalLink(context, url);
     for (final Map<String, dynamic> action in _mapList(spec['actions'])) {
       final String? label = _stringField(action, 'label');
       if (label == null || label.isEmpty) {
         continue;
       }
       final String? prompt = _stringField(action, 'prompt');
+      final String? explicitUrl = _stringField(action, 'url') ??
+          _stringField(action, 'href') ??
+          _stringField(action, 'link') ??
+          _stringField(action, 'openUrl');
+      final bool promptIsUrl = prompt != null &&
+          RegExp(r'^https?://', caseSensitive: false).hasMatch(prompt.trim());
+      final String? targetUrl = explicitUrl ?? (promptIsUrl ? prompt : null);
+      final String? actionPrompt = targetUrl != null ? null : (prompt ?? label);
       final ValueChanged<String>? callback = onAction;
+      final bool canPress = targetUrl != null || callback != null;
       actionWidgets.add(
         FilledButton.tonal(
-          onPressed:
-              callback == null ? null : () => callback.call(prompt ?? label),
+          onPressed: !canPress
+              ? null
+              : () {
+                  if (targetUrl != null) {
+                    openLink(targetUrl);
+                  } else if (callback != null) {
+                    callback(actionPrompt ?? label);
+                  }
+                },
           child: Text(label),
         ),
       );

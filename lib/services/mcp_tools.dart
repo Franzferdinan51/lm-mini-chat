@@ -153,6 +153,7 @@ McpToolCall? _parseCallExpression(
     serverId = rawName.substring(0, dot);
     toolName = rawName.substring(dot + 1);
   }
+  if (serverId == 'mcp') serverId = 'builtin';
   if (serverId.trim().isEmpty || toolName.trim().isEmpty) return null;
   return McpToolCall(
     serverId: serverId.trim(),
@@ -386,6 +387,7 @@ McpToolCall? _parseAtemFunctionCall(
     serverId = rawName.substring(0, dot);
     toolName = rawName.substring(dot + 1);
   }
+  if (serverId == 'mcp') serverId = 'builtin';
   if (serverId.trim().isEmpty || toolName.trim().isEmpty) return null;
 
   final bodyStart = callBlock.start + invoke.end;
@@ -460,20 +462,19 @@ McpToolCall? _toolCallFromPayload(
     final decoded = jsonDecode(raw);
     if (decoded is! Map) return null;
 
-    // Named-tool form has no server/tool keys: the whole object is arguments.
-    final hasEnvelope = decoded.containsKey('server') ||
-        decoded.containsKey('serverId') ||
-        decoded.containsKey('tool') ||
-        decoded.containsKey('name');
-    if (!hasEnvelope && fallbackServer != null && fallbackTool != null) {
+    // Named-tool form: the tool name came from the syntax before the JSON
+    // payload, so the whole object is arguments — even when an argument is
+    // itself called `name`, `tool`, or `server`.
+    if (fallbackServer != null && fallbackTool != null) {
       return McpToolCall(
-        serverId: fallbackServer,
+        serverId: fallbackServer == 'mcp' ? 'builtin' : fallbackServer,
         toolName: fallbackTool,
         arguments: Map<String, dynamic>.from(decoded),
       );
     }
 
-    final server = decoded['server'] ?? decoded['serverId'] ?? fallbackServer;
+    final fallback = fallbackServer == 'mcp' ? 'builtin' : fallbackServer;
+    final server = decoded['server'] ?? decoded['serverId'] ?? fallback;
     final tool = decoded['tool'] ?? decoded['name'] ?? fallbackTool;
     if (server is! String || tool is! String) return null;
     if (server.trim().isEmpty || tool.trim().isEmpty) return null;

@@ -79,6 +79,35 @@ void main() {
     expect(call.arguments['max_chars'], 4000);
   });
 
+  test('named-tool payload keeps arguments whose key is name', () {
+    final call = parseMcpToolCall(
+      '<|start|>assistant to=builtin<|message|>create_issue<|message|>'
+      '{"name":"Crash on launch","title":"Fix it"}',
+    );
+    expect(call, isNotNull);
+    expect(call!.serverId, 'builtin');
+    expect(call.toolName, 'create_issue');
+    expect(call.arguments['name'], 'Crash on launch');
+    expect(call.arguments['title'], 'Fix it');
+  });
+
+  test('maps generic mcp target to builtin for built-in tools', () {
+    final named = parseMcpToolCall(
+      '<|start|>assistant to=mcp<|message|>web_search<|message|>'
+      '{"query":"flutter"}',
+    );
+    expect(named, isNotNull);
+    expect(named!.serverId, 'builtin');
+    expect(named.toolName, 'web_search');
+
+    final dotted = parseMcpToolCall(
+      '<|start|>assistant to=mcp<|message|>mcp.web_search(query="flutter")',
+    );
+    expect(dotted, isNotNull);
+    expect(dotted!.serverId, 'builtin');
+    expect(dotted.toolName, 'web_search');
+  });
+
   test('parses atem function_calls XML with builtin.web_search', () {
     final call = parseMcpToolCall(
       'Hub list shows no NemoChonk — now searching the full Hub and GitHub '

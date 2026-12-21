@@ -289,15 +289,17 @@ class RemoteEngine implements InferenceEngine {
               continue;
             }
           }
-          if (frameBytes.isEmpty &&
-              attachment.framePaths.isEmpty &&
-              attachment.thumbnailPath == null) {
-            // Older saved video messages have no stored frames yet: extract
-            // them on demand so they start working without re-picking.
+          if (frameBytes.isEmpty) {
+            // Saved video messages may have no stored frames, or their frame
+            // files may have been cleaned up / moved (e.g. an iOS container
+            // path change). Extract them on demand from the video when the
+            // source still exists so the model can still see the video.
             try {
-              frameBytes.addAll(
-                await deviceVideoFrames(attachment.path, maxFrames: 8),
-              );
+              if (await File(attachment.path).exists()) {
+                frameBytes.addAll(
+                  await deviceVideoFrames(attachment.path, maxFrames: 8),
+                );
+              }
             } catch (_) {
               // Fall back to the text-only video note below.
             }

@@ -21,6 +21,15 @@ import 'package:lm_mini_chat/state/providers.dart';
 
 import '../helpers.dart';
 
+class _RecordingAttachmentService extends AttachmentService {
+  final List<String> deletedPaths = [];
+
+  @override
+  Future<void> deleteFile(ChatAttachment attachment) async {
+    deletedPaths.add(attachment.path);
+  }
+}
+
 class _FakeMcpClient extends McpClient {
   final List<String> calls = [];
 
@@ -838,6 +847,51 @@ void main() {
       expect(await controller.editAndResend(1, 'assistant row'), isFalse);
       expect(await controller.editAndResend(99, 'bad index'), isFalse);
       expect(engine.requests, hasLength(1));
+    });
+
+    test('editAndResend deletes attachments of dropped later messages',
+        () async {
+      final files = _RecordingAttachmentService();
+      make(overrides: [
+        attachmentServiceProvider.overrideWithValue(files),
+      ]);
+      await controller.send('first');
+      await pumpEventQueue(times: 40);
+      engine.emitContent('answer one');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      final image = attachment('later.png');
+      await controller.send('second', attachments: [image]);
+      await pumpEventQueue(times: 40);
+      engine.emitContent('answer two');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(await controller.editAndResend(0, 'edited'), isTrue);
+      await pumpEventQueue(times: 40);
+      expect(files.deletedPaths, contains(image.path));
+      engine.emitContent('new answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+    });
+
+    test('leaving an incognito chat deletes its sent attachment files',
+        () async {
+      final files = _RecordingAttachmentService();
+      make(overrides: [
+        attachmentServiceProvider.overrideWithValue(files),
+      ]);
+      controller.setIncognito(true);
+      final image = attachment('secret.png');
+      expect(await controller.send('secret', attachments: [image]), isTrue);
+      await pumpEventQueue(times: 40);
+      engine.emitContent('private answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      controller.newConversation();
+      await pumpEventQueue();
+      expect(files.deletedPaths, contains(image.path));
     });
   });
 

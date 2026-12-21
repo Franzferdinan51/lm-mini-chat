@@ -192,6 +192,19 @@ class ChatController extends StateNotifier<ChatState> {
     state = state.copyWith(clearError: true);
   }
 
+  /// Delete app-private copies of attachments that no longer belong to any
+  /// visible message. Best effort: orphan cleanup must never break a chat.
+  void _discardAttachmentsFor(Iterable<UiMessage> messages) {
+    final seen = <String>{};
+    final service = _ref.read(attachmentServiceProvider);
+    for (final message in messages) {
+      for (final attachment in message.attachments) {
+        if (!seen.add(attachment.path)) continue;
+        unawaited(service.deleteFile(attachment));
+      }
+    }
+  }
+
   /// Cancel any in-flight generation and invalidate its pending
   /// completions, without finalizing the streaming bubble.
   void _abandonInFlight({bool clearPending = true}) {
@@ -245,6 +258,7 @@ class ChatController extends StateNotifier<ChatState> {
   /// Start a fresh conversation (nothing is written to the DB until the
   /// first message is sent).
   void newConversation() {
+    if (state.incognito) _discardAttachmentsFor(state.messages);
     _abandonInFlight();
     state = ChatState(incognito: state.incognito);
   }
@@ -252,13 +266,16 @@ class ChatController extends StateNotifier<ChatState> {
   /// Turn incognito on/off. Switching always starts a fresh chat so an
   /// existing saved conversation can never be mixed with so or vice versa.
   void setIncognito(bool value) {
-    if (state.isGenerating) return;
+    if (state.isGenerating || state.incognito == value) return;
+    if (state.incognito) _discardAttachmentsFor(state.messages);
     _abandonInFlight();
     state = ChatState(incognito: value);
   }
 
   /// Open an existing conversation from the DB.
   Future<void> loadConversation(int id, {bool clearPending = true}) async {
+    final abandonedIncognito =
+        state.incognito ? List<UiMessage>.of(state.messages) : null;
     _abandonInFlight(clearPending: clearPending);
     final op = _opId;
     try {
@@ -280,6 +297,9 @@ class ChatController extends StateNotifier<ChatState> {
             .toList(),
         systemPrompt: conversation?.systemPrompt ?? '',
       );
+      if (abandonedIncognito != null) {
+        _discardAttachmentsFor(abandonedIncognito);
+      }
       // Each chat remembers the model it was created with; restore it when
       // opening the conversation if that model is still offered by the
       // server (common in Cherry/Chatbox-style clients).
@@ -584,6 +604,9 @@ class ChatController extends StateNotifier<ChatState> {
       }
       return false;
     }
+    // Messages after the edited one were removed from the DB above; drop
+    // their app-private attachment copies too instead of leaking them.
+    _discardAttachmentsFor(previous.skip(index + 1));
     if (!mounted || op != _opId) return true;
 
     final history = _historyFrom(kept);

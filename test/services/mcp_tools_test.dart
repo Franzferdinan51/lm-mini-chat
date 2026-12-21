@@ -29,6 +29,48 @@ void main() {
     expect(call.arguments['q'], 'flutter');
   });
 
+  test('parses native assistant to=mcp tool-token syntax', () {
+    final call = parseMcpToolCall(
+      'Checking the Hub first. <|start|>assistant to=mcp<|message|>'
+      '{"server":"huggingface","tool":"hf_fs","arguments":'
+      '{"operations":[{"cmd":"search","args":["hf://models","Mistral"]}]}}',
+    );
+    expect(call, isNotNull);
+    expect(call!.serverId, 'huggingface');
+    expect(call.toolName, 'hf_fs');
+    final operations = call.arguments['operations'] as List<dynamic>;
+    expect(operations, hasLength(1));
+    expect((operations.first as Map)['cmd'], 'search');
+  });
+
+  test('parses native syntax with braces inside quoted arguments', () {
+    final call = parseMcpToolCall(
+      '<|start|>assistant to=mcp<|message|>'
+      '{"server":"notes","tool":"search","arguments":'
+      '{"query":"a } not a brace","nested":{"ok":true}}}',
+    );
+    expect(call, isNotNull);
+    expect(call!.arguments['query'], 'a } not a brace');
+    expect((call.arguments['nested'] as Map)['ok'], isTrue);
+  });
+
+  test('malformed or unterminated native tool calls are ignored', () {
+    expect(
+      parseMcpToolCall('<|start|>assistant to=mcp<|message|>{"server":"hf"'),
+      isNull,
+    );
+    expect(
+      parseMcpToolCall('<|start|>assistant to=mcp<|message|>not json'),
+      isNull,
+    );
+    expect(
+      parseMcpToolCall(
+        '<|start|>assistant to=mcp<|message|>{"server":"","tool":"x"}',
+      ),
+      isNull,
+    );
+  });
+
   test('normal replies do not look like tool calls', () {
     expect(parseMcpToolCall('Just a normal answer.'), isNull);
     expect(parseMcpToolCall('```mcp\nnot json\n```'), isNull);

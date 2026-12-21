@@ -49,25 +49,53 @@ String buildMcpToolsPrompt(List<McpTool> tools) {
   return buffer.toString().trim();
 }
 
-/// Parses the first ```mcp tool call block in [content], or null when the
-/// assistant replied normally.
+/// Parses an MCP tool call in either form local models emit:
+///
+/// 1. The fenced block documented in the system prompt:
+///    ```mcp
+///    {"server":"github","tool":"search_repos","arguments":{"q":"flutter"}}
+///    ```
+/// 2. Native assistant tool-token syntax used by some chat templates:
+///    `<|start|>assistant to=mcp<|message|>{"server":...}`
+///
+/// Returns null when [content] is a normal assistant reply, or when the
+/// attempted call is malformed (the caller can keep displaying the text).
 McpToolCall? parseMcpToolCall(String content) {
-  final match = RegExp(r'```mcp\s*([\s\S]*?)```', caseSensitive: false)
+  final fenced = RegExp(r'```mcp\s*([\s\S]*?)```', caseSensitive: false)
       .firstMatch(content);
-  if (match == null) return null;
+  if (fenced != null) {
+    return _toolCallFromPayload(fenced.group(1)!.trim());
+  }
+
+  // Native <|start|>assistant to=mcp<|message|>{...} syntax. Some templates
+  // omit the start token or add whitespace around `to=mcp`.
+  final native = RegExp(
+    r'(?:<\|start\|>\s*)?assistant\s+to\s*=\s*mcp\s*(?:<\|message\|>)?',
+    caseSensitive: false,
+  ).firstMatch(content);
+  if (native == null) return null;
+  final jsonStart = content.indexOf('{', native.end);
+  if (jsonStart < 0) return null;
+  final jsonEnd = _matchingBrace(content, jsonStart);
+  if (jsonEnd < 0) return null;
+  return _toolCallFromPayload(content.substring(jsonStart, jsonEnd));
+}
+
+McpToolCall? _toolCallFromPayload(String raw) {
   try {
-    final decoded = jsonDecode(match.group(1)!.trim());
+    final decoded = jsonDecode(raw);
     if (decoded is! Map) return null;
     final server = decoded['server'] ?? decoded['serverId'];
     final tool = decoded['tool'] ?? decoded['name'];
     if (server is! String || tool is! String) return null;
-    var arguments = decoded['arguments'];
+    if (server.trim().isEmpty || tool.trim().isEmpty) return null;
+    var arguments = decoded['arguments'] ?? decoded['args'];
     if (arguments is String) {
       arguments = jsonDecode(arguments);
     }
     return McpToolCall(
-      serverId: server,
-      toolName: tool,
+      serverId: server.trim(),
+      toolName: tool.trim(),
       arguments: arguments is Map
           ? Map<String, dynamic>.from(arguments)
           : <String, dynamic>{},
@@ -75,6 +103,36 @@ McpToolCall? parseMcpToolCall(String content) {
   } catch (_) {
     return null;
   }
+}
+
+/// Index of the `}` that closes the object starting at [start], respecting
+/// JSON strings and escapes. Returns -1 when the object is unterminated.
+int _matchingBrace(String input, int start) {
+  var depth = 0;
+  var inString = false;
+  var escaped = false;
+  for (var i = start; i < input.length; i++) {
+    final char = input[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (char == r'\') {
+        escaped = true;
+      } else if (char == '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char == '"') {
+      inString = true;
+    } else if (char == '{') {
+      depth++;
+    } else if (char == '}') {
+      depth--;
+      if (depth == 0) return i + 1;
+    }
+  }
+  return -1;
 }
 
 /// One executed (or denied) MCP tool call, kept with the assistant message

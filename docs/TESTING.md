@@ -23,7 +23,7 @@ The app is a thin client — inference performance is the server's. Budgets cove
 
 ## Test suite structure
 
-The `test/` directory holds 348 unit and widget tests:
+The `test/` directory holds 352 unit and widget tests:
 
 - `test/services/` — `inference_engine_test.dart`, `model_service_test.dart`, `remote_engine_test.dart`, `prompt_library_test.dart`, `system_profiles_test.dart`, `mcp_tools_test.dart`
 - `test/data/` — `chat_db_test.dart`, including schema migration tests (v1 → v2)
@@ -33,6 +33,7 @@ The `test/` directory holds 348 unit and widget tests:
 - `test/widgets/` — `genui_block_test.dart` (GenUI card renderer), `rich_message_test.dart` (GenUI fence splitting + markdown/GenUI rendering), `memory_sheet_test.dart` (persistent memory editor)
 - `test/services/` also covers tool-call parser shapes, saved prompt profiles, persistent memory (add/patch/remove, budgets, prompt injection, reload), and server discovery (loopback early exit, auth-required servers, private `/24` sweep, URL normalization)
 - `test/features/onboarding_test.dart` covers the four-step setup wizard, manual URL entry, multi-result selection, skip, replay close, and a short landscape viewport; `settings_discovery_test.dart` covers the Settings discovery sheet and wizard replay
+- `test/state/` — `mcp_provider_test.dart`, `onboarding_flag_test.dart` (fresh-install flag, mid-wizard restart, existing-install migration, completion persistence)
 - `test/utils/` — `time_format_test.dart`
 - `test/widget_test.dart` — app-shell widget test
 

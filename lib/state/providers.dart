@@ -276,6 +276,17 @@ class SettingsController extends StateNotifier<SettingsState> {
             : onboardingComplete,
         loaded: true,
       );
+      // Persist the first-run decision once. Without this, a fresh install that
+      // quits midway through onboarding (after saving a server URL) would look
+      // like an existing install on the next launch and skip the rest.
+      if (onboardingStored == null) {
+        try {
+          await _storage.write(
+            key: _kOnboarding,
+            value: onboardingComplete ? 'true' : 'false',
+          );
+        } catch (_) {}
+      }
     } catch (_) {
       // Secure storage unavailable or unreadable: keep the current
       // (default or already-edited) state instead of crashing the app, and

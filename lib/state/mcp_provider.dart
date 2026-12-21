@@ -89,6 +89,22 @@ class McpController extends StateNotifier<McpState> {
   static const _approvedKey = 'mcp.approvedTools.v1';
   static const _disabledKey = 'mcp.disabledTools.v1';
 
+  /// Per-server configuration versions and refresh generations so a stale
+  /// tool-list or token-refresh response can never overwrite a newer edit.
+  final Map<String, int> _serverVersions = {};
+  final Map<String, int> _refreshSequences = {};
+  final Map<String, int> _refreshesInFlight = {};
+  final Map<String, Future<McpServerConfig>> _tokenRefreshes = {};
+
+  int _versionOf(String id) => _serverVersions[id] ?? 0;
+
+  void _bumpVersion(String id) {
+    _serverVersions[id] = _versionOf(id) + 1;
+    // Any in-flight token refresh belongs to the old configuration; don't
+    // reuse its future for the new one.
+    _tokenRefreshes.remove(id);
+  }
+
   Future<void> _load() async {
     try {
       final raw = await _storage.read(key: _key);
@@ -216,6 +232,7 @@ class McpController extends StateNotifier<McpState> {
       oauthScope: server.oauthScope,
       oauthResource: server.oauthResource,
     );
+    _bumpVersion(id);
     state = state.copyWith(servers: [...state.servers, created]);
     await _persist();
     if (refresh) unawaited(refreshTools(id));
@@ -227,6 +244,7 @@ class McpController extends StateNotifier<McpState> {
     bool refresh = true,
   }) async {
     await _loadFuture;
+    _bumpVersion(server.id);
     state = state.copyWith(
       servers: [
         for (final s in state.servers)
@@ -239,6 +257,7 @@ class McpController extends StateNotifier<McpState> {
 
   Future<void> removeServer(String id) async {
     await _loadFuture;
+    _bumpVersion(id);
     final tools = {...state.tools}..remove(id);
     final errors = {...state.errors}..remove(id);
     final prefix = '$id/';
@@ -259,6 +278,7 @@ class McpController extends StateNotifier<McpState> {
 
   Future<void> toggleServer(String id, bool enabled) async {
     await _loadFuture;
+    _bumpVersion(id);
     McpServerConfig? updated;
     final servers = [
       for (final s in state.servers)
@@ -281,26 +301,52 @@ class McpController extends StateNotifier<McpState> {
     await _loadFuture;
     final initial = state.servers.where((s) => s.id == id).firstOrNull;
     if (initial == null) return;
+    final version = _versionOf(id);
+    final sequence = (_refreshSequences[id] ?? 0) + 1;
+    _refreshSequences[id] = sequence;
+    _refreshesInFlight[id] = (_refreshesInFlight[id] ?? 0) + 1;
     state = state.copyWith(
       isLoading: true,
       errors: {...state.errors}..remove(id),
     );
     try {
-      var server = await _ensureFreshToken(initial);
+      var server = await _ensureFreshToken(initial, version);
+      if (!mounted ||
+          _versionOf(id) != version ||
+          _refreshSequences[id] != sequence) {
+        return;
+      }
       final tools = await _ref.read(mcpClientProvider).listTools(server);
-      if (!mounted) return;
+      if (!mounted ||
+          _versionOf(id) != version ||
+          _refreshSequences[id] != sequence) {
+        return;
+      }
       state = state.copyWith(
         tools: {...state.tools, id: tools},
-        isLoading: false,
+        errors: {...state.errors}..remove(id),
       );
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted ||
+          _versionOf(id) != version ||
+          _refreshSequences[id] != sequence) {
+        return;
+      }
       final message = e is McpException ? e.message : '$e';
       state = state.copyWith(
         tools: {...state.tools, id: const <McpTool>[]},
         errors: {...state.errors, id: message},
-        isLoading: false,
       );
+    } finally {
+      final remaining = (_refreshesInFlight[id] ?? 1) - 1;
+      if (remaining <= 0) {
+        _refreshesInFlight.remove(id);
+      } else {
+        _refreshesInFlight[id] = remaining;
+      }
+      if (mounted && _refreshesInFlight.isEmpty) {
+        state = state.copyWith(isLoading: false);
+      }
     }
   }
 
@@ -316,6 +362,8 @@ class McpController extends StateNotifier<McpState> {
     if (server == null) {
       throw const McpOAuthException('That connector is no longer configured.');
     }
+    _bumpVersion(id);
+    final version = _versionOf(id);
     state = state.copyWith(
       isLoading: true,
       errors: {...state.errors}..remove(id),
@@ -326,6 +374,11 @@ class McpController extends StateNotifier<McpState> {
             clientIdOverride: clientId,
             clientSecretOverride: clientSecret,
           );
+      if (_versionOf(id) != version) {
+        throw const McpOAuthException(
+          'The connector changed while signing in. Please try again.',
+        );
+      }
       await _replaceServer(connected);
       if (!mounted) return;
       state = state.copyWith(isLoading: false);
@@ -340,6 +393,7 @@ class McpController extends StateNotifier<McpState> {
     await _loadFuture;
     final server = state.servers.where((s) => s.id == id).firstOrNull;
     if (server == null) return;
+    _bumpVersion(id);
     await _replaceServer(
       McpServerConfig(
         id: server.id,
@@ -357,19 +411,35 @@ class McpController extends StateNotifier<McpState> {
     }
   }
 
-  Future<McpServerConfig> _ensureFreshToken(McpServerConfig server) async {
+  Future<McpServerConfig> _ensureFreshToken(
+    McpServerConfig server,
+    int version,
+  ) async {
     if (!server.hasOAuth ||
         !server.isOAuthTokenExpired ||
         server.oauthRefreshToken == null ||
         server.oauthRefreshToken!.isEmpty) {
       return server;
     }
+    final existing = _tokenRefreshes[server.id];
+    if (existing != null) return existing;
+    final future = () async {
+      try {
+        final refreshed = await _ref.read(mcpOAuthProvider).refresh(server);
+        if (!mounted || _versionOf(server.id) != version) return refreshed;
+        await _replaceServer(refreshed);
+        return refreshed;
+      } catch (_) {
+        return server;
+      }
+    }();
+    _tokenRefreshes[server.id] = future;
     try {
-      final refreshed = await _ref.read(mcpOAuthProvider).refresh(server);
-      await _replaceServer(refreshed);
-      return refreshed;
-    } catch (_) {
-      return server;
+      return await future;
+    } finally {
+      if (identical(_tokenRefreshes[server.id], future)) {
+        _tokenRefreshes.remove(server.id);
+      }
     }
   }
 
@@ -393,7 +463,8 @@ class McpController extends StateNotifier<McpState> {
     if (server == null) {
       throw McpException('MCP server "$serverId" is no longer configured.');
     }
-    server = await _ensureFreshToken(server);
+    final version = _versionOf(serverId);
+    server = await _ensureFreshToken(server, version);
     return _ref.read(mcpClientProvider).callTool(server, toolName, arguments);
   }
 }

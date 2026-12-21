@@ -49,14 +49,16 @@ String buildMcpToolsPrompt(List<McpTool> tools) {
   return buffer.toString().trim();
 }
 
-/// Parses an MCP tool call in either form local models emit:
+/// Parses an MCP/built-in tool call in the forms local models emit:
 ///
 /// 1. The fenced block documented in the system prompt:
 ///    ```mcp
 ///    {"server":"github","tool":"search_repos","arguments":{"q":"flutter"}}
 ///    ```
-/// 2. Native assistant tool-token syntax used by some chat templates:
+/// 2. Native assistant tool-token syntax:
 ///    `<|start|>assistant to=mcp<|message|>{"server":...}`
+/// 3. Native built-in/server spelling with the tool name before the payload:
+///    `<|start|>assistant to=builtin<|message|>web_search<|message|>{"query":"..."}`
 ///
 /// Returns null when [content] is a normal assistant reply, or when the
 /// attempted call is malformed (the caller can keep displaying the text).
@@ -67,26 +69,72 @@ McpToolCall? parseMcpToolCall(String content) {
     return _toolCallFromPayload(fenced.group(1)!.trim());
   }
 
-  // Native <|start|>assistant to=mcp<|message|>{...} syntax. Some templates
-  // omit the start token or add whitespace around `to=mcp`.
+  // Native syntax with an arbitrary target (`mcp`, `builtin`, or a server id).
+  // Some templates omit the start token or add whitespace around `to=`.
   final native = RegExp(
-    r'(?:<\|start\|>\s*)?assistant\s+to\s*=\s*mcp\s*(?:<\|message\|>)?',
+    r'(?:<\|start\|>\s*)?assistant\s+to\s*=\s*([A-Za-z0-9_.-]+)\s*(?:<\|message\|>)?',
     caseSensitive: false,
   ).firstMatch(content);
   if (native == null) return null;
-  final jsonStart = content.indexOf('{', native.end);
+  final target = native.group(1)!.trim();
+  var cursor = native.end;
+  while (cursor < content.length && content[cursor].trim().isEmpty) {
+    cursor++;
+  }
+
+  // Standard payload: to=mcp<|message|>{"server":...,"tool":...}
+  // or to=builtin<|message|>{"server":...,"tool":...}
+  if (cursor < content.length && content[cursor] == '{') {
+    final jsonEnd = _matchingBrace(content, cursor);
+    if (jsonEnd < 0) return null;
+    return _toolCallFromPayload(
+      content.substring(cursor, jsonEnd),
+      fallbackServer: target,
+    );
+  }
+
+  // Named-tool form used by the model's built-in template:
+  // to=builtin<|message|>web_search<|message|>{"query":"..."}
+  final rest = content.substring(cursor);
+  final named =
+      RegExp(r'^([A-Za-z0-9_.-]+)\s*(?:<\|message\|>)?\s*').firstMatch(rest);
+  if (named == null) return null;
+  final toolName = named.group(1)!;
+  final jsonStart = content.indexOf('{', cursor + named.end);
   if (jsonStart < 0) return null;
   final jsonEnd = _matchingBrace(content, jsonStart);
   if (jsonEnd < 0) return null;
-  return _toolCallFromPayload(content.substring(jsonStart, jsonEnd));
+  return _toolCallFromPayload(
+    content.substring(jsonStart, jsonEnd),
+    fallbackServer: target,
+    fallbackTool: toolName,
+  );
 }
 
-McpToolCall? _toolCallFromPayload(String raw) {
+McpToolCall? _toolCallFromPayload(
+  String raw, {
+  String? fallbackServer,
+  String? fallbackTool,
+}) {
   try {
     final decoded = jsonDecode(raw);
     if (decoded is! Map) return null;
-    final server = decoded['server'] ?? decoded['serverId'];
-    final tool = decoded['tool'] ?? decoded['name'];
+
+    // Named-tool form has no server/tool keys: the whole object is arguments.
+    final hasEnvelope = decoded.containsKey('server') ||
+        decoded.containsKey('serverId') ||
+        decoded.containsKey('tool') ||
+        decoded.containsKey('name');
+    if (!hasEnvelope && fallbackServer != null && fallbackTool != null) {
+      return McpToolCall(
+        serverId: fallbackServer,
+        toolName: fallbackTool,
+        arguments: Map<String, dynamic>.from(decoded),
+      );
+    }
+
+    final server = decoded['server'] ?? decoded['serverId'] ?? fallbackServer;
+    final tool = decoded['tool'] ?? decoded['name'] ?? fallbackTool;
     if (server is! String || tool is! String) return null;
     if (server.trim().isEmpty || tool.trim().isEmpty) return null;
     var arguments = decoded['arguments'] ?? decoded['args'];

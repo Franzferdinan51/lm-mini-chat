@@ -54,6 +54,31 @@ void main() {
     expect((call.arguments['nested'] as Map)['ok'], isTrue);
   });
 
+  test('parses builtin named-tool syntax with tool name and payload', () {
+    final call = parseMcpToolCall(
+      'Checking GitHub and the Hub deep — looking for Inco\'s Muse Glimmer '
+      '1.5 and any new commits.<|start|>assistant to=builtin<|message|>'
+      'web_search<|message|>'
+      '{"query":"incoai Muse Glimmer 1.5 Splash GitHub"}',
+    );
+    expect(call, isNotNull);
+    expect(call!.serverId, 'builtin');
+    expect(call.toolName, 'web_search');
+    expect(call.arguments['query'], 'incoai Muse Glimmer 1.5 Splash GitHub');
+  });
+
+  test('parses builtin named-tool syntax for fetch with nested arguments', () {
+    final call = parseMcpToolCall(
+      '<|start|>assistant to=builtin<|message|>fetch<|message|>'
+      '{"url":"https://example.com","max_chars":4000}',
+    );
+    expect(call, isNotNull);
+    expect(call!.serverId, 'builtin');
+    expect(call.toolName, 'fetch');
+    expect(call.arguments['url'], 'https://example.com');
+    expect(call.arguments['max_chars'], 4000);
+  });
+
   test('malformed or unterminated native tool calls are ignored', () {
     expect(
       parseMcpToolCall('<|start|>assistant to=mcp<|message|>{"server":"hf"'),

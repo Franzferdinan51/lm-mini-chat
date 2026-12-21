@@ -28,7 +28,7 @@ Privacy-first mobile chat client for **LM Studio**. Connects to your LM Studio s
 - **Privacy controls**: optional Face ID / fingerprint app lock, plus incognito chats that never write to history
 - **Connector config backup**: export and import connector endpoints/tool settings without exporting secrets
 - **Built-in tools (shown as tool calls)**: the model can call `web_search` (when a search provider is configured), `fetch` (read a public URL), `current_time`, `calculator`, and `search_chat_history`. They use the same approval prompt, per-tool switch, and collapsible “Tool used” card as MCP connectors. Web search is now model-invoked by default; turn off “Call web_search as a tool” in Settings → Web search to restore automatic pre-search
-- **Resilient MCP tool-call parsing**: tool calls are recognized both as fenced ```mcp blocks and as native `<|start|>assistant to=mcp<|message|>{...}` tokens emitted by some local chat templates, with balanced-brace JSON parsing for nested arguments; malformed tool calls fall back safely
+- **Resilient MCP tool-call parsing**: tool calls are recognized as fenced ```mcp blocks, native `<|start|>assistant to=mcp<|message|>{...}` tokens, `to=builtin` named-tool forms, and `<atem:function_calls>` XML emitted by models like Muse Glimmer, with balanced-brace JSON parsing and XML parameter decoding; malformed calls fall back safely
 - **Recent chats on the home screen**: the 5 most recent conversations are listed with one-tap reopen (plus the full History & search sheet)
 - **Custom app icon**: a midnight aurora icon with a glowing chat bubble and sparkle (adaptive Android + iOS icon set)
 - **Per-chat model memory**: reopening a conversation restores the model it was using when that model is still offered by the server

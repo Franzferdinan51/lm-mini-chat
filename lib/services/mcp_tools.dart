@@ -59,6 +59,9 @@ String buildMcpToolsPrompt(List<McpTool> tools) {
 ///    `<|start|>assistant to=mcp<|message|>{"server":...}`
 /// 3. Native built-in/server spelling with the tool name before the payload:
 ///    `<|start|>assistant to=builtin<|message|>web_search<|message|>{"query":"..."}`
+/// 4. Atem-style function-call XML used by Muse Glimmer and similar models:
+///    `<|start|>assistant to=builtin<|message|><atem:function_calls>`
+///    `<atem:invoke name="builtin.web_search">...</atem:invoke>`
 ///
 /// Returns null when [content] is a normal assistant reply, or when the
 /// attempted call is malformed (the caller can keep displaying the text).
@@ -81,6 +84,15 @@ McpToolCall? parseMcpToolCall(String content) {
   while (cursor < content.length && content[cursor].trim().isEmpty) {
     cursor++;
   }
+
+  // Atem function-call XML:
+  // to=builtin<|message|><atem:function_calls><atem:invoke
+  //   name="builtin.web_search"><atem:parameter name="query">...
+  final atem = _parseAtemFunctionCall(
+    content.substring(cursor),
+    fallbackServer: target,
+  );
+  if (atem != null) return atem;
 
   // Standard payload: to=mcp<|message|>{"server":...,"tool":...}
   // or to=builtin<|message|>{"server":...,"tool":...}
@@ -109,6 +121,100 @@ McpToolCall? parseMcpToolCall(String content) {
     fallbackServer: target,
     fallbackTool: toolName,
   );
+}
+
+/// Parses `<atem:function_calls><atem:invoke name="server.tool">
+/// <atem:parameter name="...">value</atem:parameter></atem:invoke>...`
+/// (also without the `atem:` namespace). Returns null unless the block contains
+/// a complete invoke/parameter structure.
+McpToolCall? _parseAtemFunctionCall(
+  String input, {
+  required String fallbackServer,
+}) {
+  final callBlock = RegExp(
+    r'<\s*(?:[A-Za-z0-9_]+:)?function_calls\b',
+    caseSensitive: false,
+  ).firstMatch(input);
+  if (callBlock == null) return null;
+
+  final invoke = RegExp(
+    r'''<\s*(?:[A-Za-z0-9_]+:)?invoke\b[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*>''',
+    caseSensitive: false,
+  ).firstMatch(input.substring(callBlock.start));
+  if (invoke == null) return null;
+
+  final rawName = invoke.group(1)!.trim();
+  if (rawName.isEmpty) return null;
+  var serverId = fallbackServer == 'mcp' ? 'builtin' : fallbackServer;
+  var toolName = rawName;
+  final dot = rawName.lastIndexOf('.');
+  if (dot > 0 && dot < rawName.length - 1) {
+    serverId = rawName.substring(0, dot);
+    toolName = rawName.substring(dot + 1);
+  }
+  if (serverId.trim().isEmpty || toolName.trim().isEmpty) return null;
+
+  final bodyStart = callBlock.start + invoke.end;
+  final close = RegExp(
+    r'<\s*/\s*(?:[A-Za-z0-9_]+:)?invoke\s*>',
+    caseSensitive: false,
+  ).firstMatch(input.substring(bodyStart));
+  final bodyEnd = close == null ? input.length : bodyStart + close.start;
+  final body = input.substring(bodyStart, bodyEnd);
+  final parameters = RegExp(
+    r'''<\s*(?:[A-Za-z0-9_]+:)?parameter\b[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\s*/\s*(?:[A-Za-z0-9_]+:)?parameter\s*>''',
+    caseSensitive: false,
+  );
+  final arguments = <String, dynamic>{};
+  for (final match in parameters.allMatches(body)) {
+    final name = match.group(1)!.trim();
+    if (name.isEmpty) continue;
+    arguments[name] = _parseAtemParameterValue(match.group(2) ?? '');
+  }
+  return McpToolCall(
+    serverId: serverId.trim(),
+    toolName: toolName.trim(),
+    arguments: arguments,
+  );
+}
+
+dynamic _parseAtemParameterValue(String raw) {
+  final value = _decodeXmlEntities(raw).trim();
+  if (value == 'true') return true;
+  if (value == 'false') return false;
+  if (value == 'null') return null;
+  final asInt = int.tryParse(value);
+  if (asInt != null) return asInt;
+  final asDouble = double.tryParse(value);
+  if (asDouble != null) return asDouble;
+  if ((value.startsWith('{') && value.endsWith('}')) ||
+      (value.startsWith('[') && value.endsWith(']'))) {
+    try {
+      return jsonDecode(value);
+    } catch (_) {}
+  }
+  return value;
+}
+
+String _decodeXmlEntities(String input) {
+  const entities = <String, String>{
+    '&amp;': '&',
+    '&lt;': '<',
+    '&gt;': '>',
+    '&quot;': '"',
+    '&apos;': "'",
+  };
+  var out = input;
+  entities.forEach((from, to) => out = out.replaceAll(from, to));
+  out = out.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
+    final code = int.tryParse(m.group(1)!, radix: 16);
+    return code == null ? m.group(0)! : String.fromCharCode(code);
+  });
+  out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+    final code = int.tryParse(m.group(1)!);
+    return code == null ? m.group(0)! : String.fromCharCode(code);
+  });
+  return out;
 }
 
 McpToolCall? _toolCallFromPayload(

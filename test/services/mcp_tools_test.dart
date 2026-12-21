@@ -79,6 +79,40 @@ void main() {
     expect(call.arguments['max_chars'], 4000);
   });
 
+  test('parses atem function_calls XML with builtin.web_search', () {
+    final call = parseMcpToolCall(
+      'Hub list shows no NemoChonk — now searching the full Hub and GitHub '
+      'for any Mistral 5 / NemoChonk Splash entry.'
+      '<|start|>assistant to=builtin<|message|><atem:function_calls>'
+      '<atem:invoke name="builtin.web_search">'
+      '<atem:parameter name="query">incoai splash NemoChonk Mistral 5 '
+      'Muse Glimmer 1.5</atem:parameter>'
+      '<atem:parameter name="limit">10</atem:parameter>'
+      '</atem:invoke></atem:function_calls>',
+    );
+    expect(call, isNotNull);
+    expect(call!.serverId, 'builtin');
+    expect(call.toolName, 'web_search');
+    expect(call.arguments['query'],
+        'incoai splash NemoChonk Mistral 5 Muse Glimmer 1.5');
+    expect(call.arguments['limit'], 10);
+  });
+
+  test('parses atem XML without namespace and decodes entities', () {
+    final call = parseMcpToolCall(
+      '<|start|>assistant to=builtin<|message|>'
+      '<function_calls><invoke name="builtin.fetch">'
+      '<parameter name="url">https://example.com/?a=1&amp;b=2</parameter>'
+      '<parameter name="max_chars">2500</parameter>'
+      '</invoke></function_calls>',
+    );
+    expect(call, isNotNull);
+    expect(call!.serverId, 'builtin');
+    expect(call.toolName, 'fetch');
+    expect(call.arguments['url'], 'https://example.com/?a=1&b=2');
+    expect(call.arguments['max_chars'], 2500);
+  });
+
   test('malformed or unterminated native tool calls are ignored', () {
     expect(
       parseMcpToolCall('<|start|>assistant to=mcp<|message|>{"server":"hf"'),

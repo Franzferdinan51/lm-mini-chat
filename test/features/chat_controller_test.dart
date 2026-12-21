@@ -923,6 +923,36 @@ void main() {
       expect(s().messages.last.content, 'The page says hello.');
     });
 
+    test('search_chat_history finds saved messages through atem XML', () async {
+      final seed = await db.insertConversation(title: 'Old grow log');
+      await db.insertMessage(
+        conversationId: seed,
+        role: 'user',
+        content: 'My plant is drooping after the reservoir change',
+      );
+
+      expect(await controller.send('what did we say about my plant?'), isTrue);
+      engine.emitContent(
+        '<|start|>assistant to=builtin<|message|><atem:function_calls>'
+        '<atem:invoke name="builtin.search_chat_history">'
+        '<atem:parameter name="query">plant</atem:parameter>'
+        '</atem:invoke></atem:function_calls>',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(engine.requests, hasLength(2));
+      expect(engine.requests.last.messages.last.content,
+          contains('My plant is drooping'));
+      expect(
+          s().messages.last.toolCalls.single.toolName, 'search_chat_history');
+
+      engine.emitContent('You said the plant was drooping.');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      expect(s().messages.last.content, 'You said the plant was drooping.');
+    });
+
     test('web_search is model-invoked as a visible tool call', () async {
       final stub = StubHttpClient((request) async {
         expect(request.url.host, 'searx.local');

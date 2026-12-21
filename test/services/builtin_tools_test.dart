@@ -118,6 +118,26 @@ void main() {
     executor.dispose();
   });
 
+  test('current_time returns local and UTC timestamps', () async {
+    final executor = BuiltinToolExecutor();
+    final local = await executor.execute(
+      name: 'current_time',
+      arguments: const {},
+      searchProvider: WebSearchProvider.off,
+      searxngUrl: '',
+    );
+    expect(local, contains('Current local time:'));
+    final utc = await executor.execute(
+      name: 'current_time',
+      arguments: const {'timezone': 'utc'},
+      searchProvider: WebSearchProvider.off,
+      searxngUrl: '',
+    );
+    expect(utc, contains('Current UTC time:'));
+    expect(utc, contains('Z'));
+    executor.dispose();
+  });
+
   test('calculator evaluates arithmetic safely', () async {
     final executor = BuiltinToolExecutor();
     final result = await executor.execute(

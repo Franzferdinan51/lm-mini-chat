@@ -166,7 +166,7 @@ class BuiltinToolExecutor {
     final tz =
         (arguments['timezone'] ?? 'local').toString().trim().toLowerCase();
     final now = tz == 'utc' ? DateTime.now().toUtc() : DateTime.now();
-    final label = tz == 'utc' ? 'UTC' : 'local time';
+    final label = tz == 'utc' ? 'UTC' : 'local';
     return 'Current $label time: ${now.toIso8601String()}';
   }
 

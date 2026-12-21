@@ -18,6 +18,11 @@ void main() {
     expect(find.text('Server'), findsWidgets);
     expect(find.text('Generation'), findsOneWidget);
     expect(find.text('Appearance'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Privacy by design'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('Privacy by design'), findsOneWidget);
     expect(find.text('Test connection'), findsOneWidget);
     final settings = container.read(settingsProvider);
@@ -129,6 +134,8 @@ void main() {
 
   testWidgets('theme segmented button switches theme mode', (tester) async {
     final container = await pumpSettingsScreen(tester);
+    await tester.ensureVisible(find.text('Dark'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Dark'));
     await tester.pump();
     expect(container.read(settingsProvider).themeMode, ThemeMode.dark);

@@ -9,6 +9,7 @@ import '../data/chat_db.dart';
 import '../services/inference_engine.dart';
 import '../services/attachment_service.dart';
 import '../services/document_service.dart';
+import '../services/builtin_tools.dart';
 import '../services/video_thumbnailer.dart';
 import '../services/model_service.dart';
 import '../services/remote_engine.dart';
@@ -30,6 +31,7 @@ class SettingsState {
     this.params = const GenerationParams(),
     this.themeMode = ThemeMode.system,
     this.searchProvider = WebSearchProvider.off,
+    this.webSearchAsTool = true,
     this.searxngUrl = '',
     this.tavilyApiKey,
     this.braveApiKey,
@@ -46,6 +48,10 @@ class SettingsState {
 
   /// Which optional web-search tool runs before chat replies. Off by default.
   final WebSearchProvider searchProvider;
+
+  /// When true, the model invokes web_search as a tool call; when false the
+  /// app runs the legacy automatic pre-search before replying.
+  final bool webSearchAsTool;
 
   /// Base URL of the user's SearXNG instance (e.g. http://192.168.1.5:8080).
   final String searxngUrl;
@@ -71,6 +77,7 @@ class SettingsState {
     GenerationParams? params,
     ThemeMode? themeMode,
     WebSearchProvider? searchProvider,
+    bool? webSearchAsTool,
     String? searxngUrl,
     String? tavilyApiKey,
     bool clearTavilyApiKey = false,
@@ -87,6 +94,7 @@ class SettingsState {
       params: params ?? this.params,
       themeMode: themeMode ?? this.themeMode,
       searchProvider: searchProvider ?? this.searchProvider,
+      webSearchAsTool: webSearchAsTool ?? this.webSearchAsTool,
       searxngUrl: searxngUrl ?? this.searxngUrl,
       tavilyApiKey:
           clearTavilyApiKey ? null : (tavilyApiKey ?? this.tavilyApiKey),
@@ -115,6 +123,7 @@ class SettingsController extends StateNotifier<SettingsState> {
   static const _kParams = 'settings.params';
   static const _kTheme = 'settings.themeMode';
   static const _kSearchProvider = 'settings.searchProvider';
+  static const _kWebSearchAsTool = 'settings.webSearchAsTool.v1';
   static const _kSearxngUrl = 'settings.searxngUrl';
   static const _kTavilyKey = 'settings.tavilyApiKey';
   static const _kBraveKey = 'settings.braveApiKey';
@@ -133,6 +142,7 @@ class SettingsController extends StateNotifier<SettingsState> {
       final paramsJson = await _storage.read(key: _kParams);
       final theme = await _storage.read(key: _kTheme);
       final searchProvider = await _storage.read(key: _kSearchProvider);
+      final webSearchAsToolStored = await _storage.read(key: _kWebSearchAsTool);
       final searxngUrl = await _storage.read(key: _kSearxngUrl);
       final tavilyKey = await _storage.read(key: _kTavilyKey);
       final braveKey = await _storage.read(key: _kBraveKey);
@@ -192,9 +202,13 @@ class SettingsController extends StateNotifier<SettingsState> {
       final timeTool = cur.timeToolEnabled != start.timeToolEnabled
           ? cur.timeToolEnabled
           : (timeToolStored != 'false');
+      final webSearchAsTool = cur.webSearchAsTool != start.webSearchAsTool
+          ? cur.webSearchAsTool
+          : (webSearchAsToolStored != 'false');
       state = state.copyWith(
         genUiEnabled: genUi,
         timeToolEnabled: timeTool,
+        webSearchAsTool: webSearchAsTool,
         favoriteModels:
             cur.favoriteModels.isEmpty ? loadedFavorites : cur.favoriteModels,
         appLockEnabled: cur.appLockEnabled != start.appLockEnabled
@@ -236,6 +250,14 @@ class SettingsController extends StateNotifier<SettingsState> {
   Future<void> setSearchProvider(WebSearchProvider provider) async {
     state = state.copyWith(searchProvider: provider);
     await _storage.write(key: _kSearchProvider, value: provider.name);
+  }
+
+  Future<void> setWebSearchAsTool(bool enabled) async {
+    state = state.copyWith(webSearchAsTool: enabled);
+    await _storage.write(
+      key: _kWebSearchAsTool,
+      value: enabled ? 'true' : 'false',
+    );
   }
 
   Future<void> setSearxngUrl(String value) async {
@@ -325,6 +347,12 @@ final webSearchServiceProvider = Provider<WebSearchService>((ref) {
   final service = WebSearchService();
   ref.onDispose(service.dispose);
   return service;
+});
+
+final builtinToolExecutorProvider = Provider<BuiltinToolExecutor>((ref) {
+  final executor = BuiltinToolExecutor();
+  ref.onDispose(executor.dispose);
+  return executor;
 });
 
 final documentServiceProvider = Provider<DocumentService>((ref) {

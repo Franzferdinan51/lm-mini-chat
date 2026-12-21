@@ -1,0 +1,142 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lm_mini_chat/services/builtin_tools.dart';
+import 'package:lm_mini_chat/services/web_search_service.dart';
+
+import '../helpers.dart';
+
+void main() {
+  test('builtinTools advertises fetch/time/calculator and optional search', () {
+    final withSearch = builtinTools(webSearchEnabled: true)
+        .map((t) => '${t.serverId}/${t.name}')
+        .toList();
+    expect(
+        withSearch,
+        containsAll(<String>[
+          'builtin/fetch',
+          'builtin/web_search',
+          'builtin/current_time',
+          'builtin/search_chat_history',
+          'builtin/calculator',
+        ]));
+
+    final noSearch =
+        builtinTools(webSearchEnabled: false).map((t) => t.name).toList();
+    expect(noSearch, contains('fetch'));
+    expect(noSearch, isNot(contains('web_search')));
+  });
+
+  test('fetch strips HTML/script content and returns readable text', () async {
+    final stub = StubHttpClient((_) async => streamedResponse(
+          [
+            utf8.encode(
+              '<html><head><title>T</title><script>alert(1)</script></head>'
+              '<body><h1>Hello</h1><p>World &amp; friends</p>'
+              '<style>.x{}</style></body></html>',
+            ),
+          ],
+          headers: const {'content-type': 'text/html; charset=utf-8'},
+        ));
+    final executor = BuiltinToolExecutor(client: stub);
+    final text = await executor.execute(
+      name: 'fetch',
+      arguments: {'url': 'https://example.com/page'},
+      searchProvider: WebSearchProvider.off,
+      searxngUrl: '',
+    );
+    expect(text, contains('URL: https://example.com/page'));
+    expect(text, contains('Hello'));
+    expect(text, contains('World & friends'));
+    expect(text, isNot(contains('alert(1)')));
+    expect(text, isNot(contains('<h1>')));
+    executor.dispose();
+  });
+
+  test('fetch rejects non-http URLs without a network call', () async {
+    final stub = StubHttpClient((_) async {
+      fail('fetch must not run for an invalid URL');
+    });
+    final executor = BuiltinToolExecutor(client: stub);
+    await expectLater(
+      executor.execute(
+        name: 'fetch',
+        arguments: {'url': 'file:///etc/passwd'},
+        searchProvider: WebSearchProvider.off,
+        searxngUrl: '',
+      ),
+      throwsA(isA<BuiltinToolException>()),
+    );
+    expect(stub.requests, isEmpty);
+    executor.dispose();
+  });
+
+  test('web_search uses the configured provider and formats results', () async {
+    final stub = StubHttpClient((request) async {
+      expect(request.url.host, 'searx.local');
+      return streamedResponse(
+        [
+          utf8.encode(jsonEncode({
+            'results': [
+              {
+                'title': 'Result One',
+                'url': 'https://one.example',
+                'content': 'Fact one',
+              },
+            ],
+          })),
+        ],
+        headers: const {'content-type': 'application/json'},
+      );
+    });
+    final executor = BuiltinToolExecutor(
+      searchService: WebSearchService(client: stub),
+    );
+    final text = await executor.execute(
+      name: 'web_search',
+      arguments: {'query': 'flutter'},
+      searchProvider: WebSearchProvider.searxng,
+      searxngUrl: 'http://searx.local',
+    );
+    expect(text, contains('Result One'));
+    expect(text, contains('https://one.example'));
+    expect(text, contains('Fact one'));
+    executor.dispose();
+  });
+
+  test('web_search reports when the provider is off', () async {
+    final executor = BuiltinToolExecutor();
+    await expectLater(
+      executor.execute(
+        name: 'web_search',
+        arguments: {'query': 'anything'},
+        searchProvider: WebSearchProvider.off,
+        searxngUrl: '',
+      ),
+      throwsA(isA<BuiltinToolException>()),
+    );
+    executor.dispose();
+  });
+
+  test('calculator evaluates arithmetic safely', () async {
+    final executor = BuiltinToolExecutor();
+    final result = await executor.execute(
+      name: 'calculator',
+      arguments: {'expression': '(12.5 * 4) / 3 + sqrt(4)'},
+      searchProvider: WebSearchProvider.off,
+      searxngUrl: '',
+    );
+    expect(result, contains('18.6666666667'));
+    final bad = await executor
+        .execute(
+          name: 'calculator',
+          arguments: {'expression': '1 / 0'},
+          searchProvider: WebSearchProvider.off,
+          searxngUrl: '',
+        )
+        .catchError((Object e) =>
+            'error: ${e is BuiltinToolException ? e.message : e}');
+    expect(bad, contains('error:'));
+    executor.dispose();
+  });
+}

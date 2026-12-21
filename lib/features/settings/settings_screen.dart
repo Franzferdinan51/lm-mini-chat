@@ -427,8 +427,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               accent: scheme.primary,
               icon: Icons.travel_explore_rounded,
               title: 'Web search',
-              subtitle: 'Optional tool: fetch live results before the model '
-                  'answers.',
+              subtitle: 'Optional tool: let the model search the web when it '
+                  'needs current information.',
               children: [
                 Wrap(
                   spacing: 8,
@@ -442,6 +442,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             controller.setSearchProvider(provider),
                       ),
                   ],
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: settings.webSearchAsTool,
+                  onChanged: (value) => controller.setWebSearchAsTool(value),
+                  title: const Text('Call web_search as a tool'),
+                  subtitle: const Text(
+                    'The model decides when to search and the call appears '
+                    'in the Tool used card. Turn off to run a search '
+                    'automatically before every reply.',
+                  ),
                 ),
                 const SizedBox(height: 12),
                 if (settings.searchProvider == WebSearchProvider.off)

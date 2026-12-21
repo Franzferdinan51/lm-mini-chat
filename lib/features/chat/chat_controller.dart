@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/attachment_service.dart';
 import '../../services/background_task.dart';
+import '../../services/builtin_tools.dart';
 import '../../services/inference_engine.dart';
 import '../../services/mcp_client.dart';
 import '../../services/mcp_tools.dart';
@@ -639,8 +640,11 @@ class ChatController extends StateNotifier<ChatState> {
     final settings = _ref.read(settingsProvider);
     var requestHistory = history;
 
-    // Attachment-only messages have no text to search for.
+    // Attachment-only messages have no text to search for. In tool mode
+    // (the default) the model decides when to call web_search; automatic
+    // pre-search is kept as an opt-in legacy mode.
     if (settings.searchProvider != WebSearchProvider.off &&
+        !settings.webSearchAsTool &&
         query.trim().isNotEmpty) {
       state = state.copyWith(isSearching: true);
       try {
@@ -672,7 +676,12 @@ class ChatController extends StateNotifier<ChatState> {
       state = state.copyWith(isSearching: false);
     }
 
-    final mcpTools = _ref.read(mcpControllerProvider).enabledTools;
+    final mcpTools = [
+      ..._ref.read(mcpControllerProvider).enabledTools,
+      ...builtinTools(
+        webSearchEnabled: settings.searchProvider != WebSearchProvider.off,
+      ),
+    ];
     if (mcpTools.isNotEmpty) {
       requestHistory = _withMcpTools(requestHistory, mcpTools);
     }
@@ -795,8 +804,27 @@ class ChatController extends StateNotifier<ChatState> {
                   return;
                 }
                 try {
-                  final result =
-                      await _ref.read(mcpControllerProvider.notifier).callTool(
+                  final result = toolCall.serverId == builtinServerId
+                      ? (toolCall.toolName == 'search_chat_history'
+                          ? await _searchChatHistory(toolCall.arguments)
+                          : await _ref
+                              .read(builtinToolExecutorProvider)
+                              .execute(
+                                name: toolCall.toolName,
+                                arguments: toolCall.arguments,
+                                searchProvider: settings.searchProvider,
+                                searxngUrl: settings.searxngUrl,
+                                searchApiKey: switch (settings.searchProvider) {
+                                  WebSearchProvider.tavily =>
+                                    settings.tavilyApiKey,
+                                  WebSearchProvider.brave =>
+                                    settings.braveApiKey,
+                                  _ => null,
+                                },
+                              ))
+                      : await _ref
+                          .read(mcpControllerProvider.notifier)
+                          .callTool(
                             toolCall.serverId,
                             toolCall.toolName,
                             toolCall.arguments,
@@ -836,8 +864,11 @@ class ChatController extends StateNotifier<ChatState> {
                     toolDepth: toolDepth + 1,
                   );
                 } catch (e) {
-                  final message =
-                      e is McpException ? e.message : 'MCP tool failed: $e';
+                  final message = switch (e) {
+                    McpException(:final message) => message,
+                    BuiltinToolException(:final message) => message,
+                    _ => 'Tool failed: $e',
+                  };
                   toolTraces.add(McpToolTrace(
                     serverId: toolCall.serverId,
                     toolName: toolCall.toolName,
@@ -917,6 +948,36 @@ class ChatController extends StateNotifier<ChatState> {
       isSearching: false,
       error: message,
     );
+  }
+
+  /// Search the local chat database for the built-in search_chat_history
+  /// tool. Runs only when the model explicitly asks for it.
+  Future<String> _searchChatHistory(Map<String, dynamic> arguments) async {
+    final query = (arguments['query'] ?? '').toString().trim();
+    if (query.isEmpty) {
+      throw const BuiltinToolException(
+        'search_chat_history needs a query string.',
+      );
+    }
+    final rawLimit = arguments['limit'];
+    final limit = switch (rawLimit) {
+      int value => value.clamp(1, 20),
+      num value => value.toInt().clamp(1, 20),
+      _ => 8,
+    };
+    final rows =
+        await _ref.read(chatDbProvider).searchMessages(query, limit: limit);
+    if (rows.isEmpty) return 'No saved chat messages matched "$query".';
+    final buffer = StringBuffer('Saved chat matches for "$query":\n');
+    for (final row in rows) {
+      final content = row.content.replaceAll(RegExp(r'\s+'), ' ').trim();
+      final clipped =
+          content.length > 1200 ? '${content.substring(0, 1200)}…' : content;
+      buffer
+        ..writeln()
+        ..writeln('[${row.role}] $clipped');
+    }
+    return buffer.toString().trim();
   }
 
   /// Merge MCP tool instructions into the leading system message (or create

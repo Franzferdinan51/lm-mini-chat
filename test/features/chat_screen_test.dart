@@ -621,6 +621,7 @@ void main() {
       );
       final notifier = container.read(settingsProvider.notifier);
       await notifier.setSearchProvider(WebSearchProvider.searxng);
+      await container.read(settingsProvider.notifier).setWebSearchAsTool(false);
       await notifier.setSearxngUrl('http://searx.local');
       await tester.pump();
 

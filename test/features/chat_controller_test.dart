@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'dart:io';
 
 import 'package:lm_mini_chat/services/attachment_service.dart';
+import 'package:lm_mini_chat/services/builtin_tools.dart';
 import 'package:lm_mini_chat/services/inference_engine.dart';
 import 'package:lm_mini_chat/services/mcp_client.dart';
 import 'package:lm_mini_chat/services/model_service.dart';
@@ -522,6 +523,7 @@ void main() {
       ]);
       final notifier = container.read(settingsProvider.notifier);
       await notifier.setSearchProvider(WebSearchProvider.searxng);
+      await container.read(settingsProvider.notifier).setWebSearchAsTool(false);
       await notifier.setSearxngUrl('http://searx.local');
 
       expect(await controller.send('what happened today'), isTrue);
@@ -562,6 +564,7 @@ void main() {
       await container
           .read(settingsProvider.notifier)
           .setSearchProvider(WebSearchProvider.searxng);
+      await container.read(settingsProvider.notifier).setWebSearchAsTool(false);
       await container
           .read(settingsProvider.notifier)
           .setSearxngUrl('http://searx.local');
@@ -587,6 +590,7 @@ void main() {
       await container
           .read(settingsProvider.notifier)
           .setSearchProvider(WebSearchProvider.searxng);
+      await container.read(settingsProvider.notifier).setWebSearchAsTool(false);
       await container
           .read(settingsProvider.notifier)
           .setSearxngUrl('http://searx.local');
@@ -625,6 +629,7 @@ void main() {
       final notifier = container.read(settingsProvider.notifier);
       await notifier.setTavilyApiKey('tvly-key');
       await notifier.setSearchProvider(WebSearchProvider.tavily);
+      await container.read(settingsProvider.notifier).setWebSearchAsTool(false);
 
       await controller.send('query');
       await pumpEventQueue(times: 40);
@@ -767,6 +772,7 @@ void main() {
       ]);
       final notifier = container.read(settingsProvider.notifier);
       await notifier.setSearchProvider(WebSearchProvider.searxng);
+      await container.read(settingsProvider.notifier).setWebSearchAsTool(false);
       await notifier.setSearxngUrl('http://searx.local');
 
       expect(await controller.send('', attachments: [attachment('pic.png')]),
@@ -844,17 +850,22 @@ void main() {
       await engine.finish();
     });
 
-    test('both tools can be disabled in Settings', () async {
+    test('GenUI and time tools can be disabled while built-in tools stay',
+        () async {
       final notifier = container.read(settingsProvider.notifier);
       await notifier.setGenUiEnabled(false);
       await notifier.setTimeToolEnabled(false);
       await controller.send('hello');
-      final messages = engine.requests.single.messages;
-      expect(messages.any((m) => m.role == ChatRole.system), isFalse);
+      final system = engine.requests.single.messages.first;
+      expect(system.role, ChatRole.system);
+      expect(system.content, contains('server="builtin"'));
+      expect(system.content, isNot(contains('```genui')));
+      expect(system.content, isNot(contains('Current date and time')));
       await engine.finish();
     });
 
-    test('disabled tools fall back to the custom prompt alone', () async {
+    test('disabled GenUI/time keep the custom prompt and built-in tools',
+        () async {
       final notifier = container.read(settingsProvider.notifier);
       await notifier.setGenUiEnabled(false);
       await notifier.setTimeToolEnabled(false);
@@ -862,8 +873,9 @@ void main() {
       await controller.send('hello');
       final first = engine.requests.single.messages.first;
       expect(first.role, ChatRole.system);
-      expect(first.content, 'Be brief.');
+      expect(first.content, startsWith('Be brief.'));
       expect(first.content, isNot(contains('Current date and time')));
+      expect(first.content, contains('server="builtin"'));
       await engine.finish();
     });
 
@@ -874,6 +886,95 @@ void main() {
       final system = engine.requests.single.messages.first.content;
       expect('```genui'.allMatches(system).length, 1);
       await engine.finish();
+    });
+  });
+
+  group('built-in tool calling', () {
+    test('runs fetch as a visible tool call and feeds the result back',
+        () async {
+      final stub = StubHttpClient((_) async => streamedResponse(
+            [utf8.encode('<html><body><p>Fetched page text</p></body></html>')],
+            headers: const {'content-type': 'text/html'},
+          ));
+      make(overrides: [
+        builtinToolExecutorProvider.overrideWithValue(
+          BuiltinToolExecutor(client: stub),
+        ),
+      ]);
+
+      expect(await controller.send('read https://example.com'), isTrue);
+      engine.emitContent(
+        '<|start|>assistant to=mcp<|message|>'
+        '{"server":"builtin","tool":"fetch",'
+        '"arguments":{"url":"https://example.com"}}',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(stub.requests, hasLength(1));
+      expect(engine.requests, hasLength(2));
+      expect(engine.requests.last.messages.last.content,
+          contains('Fetched page text'));
+      expect(s().messages.last.toolCalls.single.toolName, 'fetch');
+
+      engine.emitContent('The page says hello.');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      expect(s().messages.last.content, 'The page says hello.');
+    });
+
+    test('web_search is model-invoked as a visible tool call', () async {
+      final stub = StubHttpClient((request) async {
+        expect(request.url.host, 'searx.local');
+        return streamedResponse(
+          [
+            utf8.encode(jsonEncode({
+              'results': [
+                {
+                  'title': 'Result One',
+                  'url': 'https://one.example',
+                  'content': 'Fact one',
+                },
+              ],
+            })),
+          ],
+          headers: const {'content-type': 'application/json'},
+        );
+      });
+      make(overrides: [
+        webSearchServiceProvider.overrideWithValue(
+          WebSearchService(client: stub),
+        ),
+        builtinToolExecutorProvider.overrideWithValue(
+          BuiltinToolExecutor(searchService: WebSearchService(client: stub)),
+        ),
+      ]);
+      final notifier = container.read(settingsProvider.notifier);
+      await notifier.setSearchProvider(WebSearchProvider.searxng);
+      await notifier.setSearxngUrl('http://searx.local');
+      expect(container.read(settingsProvider).webSearchAsTool, isTrue);
+
+      expect(await controller.send('latest news'), isTrue);
+      expect(stub.requests, isEmpty,
+          reason: 'tool mode must not pre-search automatically');
+      engine.emitContent(
+        '<|start|>assistant to=mcp<|message|>'
+        '{"server":"builtin","tool":"web_search",'
+        '"arguments":{"query":"latest news"}}',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(stub.requests, hasLength(1));
+      expect(engine.requests, hasLength(2));
+      expect(
+          engine.requests.last.messages.last.content, contains('Result One'));
+      expect(s().messages.last.toolCalls.single.toolName, 'web_search');
+
+      engine.emitContent('Here is the latest.');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      expect(s().messages.last.content, 'Here is the latest.');
     });
   });
 

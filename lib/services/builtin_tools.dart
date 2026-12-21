@@ -1,0 +1,511 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:http/http.dart' as http;
+
+import 'mcp_client.dart';
+import 'web_search_service.dart';
+
+/// Built-in tools the app can hand to any model without an MCP server.
+///
+/// They are executed locally by the app, but follow the exact same tool-call
+/// prompt/approval/trace path as MCP connector tools, so the user sees them
+/// in the "Tool used" card and can allow or deny them.
+const String builtinServerId = 'builtin';
+
+class BuiltinToolException implements Exception {
+  const BuiltinToolException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Tools offered to the model. `web_search` is only advertised when a search
+/// provider is configured, because otherwise it cannot succeed.
+List<McpTool> builtinTools({required bool webSearchEnabled}) => [
+      const McpTool(
+        serverId: builtinServerId,
+        name: 'fetch',
+        description: 'Fetch a public http(s) URL and return its readable text. '
+            'Use for documentation, articles, release notes, or any page '
+            'the user asks you to read.',
+        inputSchema: {
+          'type': 'object',
+          'properties': {
+            'url': {'type': 'string', 'description': 'Full http(s) URL.'},
+            'max_chars': {
+              'type': 'integer',
+              'description': 'Maximum characters to return (default 12000).',
+            },
+          },
+          'required': ['url'],
+        },
+      ),
+      if (webSearchEnabled)
+        const McpTool(
+          serverId: builtinServerId,
+          name: 'web_search',
+          description:
+              'Search the web with the provider configured in Settings and '
+              'return ranked results (title, URL, snippet). Use when the '
+              'answer depends on current or external information.',
+          inputSchema: {
+            'type': 'object',
+            'properties': {
+              'query': {'type': 'string'},
+              'limit': {
+                'type': 'integer',
+                'description': 'Number of results, 1-10 (default 5).',
+              },
+            },
+            'required': ['query'],
+          },
+        ),
+      const McpTool(
+        serverId: builtinServerId,
+        name: 'current_time',
+        description:
+            'Return the current date/time on this device. Optionally pass '
+            'timezone="utc" to get UTC.',
+        inputSchema: {
+          'type': 'object',
+          'properties': {
+            'timezone': {
+              'type': 'string',
+              'description': 'Either "local" (default) or "utc".',
+            },
+          },
+        },
+      ),
+      const McpTool(
+        serverId: builtinServerId,
+        name: 'search_chat_history',
+        description:
+            'Search the user saved chat history for messages containing '
+            'the query. Use when the user refers to something from an '
+            'earlier conversation.',
+        inputSchema: {
+          'type': 'object',
+          'properties': {
+            'query': {'type': 'string'},
+            'limit': {
+              'type': 'integer',
+              'description': 'Maximum matches, 1-20 (default 8).',
+            },
+          },
+          'required': ['query'],
+        },
+      ),
+      const McpTool(
+        serverId: builtinServerId,
+        name: 'calculator',
+        description:
+            'Evaluate an arithmetic expression exactly. Use for calculations '
+            'instead of doing mental math. Supports + - * / % ^, parentheses, '
+            'sqrt, abs, round, floor, ceil, sin, cos, tan, log and ln.',
+        inputSchema: {
+          'type': 'object',
+          'properties': {
+            'expression': {
+              'type': 'string',
+              'description': 'e.g. "(12.5 * 4) / 3 + sqrt(2)"',
+            },
+          },
+          'required': ['expression'],
+        },
+      ),
+    ];
+
+/// Executes the built-in tools. Kept separate from [McpController] so unit
+/// tests can inject a fake HTTP client/search service.
+class BuiltinToolExecutor {
+  BuiltinToolExecutor({
+    http.Client? client,
+    WebSearchService? searchService,
+  })  : _client = client ?? http.Client(),
+        _ownsClient = client == null,
+        _search = searchService ?? WebSearchService();
+
+  final http.Client _client;
+  final bool _ownsClient;
+  final WebSearchService _search;
+
+  static const Duration _timeout = Duration(seconds: 20);
+  static const int _defaultMaxChars = 12000;
+
+  Future<String> execute({
+    required String name,
+    required Map<String, dynamic> arguments,
+    required WebSearchProvider searchProvider,
+    required String searxngUrl,
+    String? searchApiKey,
+  }) async {
+    switch (name) {
+      case 'fetch':
+        return _fetch(arguments);
+      case 'web_search':
+        return _webSearch(
+          arguments,
+          provider: searchProvider,
+          searxngUrl: searxngUrl,
+          apiKey: searchApiKey,
+        );
+      case 'current_time':
+        return _currentTime(arguments);
+      case 'calculator':
+        return _calculate(arguments);
+      default:
+        throw BuiltinToolException('Unknown built-in tool "$name".');
+    }
+  }
+
+  String _currentTime(Map<String, dynamic> arguments) {
+    final tz =
+        (arguments['timezone'] ?? 'local').toString().trim().toLowerCase();
+    final now = tz == 'utc' ? DateTime.now().toUtc() : DateTime.now();
+    final label = tz == 'utc' ? 'UTC' : 'local time';
+    return 'Current $label time: ${now.toIso8601String()}';
+  }
+
+  String _calculate(Map<String, dynamic> arguments) {
+    final expression = (arguments['expression'] ?? '').toString().trim();
+    if (expression.isEmpty) {
+      throw const BuiltinToolException('calculator needs an expression.');
+    }
+    try {
+      final value = _ExpressionParser(expression).parse();
+      if (!value.isFinite) {
+        throw const BuiltinToolException('The result is not a finite number.');
+      }
+      final formatted = value == value.roundToDouble()
+          ? value.toInt().toString()
+          : value
+              .toStringAsFixed(10)
+              .replaceFirst(RegExp(r'0+$'), '')
+              .replaceFirst(RegExp(r'\.$'), '');
+      return '$expression = $formatted';
+    } on BuiltinToolException {
+      rethrow;
+    } catch (e) {
+      throw BuiltinToolException('Could not calculate "$expression": $e');
+    }
+  }
+
+  Future<String> _webSearch(
+    Map<String, dynamic> arguments, {
+    required WebSearchProvider provider,
+    required String searxngUrl,
+    String? apiKey,
+  }) async {
+    final query = (arguments['query'] ?? '').toString().trim();
+    if (query.isEmpty) {
+      throw const BuiltinToolException('web_search needs a query.');
+    }
+    if (provider == WebSearchProvider.off) {
+      throw const BuiltinToolException(
+        'Web search is off. Choose a provider in Settings → Web search.',
+      );
+    }
+    final rawLimit = arguments['limit'];
+    final limit = switch (rawLimit) {
+      int value => value.clamp(1, 10),
+      num value => value.toInt().clamp(1, 10),
+      _ => 5,
+    };
+    try {
+      final results = await _search.search(
+        provider: provider,
+        query: query,
+        searxngUrl: searxngUrl,
+        apiKey: apiKey,
+        limit: limit,
+      );
+      if (results.isEmpty) return 'No web results for "$query".';
+      final buffer = StringBuffer('Web results for "$query":\n\n');
+      for (var i = 0; i < results.length; i++) {
+        final result = results[i];
+        buffer
+          ..writeln('${i + 1}. ${result.title}')
+          ..writeln(result.url);
+        if (result.snippet.trim().isNotEmpty) {
+          buffer
+            ..writeln(result.snippet.trim())
+            ..writeln();
+        } else {
+          buffer.writeln();
+        }
+      }
+      return buffer.toString().trim();
+    } on WebSearchException catch (e) {
+      throw BuiltinToolException(e.message);
+    } catch (e) {
+      throw BuiltinToolException('Web search failed: $e');
+    }
+  }
+
+  Future<String> _fetch(Map<String, dynamic> arguments) async {
+    final rawUrl = (arguments['url'] ?? '').toString().trim();
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null ||
+        !uri.hasScheme ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      throw const BuiltinToolException(
+        'fetch needs a valid http:// or https:// URL.',
+      );
+    }
+    final rawMax = arguments['max_chars'];
+    final maxChars = switch (rawMax) {
+      int value => value.clamp(1000, 30000),
+      num value => value.toInt().clamp(1000, 30000),
+      _ => _defaultMaxChars,
+    };
+
+    final http.Response response;
+    try {
+      response = await _client.get(
+        uri,
+        headers: const {
+          'Accept': 'text/html,application/json,text/plain;q=0.9,*/*;q=0.8',
+          'User-Agent': 'LM Mini Chat (Flutter)',
+        },
+      ).timeout(_timeout);
+    } on TimeoutException {
+      throw BuiltinToolException(
+          'Fetch timed out after ${_timeout.inSeconds}s.');
+    } catch (e) {
+      throw BuiltinToolException('Could not fetch $rawUrl: $e');
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw BuiltinToolException(
+        'Fetch failed: HTTP ${response.statusCode} for $rawUrl.',
+      );
+    }
+
+    final contentType = response.headers['content-type'] ?? '';
+    final isHtml = contentType.toLowerCase().contains('html') ||
+        response.bodyBytes.take(256).toString().toLowerCase().contains('<html');
+    var text = utf8.decode(response.bodyBytes, allowMalformed: true);
+    if (isHtml) text = _htmlToText(text);
+    text = text.trim();
+    final truncated = text.length > maxChars;
+    if (truncated) {
+      text =
+          '${text.substring(0, maxChars)}\n\n[truncated at $maxChars characters]';
+    }
+    return 'URL: $rawUrl\nStatus: ${response.statusCode}\n\n$text';
+  }
+
+  /// Minimal readable-text extraction without pulling in a heavy HTML parser.
+  /// Script/style/svg contents are dropped; tags become spaces; common
+  /// entities are decoded.
+  String _htmlToText(String html) {
+    var text = html
+        .replaceAll(
+          RegExp(r'<script[\s\S]*?</script>', caseSensitive: false),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(r'<style[\s\S]*?</style>', caseSensitive: false),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(r'<noscript[\s\S]*?</noscript>', caseSensitive: false),
+          ' ',
+        )
+        .replaceAll(RegExp(r'<[^>]+>'), ' ');
+    const entities = <String, String>{
+      '&nbsp;': ' ',
+      '&amp;': '&',
+      '&lt;': '<',
+      '&gt;': '>',
+      '&quot;': '"',
+      '&#39;': "'",
+      '&apos;': "'",
+      '&mdash;': '—',
+      '&ndash;': '–',
+    };
+    entities.forEach((from, to) => text = text.replaceAll(from, to));
+    return text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  void dispose() {
+    if (_ownsClient) _client.close();
+    _search.dispose();
+  }
+}
+
+/// Tiny safe arithmetic parser for the calculator tool. It is deliberately
+/// not `eval`: only numbers, operators, parentheses and a short function list
+/// are accepted.
+class _ExpressionParser {
+  _ExpressionParser(this._input);
+
+  final String _input;
+  int _pos = 0;
+
+  double parse() {
+    final value = _parseExpression();
+    _skipWhitespace();
+    if (_pos != _input.length) {
+      throw const FormatException('Unexpected trailing input');
+    }
+    return value;
+  }
+
+  double _parseExpression() {
+    var value = _parseTerm();
+    while (true) {
+      _skipWhitespace();
+      if (_match('+')) {
+        value += _parseTerm();
+      } else if (_match('-')) {
+        value -= _parseTerm();
+      } else {
+        return value;
+      }
+    }
+  }
+
+  double _parseTerm() {
+    var value = _parsePower();
+    while (true) {
+      _skipWhitespace();
+      if (_match('*')) {
+        value *= _parsePower();
+      } else if (_match('/')) {
+        final divisor = _parsePower();
+        if (divisor == 0) throw const FormatException('Division by zero');
+        value /= divisor;
+      } else if (_match('%')) {
+        final divisor = _parsePower();
+        if (divisor == 0) throw const FormatException('Division by zero');
+        value %= divisor;
+      } else {
+        return value;
+      }
+    }
+  }
+
+  double _parsePower() {
+    final base = _parseUnary();
+    _skipWhitespace();
+    if (_match('^')) return math.pow(base, _parsePower()).toDouble();
+    return base;
+  }
+
+  double _parseUnary() {
+    _skipWhitespace();
+    if (_match('+')) return _parseUnary();
+    if (_match('-')) return -_parseUnary();
+    return _parsePrimary();
+  }
+
+  double _parsePrimary() {
+    _skipWhitespace();
+    if (_match('(')) {
+      final value = _parseExpression();
+      _skipWhitespace();
+      if (!_match(')')) throw const FormatException('Missing )');
+      return value;
+    }
+    if (_pos < _input.length &&
+        (_isDigit(_input[_pos]) || _input[_pos] == '.')) {
+      return _parseNumber();
+    }
+    final name = _parseIdentifier();
+    if (name.isEmpty) throw const FormatException('Expected a number');
+    final lower = name.toLowerCase();
+    if (lower == 'pi') return math.pi;
+    if (lower == 'e') return math.e;
+    _skipWhitespace();
+    if (!_match('(')) {
+      throw FormatException('Expected ( after $name');
+    }
+    final args = <double>[];
+    _skipWhitespace();
+    if (!_match(')')) {
+      while (true) {
+        args.add(_parseExpression());
+        _skipWhitespace();
+        if (_match(')')) break;
+        if (!_match(',')) throw const FormatException('Missing , or )');
+      }
+    }
+    return _callFunction(lower, args);
+  }
+
+  double _callFunction(String name, List<double> args) {
+    double one() {
+      if (args.length != 1) throw FormatException('$name expects one argument');
+      return args.first;
+    }
+
+    return switch (name) {
+      'sqrt' => math.sqrt(one()),
+      'abs' => one().abs(),
+      'round' => one().roundToDouble(),
+      'floor' => one().floorToDouble(),
+      'ceil' => one().ceilToDouble(),
+      'sin' => math.sin(one()),
+      'cos' => math.cos(one()),
+      'tan' => math.tan(one()),
+      'log' => one() > 0
+          ? math.log(one()) / math.ln10
+          : throw const FormatException('log needs a positive argument'),
+      'ln' => one() > 0
+          ? math.log(one())
+          : throw const FormatException('ln needs a positive argument'),
+      _ => throw FormatException('Unknown function $name'),
+    };
+  }
+
+  double _parseNumber() {
+    final start = _pos;
+    var dots = 0;
+    while (_pos < _input.length) {
+      final char = _input[_pos];
+      if (char == '.') {
+        dots++;
+        if (dots > 1) break;
+        _pos++;
+      } else if (_isDigit(char)) {
+        _pos++;
+      } else {
+        break;
+      }
+    }
+    final value = double.tryParse(_input.substring(start, _pos));
+    if (value == null) throw const FormatException('Invalid number');
+    return value;
+  }
+
+  String _parseIdentifier() {
+    final start = _pos;
+    while (
+        _pos < _input.length && RegExp(r'[a-zA-Z_]').hasMatch(_input[_pos])) {
+      _pos++;
+    }
+    return _input.substring(start, _pos);
+  }
+
+  bool _match(String char) {
+    if (_pos < _input.length && _input[_pos] == char) {
+      _pos++;
+      return true;
+    }
+    return false;
+  }
+
+  void _skipWhitespace() {
+    while (_pos < _input.length && _input[_pos].trim().isEmpty) {
+      _pos++;
+    }
+  }
+
+  bool _isDigit(String char) =>
+      char.codeUnitAt(0) >= 48 && char.codeUnitAt(0) <= 57;
+}

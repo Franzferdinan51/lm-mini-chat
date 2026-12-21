@@ -1039,7 +1039,9 @@ class ChatController extends StateNotifier<ChatState> {
                       content: 'MCP tool result for ${toolCall.serverId}/'
                           '${toolCall.toolName}:\n$result\n\n'
                           'Continue answering the user using this result. '
-                          'Do not call the same tool with the same '
+                          'If you still need another tool, call it now in '
+                          'a fenced mcp block instead of writing a progress '
+                          'message. Do not call the same tool with the same '
                           'arguments again.',
                     ),
                   ];

@@ -1005,6 +1005,10 @@ void main() {
       expect(engine.requests, hasLength(2));
       expect(engine.requests.last.messages.last.content,
           contains('Fetched page text'));
+      expect(
+        engine.requests.last.messages.last.content,
+        contains('If you still need another tool, call it now'),
+      );
       expect(s().messages.last.toolCalls.single.toolName, 'fetch');
 
       engine.emitContent('The page says hello.');
@@ -1140,6 +1144,8 @@ void main() {
       expect(await controller.send('find repos'), isTrue);
       expect(engine.requests.single.messages.first.content,
           contains('search_repos'));
+      expect(engine.requests.single.messages.first.content,
+          contains('call it immediately in a fenced mcp block'));
 
       engine.emitContent(
         '```mcp\n'

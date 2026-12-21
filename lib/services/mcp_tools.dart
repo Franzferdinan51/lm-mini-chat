@@ -45,7 +45,9 @@ String buildMcpToolsPrompt(List<McpTool> tools) {
     'the result, then you must answer the user. Put every tool argument '
     'inside "arguments", and use exactly the server id and tool name listed '
     'above. Call at most one tool per reply and never repeat the exact same '
-    'call. If a tool fails, explain the failure or try a different tool. '
+    'call. After a tool result, if you still need another tool, call it '
+    'immediately in a fenced mcp block instead of writing a progress '
+    'message. If a tool fails, explain the failure or try a different tool. '
     'Only use a tool if it is listed above. Do not mention this internal '
     'block format to the user.',
   );

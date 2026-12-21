@@ -8,6 +8,8 @@ import '../../services/inference_engine.dart';
 import '../../services/web_search_service.dart';
 import '../../state/providers.dart';
 import '../../widgets/memory_sheet.dart';
+import '../../widgets/server_discovery_sheet.dart';
+import '../onboarding/onboarding_screen.dart';
 
 /// Settings: server endpoint + API key, a connection test, generation
 /// parameters, and theme. Everything is stored on-device (secure storage);
@@ -114,6 +116,60 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       showDragHandle: true,
       builder: (_) => const MemorySheet(),
     );
+  }
+
+  Future<void> _openOnboarding() async {
+    _dismissKeyboard();
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => const OnboardingScreen(replay: true),
+      ),
+    );
+    if (!mounted) return;
+    final settings = ref.read(settingsProvider);
+    setState(() {
+      _urlTouched = false;
+      _keyTouched = false;
+      _baseUrl.text = settings.baseUrl;
+      _apiKey.text = settings.apiKey ?? '';
+      _testOk = null;
+      _testLatencyMs = null;
+      _testModelCount = null;
+    });
+  }
+
+  Future<void> _discoverServers() async {
+    _dismissKeyboard();
+    final typedKey = _apiKey.text.trim();
+    final picked = await showServerDiscoverySheet(
+      context,
+      apiKey: typedKey.isEmpty ? null : typedKey,
+    );
+    if (picked == null || !mounted) return;
+    _baseUrl.text = picked.baseUrl;
+    _urlTouched = true;
+    setState(() {
+      _testOk = null;
+      _testLatencyMs = null;
+      _testModelCount = null;
+    });
+    await _flushUrl();
+    if (!mounted) return;
+    if (picked.requiresAuth && _apiKey.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Server found, but it needs an API key. Enter it below, then '
+              'tap Test connection.',
+            ),
+          ),
+        );
+      return;
+    }
+    await _testConnection();
   }
 
   Future<void> _flushUrl() async {
@@ -262,6 +318,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               title: 'Server',
               subtitle: 'The only server this app ever contacts.',
               children: [
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading:
+                      Icon(Icons.auto_awesome_rounded, color: scheme.primary),
+                  title: const Text('Setup wizard'),
+                  subtitle: const Text(
+                    'Find a server, pick a model and choose your assistant',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _openOnboarding,
+                ),
+                Divider(height: 18, color: scheme.outlineVariant),
                 TextField(
                   controller: _baseUrl,
                   keyboardType: TextInputType.url,
@@ -326,6 +394,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   spacing: 12,
                   runSpacing: 8,
                   children: [
+                    OutlinedButton.icon(
+                      onPressed: _testing ? null : _discoverServers,
+                      icon: const Icon(Icons.wifi_find_rounded),
+                      label: const Text('Discover server'),
+                    ),
                     FilledButton.icon(
                       onPressed: _testing ? null : _testConnection,
                       icon: _testing

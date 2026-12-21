@@ -330,8 +330,13 @@ void main() {
         await pumpSettingsScreen(tester, surfaceSize: size);
         expect(tester.takeException(), isNull);
         await tester.pump();
-        expect(
-            find.text('Assistant tools', skipOffstage: false), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.text('Privacy by design'),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(find.text('Privacy by design'), findsOneWidget);
+        expect(tester.takeException(), isNull);
       }
     });
   });

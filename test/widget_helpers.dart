@@ -27,9 +27,9 @@ List<Override> screenOverrides({
       ...extra,
     ];
 
-void enableSecureStorageMock() {
+void enableSecureStorageMock([Map<String, String> initial = const {}]) {
   TestWidgetsFlutterBinding.ensureInitialized();
-  FlutterSecureStorage.setMockInitialValues({});
+  FlutterSecureStorage.setMockInitialValues(Map<String, String>.of(initial));
 }
 
 Future<ProviderContainer> pumpChatScreen(

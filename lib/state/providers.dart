@@ -13,6 +13,7 @@ import '../services/builtin_tools.dart';
 import '../services/video_thumbnailer.dart';
 import '../services/model_service.dart';
 import '../services/remote_engine.dart';
+import '../services/server_discovery.dart';
 import '../services/web_search_service.dart';
 
 /// Placeholder default — the user's own LM Studio address on a dev machine.
@@ -41,6 +42,8 @@ class SettingsState {
     this.toolCallLimit = 10,
     this.favoriteModels = const {},
     this.appLockEnabled = false,
+    this.onboardingComplete = false,
+    this.loaded = false,
   });
 
   final String baseUrl;
@@ -79,6 +82,13 @@ class SettingsState {
   /// Require biometric/device auth before showing the app.
   final bool appLockEnabled;
 
+  /// Whether the first-run setup wizard has been completed (or skipped).
+  final bool onboardingComplete;
+
+  /// True once persisted settings have finished loading from secure storage.
+  /// The app waits for this before deciding whether to show onboarding.
+  final bool loaded;
+
   SettingsState copyWith({
     String? baseUrl,
     String? apiKey,
@@ -98,6 +108,8 @@ class SettingsState {
     int? toolCallLimit,
     Set<String>? favoriteModels,
     bool? appLockEnabled,
+    bool? onboardingComplete,
+    bool? loaded,
   }) {
     return SettingsState(
       baseUrl: baseUrl ?? this.baseUrl,
@@ -116,6 +128,8 @@ class SettingsState {
       toolCallLimit: toolCallLimit ?? this.toolCallLimit,
       favoriteModels: favoriteModels ?? this.favoriteModels,
       appLockEnabled: appLockEnabled ?? this.appLockEnabled,
+      onboardingComplete: onboardingComplete ?? this.onboardingComplete,
+      loaded: loaded ?? this.loaded,
     );
   }
 }
@@ -146,6 +160,7 @@ class SettingsController extends StateNotifier<SettingsState> {
   static const _kToolCallLimit = 'settings.toolCallLimit.v1';
   static const _kFavorites = 'settings.favoriteModels.v1';
   static const _kAppLock = 'settings.appLock.v1';
+  static const _kOnboarding = 'settings.onboardingComplete.v1';
 
   Future<void> _load() async {
     // Snapshot the state at load start: any field the user edits while the
@@ -167,6 +182,22 @@ class SettingsController extends StateNotifier<SettingsState> {
       final toolCallLimitStored = await _storage.read(key: _kToolCallLimit);
       final favoritesStored = await _storage.read(key: _kFavorites);
       final appLockStored = await _storage.read(key: _kAppLock);
+      final onboardingStored = await _storage.read(key: _kOnboarding);
+      final savedActiveModel = await _storage.read(key: 'models.activeModelId');
+      // Existing installs (anything already saved) skip the first-run wizard.
+      final hasPriorSettings = [
+        baseUrl,
+        paramsJson,
+        theme,
+        searchProvider,
+        searxngUrl,
+        memoryStored,
+        favoritesStored,
+        appLockStored,
+        savedActiveModel,
+      ].any((value) => value != null && value.isNotEmpty);
+      final onboardingComplete = onboardingStored == 'true' ||
+          (onboardingStored == null && hasPriorSettings);
       var loadedFavorites = <String>{};
       if (favoritesStored != null && favoritesStored.isNotEmpty) {
         try {
@@ -240,16 +271,57 @@ class SettingsController extends StateNotifier<SettingsState> {
         appLockEnabled: cur.appLockEnabled != start.appLockEnabled
             ? cur.appLockEnabled
             : appLockStored == 'true',
+        onboardingComplete: cur.onboardingComplete != start.onboardingComplete
+            ? cur.onboardingComplete
+            : onboardingComplete,
+        loaded: true,
       );
     } catch (_) {
       // Secure storage unavailable or unreadable: keep the current
-      // (default or already-edited) state instead of crashing the app.
+      // (default or already-edited) state instead of crashing the app, and
+      // don't strand the user in onboarding when storage cannot be read.
+      if (!mounted) return;
+      state = state.copyWith(loaded: true, onboardingComplete: true);
     }
   }
 
   Future<void> setBaseUrl(String value) async {
     state = state.copyWith(baseUrl: value.trim());
     await _storage.write(key: _kBaseUrl, value: state.baseUrl);
+  }
+
+  /// Apply the server endpoint and optional API key together, so listeners
+  /// (model refresh, engine config) fire once instead of twice.
+  Future<void> setServerConfig({
+    required String baseUrl,
+    String? apiKey,
+  }) async {
+    final url = baseUrl.trim();
+    final key = apiKey?.trim();
+    final hasKey = key != null && key.isNotEmpty;
+    state = state.copyWith(
+      baseUrl: url,
+      apiKey: hasKey ? key : null,
+      clearApiKey: !hasKey,
+    );
+    await _storage.write(key: _kBaseUrl, value: url);
+    if (hasKey) {
+      await _storage.write(key: _kApiKey, value: key);
+    } else {
+      await _storage.delete(key: _kApiKey);
+    }
+  }
+
+  Future<void> setOnboardingComplete(bool complete) async {
+    state = state.copyWith(onboardingComplete: complete);
+    try {
+      await _storage.write(
+        key: _kOnboarding,
+        value: complete ? 'true' : 'false',
+      );
+    } catch (_) {
+      // Keep the in-memory state so the wizard can still be dismissed.
+    }
   }
 
   Future<void> setApiKey(String? value) async {
@@ -380,6 +452,12 @@ final modelServiceProvider = Provider<ModelService>((ref) {
   final service = ModelService();
   ref.onDispose(service.dispose);
   return service;
+});
+
+final serverDiscoveryProvider = Provider<ServerDiscoveryService>((ref) {
+  final discovery = ServerDiscoveryService();
+  ref.onDispose(discovery.dispose);
+  return discovery;
 });
 
 final webSearchServiceProvider = Provider<WebSearchService>((ref) {

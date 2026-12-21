@@ -8,7 +8,9 @@ import 'package:lm_mini_chat/theme/app_theme.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  FlutterSecureStorage.setMockInitialValues({});
+  FlutterSecureStorage.setMockInitialValues(
+    {'settings.onboardingComplete.v1': 'true'},
+  );
 
   test('light and dark themes build with matching brightness', () {
     expect(AppTheme.light().colorScheme.brightness, Brightness.light);
@@ -69,7 +71,7 @@ void main() {
       'app shell renders Chat / Models / Connectors / Settings destinations',
       (tester) async {
     await tester.pumpWidget(const ProviderScope(child: LmMiniChatApp()));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     expect(find.byType(NavigationBar), findsOneWidget);
     expect(find.text('Chat'), findsWidgets);
@@ -80,7 +82,7 @@ void main() {
 
   testWidgets('tapping a destination switches the visible tab', (tester) async {
     await tester.pumpWidget(const ProviderScope(child: LmMiniChatApp()));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     var bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(bar.selectedIndex, 0);

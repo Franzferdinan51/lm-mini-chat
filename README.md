@@ -141,6 +141,20 @@ flutter run
 
 See [SETUP.md](SETUP.md) for details. Model conversion/quantization tools for preparing GGUFs for LM Studio are in [tools/](tools/).
 
+### Updating a phone without losing chat history
+
+Chats live in the app's Documents directory (`lm_mini_chat.sqlite`). Commands
+that uninstall the app first delete that database.
+
+- **iOS:** install in place — do **not** use `flutter install` (it uninstalls
+  the old app first, wiping all chats):
+  ```bash
+  flutter build ios --release
+  xcrun devicectl device install app --device <UDID> build/ios/iphoneos/Runner.app
+  ```
+- **Android:** `adb install -r build/app/outputs/flutter-apk/app-debug.apk`
+  updates in place and keeps app data.
+
 ## License
 
 MIT.

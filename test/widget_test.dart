@@ -8,7 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lm_mini_chat/app.dart';
 
 void main() {
-  testWidgets('app shell renders Chat / Models / Settings destinations',
+  testWidgets(
+      'app shell renders Chat / Models / Connectors / Settings destinations',
       (tester) async {
     await tester.pumpWidget(
       const ProviderScope(child: LmMiniChatApp()),
@@ -18,6 +19,7 @@ void main() {
     expect(find.byType(NavigationBar), findsOneWidget);
     expect(find.text('Chat'), findsWidgets);
     expect(find.text('Models'), findsWidgets);
+    expect(find.text('Connectors'), findsWidgets);
     expect(find.text('Settings'), findsWidgets);
   });
 }

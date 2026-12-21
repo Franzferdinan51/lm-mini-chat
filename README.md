@@ -20,6 +20,9 @@ Privacy-first mobile chat client for **LM Studio**. Connects to your LM Studio s
 - **Regenerate reply** from the last assistant message (replaces the answer without duplicating your question; re-runs web search when enabled)
 - **GenUI cards on by default** (Settings → Assistant tools): every chat gets the ```genui prompt so models can render interactive cards/dashboards; toggle off for plain Markdown
 - **Time tool on by default** (Settings → Assistant tools): the device's current date/time is added to the system context so models answer "what time is it?" accurately; toggle off in Settings
+- **MCP server support — Connectors tab**: add hosted MCP servers over Streamable HTTP (GitHub, Notion, Linear, Slack, Gmail, Jira/Confluence, Figma, Stripe, Sentry, Supabase, HubSpot, Asana, Canva, Box, or any custom URL) with an optional bearer token stored in the device keychain. The app initializes each server, discovers its tools, lists them in the chat composer context, and lets the model call them through a model-agnostic fenced ```mcp tool-call loop (up to 3 tool calls per reply) so it works with local models that do not support server-side tool calling
+- **Recent chats on the home screen**: the 5 most recent conversations are listed with one-tap reopen (plus the full History & search sheet)
+- **Custom app icon**: a midnight aurora icon with a glowing chat bubble and sparkle (adaptive Android + iOS icon set)
 - **Per-chat model memory**: reopening a conversation restores the model it was using when that model is still offered by the server
 - **Rename a conversation** or **copy it as Markdown** from the History sheet
 - Local chat history with full-text search, stored on the phone only

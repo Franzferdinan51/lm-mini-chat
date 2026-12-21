@@ -65,7 +65,8 @@ void main() {
     expect(hasGradient, isTrue);
   });
 
-  testWidgets('app shell renders Chat / Models / Settings destinations',
+  testWidgets(
+      'app shell renders Chat / Models / Connectors / Settings destinations',
       (tester) async {
     await tester.pumpWidget(const ProviderScope(child: LmMiniChatApp()));
     await tester.pump();
@@ -73,6 +74,7 @@ void main() {
     expect(find.byType(NavigationBar), findsOneWidget);
     expect(find.text('Chat'), findsWidgets);
     expect(find.text('Models'), findsWidgets);
+    expect(find.text('Connectors'), findsWidgets);
     expect(find.text('Settings'), findsWidgets);
   });
 
@@ -86,7 +88,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.settings_outlined));
     await tester.pump();
     bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    expect(bar.selectedIndex, 2);
+    expect(bar.selectedIndex, 3);
 
     await tester.tap(find.byIcon(Icons.smart_toy_outlined));
     await tester.pump();

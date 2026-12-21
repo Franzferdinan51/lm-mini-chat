@@ -2,13 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'features/chat/chat_screen.dart';
+import 'features/connectors/connectors_screen.dart';
 import 'features/models/models_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'state/providers.dart';
 import 'theme/app_theme.dart';
 
-/// Root widget: theme from [settingsProvider], three-tab shell
-/// (Chat / Models / Settings) with an [IndexedStack] so each tab keeps state.
+/// Root widget: theme from [settingsProvider], four-tab shell
+/// (Chat / Models / Connectors / Settings) with an [IndexedStack] so each tab
+/// keeps state.
 class LmMiniChatApp extends ConsumerWidget {
   const LmMiniChatApp({super.key, this.initialIndex = 0});
 
@@ -47,6 +49,7 @@ class _HomeShellState extends State<_HomeShell> {
   static const _pages = <Widget>[
     ChatScreen(),
     ModelsScreen(),
+    ConnectorsScreen(),
     SettingsScreen(),
   ];
 
@@ -67,6 +70,11 @@ class _HomeShellState extends State<_HomeShell> {
             icon: Icon(Icons.smart_toy_outlined),
             selectedIcon: Icon(Icons.smart_toy),
             label: 'Models',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.hub_outlined),
+            selectedIcon: Icon(Icons.hub),
+            label: 'Connectors',
           ),
           NavigationDestination(
             icon: Icon(Icons.settings_outlined),

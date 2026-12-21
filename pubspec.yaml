@@ -4,7 +4,7 @@ description: >-
   small local language models on-device, with optional connections to
   OpenAI-compatible servers (LM Studio / LM Link / LocalAI).
 publish_to: "none"
-version: 0.3.0+3
+version: 0.4.0+4
 
 # Bundle id / application id: com.lmminichat.app
 # (set via `flutter create --org com.lmminichat`, see SETUP.md)
@@ -35,6 +35,16 @@ dev_dependencies:
     sdk: flutter
   drift_dev: ^2.20.3
   build_runner: ^2.4.13
+  flutter_launcher_icons: ^0.14.4
 
 flutter:
   uses-material-design: true
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/icon/app_icon.png"
+  adaptive_icon_background: "#0B1026"
+  adaptive_icon_foreground: "assets/icon/app_icon_foreground.png"
+  remove_alpha_ios: true
+  min_sdk_android: 21

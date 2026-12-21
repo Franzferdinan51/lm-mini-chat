@@ -5,9 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/attachment_service.dart';
 import '../../services/background_task.dart';
 import '../../services/inference_engine.dart';
+import '../../services/mcp_client.dart';
+import '../../services/mcp_tools.dart';
 import '../../services/model_service.dart';
 import '../../services/pending_generation_store.dart';
 import '../../services/web_search_service.dart';
+import '../../state/mcp_provider.dart';
 import '../../state/providers.dart';
 import '../../utils/ai_tools.dart';
 import '../../widgets/rich_message.dart';
@@ -613,6 +616,11 @@ class ChatController extends StateNotifier<ChatState> {
       state = state.copyWith(isSearching: false);
     }
 
+    final mcpTools = _ref.read(mcpControllerProvider).enabledTools;
+    if (mcpTools.isNotEmpty) {
+      requestHistory = _withMcpTools(requestHistory, mcpTools);
+    }
+
     final engine = _ref.read(engineProvider);
     final params = settings.params;
 
@@ -626,7 +634,11 @@ class ChatController extends StateNotifier<ChatState> {
     // reasoning model can spend its whole token budget thinking and finish
     // with reasoning only; in that case retry once with a doubled budget so
     // the user actually gets an answer instead of a silent empty reply.
-    Future<void> startStream(GenerationParams params, int attempt) async {
+    Future<void> startStream(
+      GenerationParams params,
+      int attempt, {
+      int toolDepth = 0,
+    }) async {
       if (!mounted || op != _opId) return;
       final contentBuffer = StringBuffer();
       final reasoningBuffer = StringBuffer();
@@ -667,6 +679,67 @@ class ChatController extends StateNotifier<ChatState> {
             if (op != _opId) return;
             final content = contentBuffer.toString();
             final reasoning = reasoningBuffer.toString();
+            final toolCall = (mcpTools.isNotEmpty && toolDepth < 3)
+                ? parseMcpToolCall(content)
+                : null;
+            if (toolCall != null) {
+              unawaited(() async {
+                final executing = [...state.messages];
+                if (executing.isNotEmpty && executing.last.isStreaming) {
+                  executing[executing.length - 1] = executing.last.copyWith(
+                    content: 'Calling ${toolCall.serverId} · '
+                        '${toolCall.toolName}…',
+                  );
+                  state = state.copyWith(messages: executing);
+                }
+                try {
+                  final result =
+                      await _ref.read(mcpControllerProvider.notifier).callTool(
+                            toolCall.serverId,
+                            toolCall.toolName,
+                            toolCall.arguments,
+                          );
+                  if (!mounted || op != _opId) return;
+                  requestHistory = [
+                    ...requestHistory,
+                    ChatMessage(role: ChatRole.assistant, content: content),
+                    ChatMessage(
+                      role: ChatRole.user,
+                      content: 'MCP tool result for ${toolCall.serverId}/'
+                          '${toolCall.toolName}:\n$result\n\n'
+                          'Continue answering the user using this result. '
+                          'Do not call the same tool with the same '
+                          'arguments again.',
+                    ),
+                  ];
+                  final reset = [...state.messages];
+                  if (reset.isNotEmpty && reset.last.isStreaming) {
+                    reset[reset.length - 1] = const UiMessage(
+                      role: ChatRole.assistant,
+                      content: '',
+                      isStreaming: true,
+                    );
+                    state = state.copyWith(messages: reset);
+                  }
+                  await startStream(
+                    params,
+                    0,
+                    toolDepth: toolDepth + 1,
+                  );
+                } catch (e) {
+                  final message =
+                      e is McpException ? e.message : 'MCP tool failed: $e';
+                  await _finishGeneration(
+                    op,
+                    cid,
+                    '',
+                    '',
+                    error: message,
+                  );
+                }
+              }());
+              return;
+            }
             if (content.isEmpty && reasoning.isNotEmpty && attempt == 0) {
               final doubled = params.maxTokens * 2;
               final nextTokens =
@@ -683,7 +756,11 @@ class ChatController extends StateNotifier<ChatState> {
                   state = state.copyWith(messages: messages);
                 }
                 unawaited(
-                  startStream(params.copyWith(maxTokens: nextTokens), 1),
+                  startStream(
+                    params.copyWith(maxTokens: nextTokens),
+                    1,
+                    toolDepth: toolDepth,
+                  ),
                 );
                 return;
               }
@@ -724,6 +801,26 @@ class ChatController extends StateNotifier<ChatState> {
       isSearching: false,
       error: message,
     );
+  }
+
+  /// Merge MCP tool instructions into the leading system message (or create
+  /// one) so the model knows which connectors it can call.
+  List<ChatMessage> _withMcpTools(
+    List<ChatMessage> history,
+    List<McpTool> tools,
+  ) {
+    final prompt = buildMcpToolsPrompt(tools);
+    if (prompt.isEmpty) return history;
+    if (history.isNotEmpty && history.first.role == ChatRole.system) {
+      return [
+        ChatMessage(
+          role: ChatRole.system,
+          content: '${history.first.content}\n\n$prompt',
+        ),
+        ...history.skip(1),
+      ];
+    }
+    return [ChatMessage(role: ChatRole.system, content: prompt), ...history];
   }
 
   /// Insert web results as a system instruction. Existing system prompt (if

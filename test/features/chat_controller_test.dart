@@ -10,11 +10,37 @@ import 'dart:io';
 
 import 'package:lm_mini_chat/services/attachment_service.dart';
 import 'package:lm_mini_chat/services/inference_engine.dart';
+import 'package:lm_mini_chat/services/mcp_client.dart';
 import 'package:lm_mini_chat/services/model_service.dart';
 import 'package:lm_mini_chat/services/web_search_service.dart';
+import 'package:lm_mini_chat/state/mcp_provider.dart';
 import 'package:lm_mini_chat/state/providers.dart';
 
 import '../helpers.dart';
+
+class _FakeMcpClient extends McpClient {
+  final List<String> calls = [];
+
+  @override
+  Future<List<McpTool>> listTools(McpServerConfig server) async => [
+        McpTool(
+          serverId: server.id,
+          name: 'search_repos',
+          description: 'Search repositories',
+          inputSchema: const {'type': 'object'},
+        ),
+      ];
+
+  @override
+  Future<String> callTool(
+    McpServerConfig server,
+    String toolName,
+    Map<String, dynamic> arguments,
+  ) async {
+    calls.add('${server.id}/$toolName:${arguments['q']}');
+    return 'flutter repo result';
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -848,6 +874,47 @@ void main() {
       final system = engine.requests.single.messages.first.content;
       expect('```genui'.allMatches(system).length, 1);
       await engine.finish();
+    });
+  });
+
+  group('MCP tool calling', () {
+    test('runs a discovered MCP tool and streams the final answer', () async {
+      final mcp = _FakeMcpClient();
+      make(overrides: [mcpClientProvider.overrideWithValue(mcp)]);
+      final mcpController = container.read(mcpControllerProvider.notifier);
+      await pumpEventQueue();
+      await mcpController.addServer(
+        const McpServerConfig(
+          id: 'gh',
+          name: 'GitHub',
+          url: 'https://example.test/mcp',
+        ),
+      );
+      await pumpEventQueue();
+
+      expect(await controller.send('find repos'), isTrue);
+      expect(engine.requests.single.messages.first.content,
+          contains('search_repos'));
+
+      engine.emitContent(
+        '```mcp\n'
+        '{"server":"gh","tool":"search_repos","arguments":{"q":"flutter"}}'
+        '\n```',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 30);
+
+      expect(mcp.calls, ['gh/search_repos:flutter']);
+      expect(engine.requests, hasLength(2));
+      expect(engine.requests.last.messages.last.content,
+          contains('flutter repo result'));
+
+      engine.emitContent('Here is your answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(s().isGenerating, isFalse);
+      expect(s().messages.last.content, 'Here is your answer');
     });
   });
 }

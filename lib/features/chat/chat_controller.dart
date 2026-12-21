@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/attachment_service.dart';
+import '../../services/background_task.dart';
 import '../../services/inference_engine.dart';
 import '../../services/model_service.dart';
+import '../../services/pending_generation_store.dart';
 import '../../services/web_search_service.dart';
 import '../../state/providers.dart';
 import '../../utils/ai_tools.dart';
@@ -116,6 +118,10 @@ class ChatController extends StateNotifier<ChatState> {
 
   Timer? _promptDebounce;
 
+  /// Remembers the conversation currently waiting on a reply so a reply can
+  /// resume after the app is backgrounded or killed.
+  final PendingGenerationStore _pendingStore = PendingGenerationStore();
+
   void setSystemPrompt(String value) {
     if (state.systemPrompt == value) return;
     state = state.copyWith(systemPrompt: value);
@@ -151,10 +157,44 @@ class ChatController extends StateNotifier<ChatState> {
 
   /// Cancel any in-flight generation and invalidate its pending
   /// completions, without finalizing the streaming bubble.
-  void _abandonInFlight() {
+  void _abandonInFlight({bool clearPending = true}) {
     _opId++;
     _subscription?.cancel();
     _subscription = null;
+    if (clearPending) {
+      unawaited(_pendingStore.clear());
+      unawaited(endBackgroundTask());
+    }
+  }
+
+  /// Resume a reply that was interrupted by backgrounding or killing the app.
+  /// Opens the pending conversation and regenerates its unanswered last user
+  /// message. Called on app startup and whenever the app returns to the
+  /// foreground.
+  Future<bool> resumePending() async {
+    if (!mounted || state.isGenerating) return false;
+    final pendingId = await _pendingStore.read();
+    if (pendingId == null) return false;
+    if (!mounted) return false;
+    // Make sure the model list has loaded before trying to resume; on a cold
+    // start this can race with the Models tab's refresh.
+    if (_ref.read(serverModelsProvider).activeModel == null) {
+      try {
+        await _ref.read(serverModelsProvider.notifier).refresh();
+      } catch (_) {
+        // Keep going: _requireActiveModel will report a useful error.
+      }
+    }
+    if (!mounted) return false;
+    if (state.conversationId != pendingId) {
+      await loadConversation(pendingId, clearPending: false);
+    }
+    if (!mounted || state.isGenerating || state.messages.isEmpty) return false;
+    if (state.messages.last.role != ChatRole.user) {
+      await _pendingStore.clear();
+      return false;
+    }
+    return regenerate();
   }
 
   /// Start a fresh conversation (nothing is written to the DB until the
@@ -165,8 +205,8 @@ class ChatController extends StateNotifier<ChatState> {
   }
 
   /// Open an existing conversation from the DB.
-  Future<void> loadConversation(int id) async {
-    _abandonInFlight();
+  Future<void> loadConversation(int id, {bool clearPending = true}) async {
+    _abandonInFlight(clearPending: clearPending);
     final op = _opId;
     try {
       final db = _ref.read(chatDbProvider);
@@ -576,6 +616,12 @@ class ChatController extends StateNotifier<ChatState> {
     final engine = _ref.read(engineProvider);
     final params = settings.params;
 
+    // Mark this conversation as waiting on a reply before the first token so
+    // a background kill can be recovered on the next launch.
+    unawaited(_pendingStore.write(cid));
+    unawaited(beginBackgroundTask());
+    if (!mounted || op != _opId) return;
+
     // Stream one generation attempt into the placeholder bubble. A
     // reasoning model can spend its whole token budget thinking and finish
     // with reasoning only; in that case retry once with a doubled budget so
@@ -758,6 +804,10 @@ class ChatController extends StateNotifier<ChatState> {
     }
     if (!mounted || op != _opId) return;
     _subscription = null;
+    if (persistError == null || content.isNotEmpty || reasoning.isNotEmpty) {
+      unawaited(_pendingStore.clear());
+    }
+    unawaited(endBackgroundTask());
 
     final messages = [...state.messages];
     if (messages.isNotEmpty && messages.last.isStreaming) {
@@ -817,6 +867,8 @@ class ChatController extends StateNotifier<ChatState> {
     _opId++;
     _subscription?.cancel();
     _subscription = null;
+    unawaited(_pendingStore.clear());
+    unawaited(endBackgroundTask());
     if (!state.isGenerating) return;
 
     final messages = [...state.messages];

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lm_mini_chat/theme/app_theme.dart';
 import 'package:lm_mini_chat/widgets/genui_block.dart';
@@ -107,6 +108,14 @@ void main() {
       )));
       expect(find.byType(GenUiBlock), findsNothing);
       expect(find.textContaining('Plain'), findsOneWidget);
+    });
+
+    testWidgets('markdown links have a tap handler wired', (tester) async {
+      await tester.pumpWidget(wrap(const RichMessageContent(
+        content: 'See [example](https://example.com)',
+      )));
+      final body = tester.widget<MarkdownBody>(find.byType(MarkdownBody));
+      expect(body.onTapLink, isNotNull);
     });
   });
 }

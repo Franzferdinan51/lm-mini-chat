@@ -11,8 +11,44 @@ import UIKit
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+
+    let backgroundChannel = FlutterMethodChannel(
+      name: "lm_mini_chat/background",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    backgroundChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      switch call.method {
+      case "begin":
+        if self.backgroundTask == .invalid {
+          self.backgroundTask = UIApplication.shared.beginBackgroundTask(
+            withName: "lm_mini_chat_generation"
+          ) { [weak self] in
+            guard let self = self else { return }
+            if self.backgroundTask != .invalid {
+              UIApplication.shared.endBackgroundTask(self.backgroundTask)
+              self.backgroundTask = .invalid
+            }
+          }
+        }
+        result(nil)
+      case "end":
+        if self.backgroundTask != .invalid {
+          UIApplication.shared.endBackgroundTask(self.backgroundTask)
+          self.backgroundTask = .invalid
+        }
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
 
     let channel = FlutterMethodChannel(
       name: "lm_mini_chat/video_thumbnail",

@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../services/assistant_memory.dart';
 import '../../services/inference_engine.dart';
 import '../../services/web_search_service.dart';
 import '../../state/providers.dart';
+import '../../widgets/memory_sheet.dart';
 
 /// Settings: server endpoint + API key, a connection test, generation
 /// parameters, and theme. Everything is stored on-device (secure storage);
@@ -103,6 +105,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _keyDebounce = Timer(const Duration(milliseconds: 450), () {
       ref.read(settingsProvider.notifier).setApiKey(value.trim());
     });
+  }
+
+  Future<void> _openMemory() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const MemorySheet(),
+    );
   }
 
   Future<void> _flushUrl() async {
@@ -401,6 +412,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     'Give the model the device current date and time. '
                     'On by default.',
                   ),
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: settings.memoryEnabled,
+                  onChanged: (value) => controller.setMemoryEnabled(value),
+                  title: const Text('Persistent memory'),
+                  subtitle: const Text(
+                    'Remember durable facts across chats and let the model '
+                    'update them. Incognito chats always skip memory.',
+                  ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.psychology_alt_outlined),
+                  title: const Text('Memory & user profile'),
+                  subtitle: Text(
+                    '${ref.watch(assistantMemoryProvider).memory.trim().length}/$memoryCharLimit '
+                    'memory · '
+                    '${ref.watch(assistantMemoryProvider).userProfile.trim().length}/$userProfileCharLimit '
+                    'profile',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _openMemory,
                 ),
                 const SizedBox(height: 8),
                 Text(

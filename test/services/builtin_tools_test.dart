@@ -25,6 +25,12 @@ void main() {
         builtinTools(webSearchEnabled: false).map((t) => t.name).toList();
     expect(noSearch, contains('fetch'));
     expect(noSearch, isNot(contains('web_search')));
+    expect(noSearch, isNot(contains('memory')));
+    expect(
+      builtinTools(webSearchEnabled: false, memoryEnabled: true)
+          .map((t) => t.name),
+      contains('memory'),
+    );
   });
 
   test('fetch strips HTML/script content and returns readable text', () async {

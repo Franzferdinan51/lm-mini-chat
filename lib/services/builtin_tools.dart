@@ -26,7 +26,11 @@ class BuiltinToolException implements Exception {
 
 /// Tools offered to the model. `web_search` is only advertised when a search
 /// provider is configured, because otherwise it cannot succeed.
-List<McpTool> builtinTools({required bool webSearchEnabled}) => [
+List<McpTool> builtinTools({
+  required bool webSearchEnabled,
+  bool memoryEnabled = false,
+}) =>
+    [
       const McpTool(
         serverId: builtinServerId,
         name: 'fetch',
@@ -100,6 +104,43 @@ List<McpTool> builtinTools({required bool webSearchEnabled}) => [
           'required': ['query'],
         },
       ),
+      if (memoryEnabled)
+        const McpTool(
+          serverId: builtinServerId,
+          name: 'memory',
+          description:
+              'Read or update persistent memory carried across future chats. '
+              'Use only for durable facts: the user\'s preferences, role, '
+              'ongoing projects, or stable environment details. Never store '
+              'passwords, API keys, or temporary task state. Actions: view '
+              'returns both stores; add appends a new paragraph; patch '
+              'replaces old_text with content; remove deletes the paragraph '
+              'containing old_text. target '
+              'defaults to "memory" (your notes); use "user" for who the '
+              'user is.',
+          inputSchema: {
+            'type': 'object',
+            'properties': {
+              'action': {
+                'type': 'string',
+                'enum': ['view', 'add', 'patch', 'remove'],
+              },
+              'target': {
+                'type': 'string',
+                'enum': ['memory', 'user'],
+              },
+              'content': {
+                'type': 'string',
+                'description': 'New text for add or patch.',
+              },
+              'old_text': {
+                'type': 'string',
+                'description': 'Existing text to replace or remove.',
+              },
+            },
+            'required': ['action'],
+          },
+        ),
       const McpTool(
         serverId: builtinServerId,
         name: 'calculator',

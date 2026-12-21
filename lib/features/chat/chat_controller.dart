@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../services/assistant_memory.dart';
 import '../../services/attachment_service.dart';
 import '../../services/background_task.dart';
 import '../../services/builtin_tools.dart';
@@ -396,6 +397,11 @@ class ChatController extends StateNotifier<ChatState> {
       return false;
     }
 
+    // Slash commands run locally and never reach the model or the HTTP API.
+    if (attachments.isEmpty && text.startsWith('/')) {
+      return _handleSlashCommand(text);
+    }
+
     final active = _requireActiveModel();
     if (active == null) return false;
 
@@ -494,6 +500,11 @@ class ChatController extends StateNotifier<ChatState> {
     }
     if (!mounted || op != _opId) return true;
 
+    // Memory loads from secure storage asynchronously; wait for it before
+    // building the system prompt so the first reply already sees saved facts.
+    await _ref.read(assistantMemoryProvider.notifier).ready;
+    if (!mounted || op != _opId) return true;
+
     final history = _historyFrom(state.messages);
     // Placeholder assistant bubble that tokens stream into.
     state = state.copyWith(
@@ -564,6 +575,8 @@ class ChatController extends StateNotifier<ChatState> {
       // may linger in history if the DB delete failed.
     }
 
+    await _ref.read(assistantMemoryProvider.notifier).ready;
+    if (!mounted || op != _opId) return true;
     final history = _historyFrom(kept);
     state = state.copyWith(
       messages: [
@@ -658,6 +671,8 @@ class ChatController extends StateNotifier<ChatState> {
     _discardAttachmentsFor(previous.skip(index + 1));
     if (!mounted || op != _opId) return true;
 
+    await _ref.read(assistantMemoryProvider.notifier).ready;
+    if (!mounted || op != _opId) return true;
     final history = _historyFrom(kept);
     state = state.copyWith(
       messages: [
@@ -674,6 +689,389 @@ class ChatController extends StateNotifier<ChatState> {
       query: text,
     );
     return true;
+  }
+
+  // -------------------------------------------------------------------------
+  // Slash commands (handled locally, never sent to the model)
+  // -------------------------------------------------------------------------
+
+  static const String _slashHelp = '''Available commands:
+/help — show this list
+/new — start a fresh chat (also /reset)
+/retry — regenerate the last reply
+/model [name] — show the active model or switch to a matching one
+/profile [name] — show profiles or switch the active system prompt
+/usage — show this chat's approximate context size
+/memory — show persistent memory and user profile
+/remember <fact> — save a durable fact to memory
+/forget <text> — remove the memory entry containing that text
+/user <fact> — save a fact about you to the user profile
+
+Commands run on this device only.''';
+
+  Future<bool> _handleSlashCommand(String text) async {
+    final match = RegExp(r'^/([A-Za-z][A-Za-z0-9_-]*)(?:\s+([\s\S]*))?$')
+        .firstMatch(text);
+    if (match == null) {
+      return _replyLocally(
+        text,
+        'Commands look like /help. Type /help to see what is available.',
+      );
+    }
+    final command = match.group(1)!.toLowerCase();
+    final args = (match.group(2) ?? '').trim();
+    switch (command) {
+      case 'help':
+        return _replyLocally(text, _slashHelp);
+      case 'new':
+      case 'reset':
+        newConversation();
+        return true;
+      case 'retry':
+        if (state.incognito) {
+          return _replyLocally(
+            text,
+            'Retry is not available in incognito chats.',
+          );
+        }
+        if (state.conversationId == null || state.messages.isEmpty) {
+          return _replyLocally(text, 'Nothing to retry yet.');
+        }
+        await regenerate();
+        return true;
+      case 'model':
+        return _modelCommand(text, args);
+      case 'profile':
+      case 'personality':
+        return _profileCommand(text, args);
+      case 'usage':
+        return _usageCommand(text);
+      case 'memory':
+        return _memoryCommand(text);
+      case 'remember':
+        return _rememberCommand(text, args);
+      case 'forget':
+        return _forgetCommand(text, args);
+      case 'user':
+        return _userCommand(text, args);
+      default:
+        return _replyLocally(
+          text,
+          'Unknown command /$command. Type /help to see available commands.',
+        );
+    }
+  }
+
+  Future<bool> _modelCommand(String command, String args) async {
+    final models = _ref.read(serverModelsProvider);
+    final active = models.activeModel;
+    if (args.isEmpty) {
+      if (models.models.isEmpty) {
+        return _replyLocally(
+          command,
+          'No server models are listed yet. Open the Models tab to refresh.',
+        );
+      }
+      final lines = models.models
+          .take(25)
+          .map((m) => '• ${m.id}${m.id == active?.id ? ' (active)' : ''}')
+          .join('\n');
+      final more = models.models.length > 25
+          ? '\n…and ${models.models.length - 25} more.'
+          : '';
+      return _replyLocally(
+        command,
+        'Active model: ${active?.id ?? 'none'}\n\nAvailable models:\n'
+        '$lines$more\n\nUse /model <name> to switch.',
+      );
+    }
+    if (active?.id.toLowerCase() == args.toLowerCase()) {
+      return _replyLocally(command, 'Already using ${active!.id}.');
+    }
+    final needle = args.toLowerCase();
+    var matches = models.models
+        .where((m) => m.id.toLowerCase() == needle)
+        .toList(growable: false);
+    if (matches.isEmpty) {
+      matches = models.models
+          .where((m) => m.id.toLowerCase().contains(needle))
+          .toList(growable: false);
+    }
+    if (matches.isEmpty) {
+      return _replyLocally(
+        command,
+        'No model matched "$args". Tap the model chip or run /model to see '
+        'the available models.',
+      );
+    }
+    try {
+      await _ref.read(serverModelsProvider.notifier).select(matches.first);
+    } catch (e) {
+      return _replyLocally(
+        command,
+        'Could not switch to ${matches.first.id}: $e',
+      );
+    }
+    return _replyLocally(command, 'Switched model to ${matches.first.id}.');
+  }
+
+  Future<bool> _profileCommand(String command, String args) async {
+    final profiles = _ref.read(systemProfilesProvider);
+    if (args.isEmpty) {
+      final lines = profiles.profiles
+          .map((p) =>
+              '• ${p.name}${p.id == profiles.activeId ? ' (active)' : ''}')
+          .join('\n');
+      return _replyLocally(
+        command,
+        'Active profile: ${profiles.active.name}\n\n$lines\n\n'
+        'Use /profile <name> to switch.',
+      );
+    }
+    final needle = args.toLowerCase();
+    var matches = profiles.profiles
+        .where((p) =>
+            p.id.toLowerCase() == needle || p.name.toLowerCase() == needle)
+        .toList(growable: false);
+    if (matches.isEmpty) {
+      matches = profiles.profiles
+          .where((p) => p.name.toLowerCase().contains(needle))
+          .toList(growable: false);
+    }
+    if (matches.isEmpty) {
+      final names = profiles.profiles.map((p) => p.name).join(', ');
+      return _replyLocally(
+        command,
+        'No profile matched "$args". Available profiles: $names.',
+      );
+    }
+    final profile = matches.first;
+    await _ref.read(systemProfilesProvider.notifier).setActive(profile.id);
+    setSystemPrompt(profile.prompt);
+    return _replyLocally(command, 'Switched profile to ${profile.name}.');
+  }
+
+  Future<bool> _usageCommand(String command) async {
+    final messages = state.messages
+        .where((m) => !m.isStreaming && m.content.trim().isNotEmpty)
+        .toList(growable: false);
+    final textChars = messages.fold<int>(
+      0,
+      (sum, m) => sum + m.content.length,
+    );
+    final systemChars = _effectiveSystemPrompt().length;
+    final totalChars = textChars + systemChars;
+    final approxTokens = (totalChars / 4).ceil();
+    final active = _ref.read(serverModelsProvider).activeModel;
+    return _replyLocally(
+      command,
+      'Model: ${active?.id ?? 'none'}\n'
+      'Messages: ${messages.length}\n'
+      'Approximate context: $totalChars characters (~$approxTokens tokens)\n'
+      'System prompt/photos/attachments are estimated separately by the server. '
+      'This is an estimate, not the server tokenizer.',
+    );
+  }
+
+  Future<bool> _memoryCommand(String command) async {
+    await _ref.read(assistantMemoryProvider.notifier).ready;
+    final settings = _ref.read(settingsProvider);
+    final memory = _ref.read(assistantMemoryProvider);
+    final prefix = settings.memoryEnabled
+        ? ''
+        : 'Persistent memory is off in Settings → Assistant tools.\n\n';
+    return _replyLocally(command, '$prefix${formatMemoryBlock(memory)}');
+  }
+
+  Future<bool> _rememberCommand(String command, String args) async {
+    if (args.isEmpty) {
+      return _replyLocally(
+        command,
+        'Usage: /remember <fact to keep across chats>\n'
+        'Use /user <fact> to save something about yourself.',
+      );
+    }
+    if (!_ref.read(settingsProvider).memoryEnabled) {
+      return _replyLocally(
+        command,
+        'Persistent memory is off. Turn it on in Settings → Assistant tools.',
+      );
+    }
+    try {
+      await _ref
+          .read(assistantMemoryProvider.notifier)
+          .addEntry(MemoryTarget.memory, args);
+    } on MemoryException catch (e) {
+      return _replyLocally(command, e.message);
+    }
+    final used = _ref.read(assistantMemoryProvider).memory.length;
+    return _replyLocally(
+      command,
+      'Saved to memory ($used/$memoryCharLimit characters).',
+    );
+  }
+
+  Future<bool> _forgetCommand(String command, String args) async {
+    if (args.isEmpty) {
+      return _replyLocally(
+        command,
+        'Usage: /forget <text in a memory entry to remove>\n'
+        'Use /memory to see what is saved.',
+      );
+    }
+    try {
+      await _ref
+          .read(assistantMemoryProvider.notifier)
+          .removeEntry(MemoryTarget.memory, args);
+    } on MemoryException catch (e) {
+      return _replyLocally(command, e.message);
+    }
+    return _replyLocally(command, 'Removed matching text from memory.');
+  }
+
+  Future<bool> _userCommand(String command, String args) async {
+    if (args.isEmpty) {
+      return _replyLocally(
+        command,
+        'Usage: /user <fact about you to keep across chats>',
+      );
+    }
+    if (!_ref.read(settingsProvider).memoryEnabled) {
+      return _replyLocally(
+        command,
+        'Persistent memory is off. Turn it on in Settings → Assistant tools.',
+      );
+    }
+    try {
+      await _ref
+          .read(assistantMemoryProvider.notifier)
+          .addEntry(MemoryTarget.user, args);
+    } on MemoryException catch (e) {
+      return _replyLocally(command, e.message);
+    }
+    final used = _ref.read(assistantMemoryProvider).userProfile.length;
+    return _replyLocally(
+      command,
+      'Saved to user profile ($used/$userProfileCharLimit characters).',
+    );
+  }
+
+  /// Append a local command + reply to the visible chat (and the DB unless
+  /// incognito). Never touches the network.
+  Future<bool> _replyLocally(String command, String reply) async {
+    if (!mounted) return false;
+    final op = ++_opId;
+    final incognito = state.incognito;
+    final db = _ref.read(chatDbProvider);
+    var conversationId = state.conversationId;
+    int? userMessageId;
+    int? replyId;
+    try {
+      if (conversationId == null) {
+        if (incognito) {
+          conversationId = -1;
+        } else {
+          final clean = command.replaceAll(RegExp(r'\s+'), ' ').trim();
+          final title =
+              clean.length <= 60 ? clean : '${clean.substring(0, 60)}…';
+          conversationId = await db.insertConversation(
+            title: title.isEmpty ? 'Command' : title,
+            systemPrompt:
+                state.systemPrompt.isEmpty ? null : state.systemPrompt,
+          );
+        }
+      }
+      if (!incognito) {
+        userMessageId = await db.insertMessage(
+          conversationId: conversationId,
+          role: ChatRole.user.wireName,
+          content: command,
+        );
+        replyId = await db.insertMessage(
+          conversationId: conversationId,
+          role: ChatRole.assistant.wireName,
+          content: reply,
+        );
+        await db.touchConversation(conversationId);
+      }
+    } catch (e) {
+      if (mounted && op == _opId) {
+        state = state.copyWith(error: 'Could not save the command: $e');
+      }
+      return true;
+    }
+    if (!mounted || op != _opId) return true;
+    state = state.copyWith(
+      conversationId: conversationId,
+      messages: [
+        ...state.messages,
+        UiMessage(
+          id: userMessageId,
+          role: ChatRole.user,
+          content: command,
+        ),
+        UiMessage(
+          id: replyId,
+          role: ChatRole.assistant,
+          content: reply,
+        ),
+      ],
+    );
+    return true;
+  }
+
+  /// Runs the built-in [memory] tool against the persistent memory store.
+  Future<String> _executeMemoryTool(Map<String, dynamic> arguments) async {
+    final settings = _ref.read(settingsProvider);
+    if (!settings.memoryEnabled || state.incognito) {
+      throw const BuiltinToolException(
+        'Persistent memory is turned off for this chat.',
+      );
+    }
+    final controller = _ref.read(assistantMemoryProvider.notifier);
+    await controller.ready;
+    final action = (arguments['action'] ?? '').toString().trim().toLowerCase();
+    final targetRaw =
+        (arguments['target'] ?? 'memory').toString().trim().toLowerCase();
+    final MemoryTarget target;
+    if (targetRaw == 'memory') {
+      target = MemoryTarget.memory;
+    } else if (targetRaw == 'user') {
+      target = MemoryTarget.user;
+    } else {
+      throw BuiltinToolException(
+        'Unknown memory target "$targetRaw". Use "memory" or "user".',
+      );
+    }
+    final content = (arguments['content'] ?? '').toString();
+    final oldText = (arguments['old_text'] ?? '').toString();
+    try {
+      switch (action) {
+        case 'view':
+          return formatMemoryBlock(controller.state);
+        case 'add':
+          await controller.addEntry(target, content);
+          break;
+        case 'patch':
+          await controller.patchEntry(target, oldText, content);
+          break;
+        case 'remove':
+          await controller.removeEntry(target, oldText);
+          break;
+        default:
+          throw BuiltinToolException(
+            'Unknown memory action "$action". Use view, add, patch, or remove.',
+          );
+      }
+    } on MemoryException catch (e) {
+      throw BuiltinToolException(e.message);
+    }
+    final memory = controller.state;
+    final isUser = target == MemoryTarget.user;
+    final used = isUser ? memory.userProfile.length : memory.memory.length;
+    final limit = isUser ? userProfileCharLimit : memoryCharLimit;
+    return 'Memory updated (${isUser ? 'user profile' : 'memory'}: '
+        '$used/$limit characters).';
   }
 
   ServerModel? _requireActiveModel() {
@@ -698,8 +1096,13 @@ class ChatController extends StateNotifier<ChatState> {
         _ref.read(systemProfilesProvider).active.prompt.trim();
     final custom = typed.isNotEmpty ? typed : activeProfile;
     final hasGenUiBlock = RegExp(r'```genui\b[\s\S]*?```').hasMatch(custom);
+    final memory = _ref.read(assistantMemoryProvider);
+    final memoryPrompt = settings.memoryEnabled && !state.incognito
+        ? buildAssistantMemoryPrompt(memory)
+        : '';
     final parts = <String>[
       if (custom.isNotEmpty) custom,
+      if (memoryPrompt.isNotEmpty) memoryPrompt,
       if (settings.genUiEnabled &&
           !hasGenUiBlock &&
           !custom.contains(genUiSystemPrompt.trim()))
@@ -778,6 +1181,7 @@ class ChatController extends StateNotifier<ChatState> {
       ...builtinTools(
         webSearchEnabled: settings.searchProvider != WebSearchProvider.off &&
             settings.webSearchAsTool,
+        memoryEnabled: settings.memoryEnabled && !state.incognito,
       ),
     ];
     if (mcpTools.isNotEmpty) {
@@ -1002,21 +1406,24 @@ class ChatController extends StateNotifier<ChatState> {
                   final result = toolCall.serverId == builtinServerId
                       ? (toolCall.toolName == 'search_chat_history'
                           ? await _searchChatHistory(toolCall.arguments)
-                          : await _ref
-                              .read(builtinToolExecutorProvider)
-                              .execute(
-                                name: toolCall.toolName,
-                                arguments: toolCall.arguments,
-                                searchProvider: settings.searchProvider,
-                                searxngUrl: settings.searxngUrl,
-                                searchApiKey: switch (settings.searchProvider) {
-                                  WebSearchProvider.tavily =>
-                                    settings.tavilyApiKey,
-                                  WebSearchProvider.brave =>
-                                    settings.braveApiKey,
-                                  _ => null,
-                                },
-                              ))
+                          : toolCall.toolName == 'memory'
+                              ? await _executeMemoryTool(toolCall.arguments)
+                              : await _ref
+                                  .read(builtinToolExecutorProvider)
+                                  .execute(
+                                    name: toolCall.toolName,
+                                    arguments: toolCall.arguments,
+                                    searchProvider: settings.searchProvider,
+                                    searxngUrl: settings.searxngUrl,
+                                    searchApiKey: switch (
+                                        settings.searchProvider) {
+                                      WebSearchProvider.tavily =>
+                                        settings.tavilyApiKey,
+                                      WebSearchProvider.brave =>
+                                        settings.braveApiKey,
+                                      _ => null,
+                                    },
+                                  ))
                       : await _ref
                           .read(mcpControllerProvider.notifier)
                           .callTool(

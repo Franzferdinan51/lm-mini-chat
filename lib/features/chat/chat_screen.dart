@@ -1071,7 +1071,7 @@ class _Composer extends StatelessWidget {
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => onSend(),
                       decoration: const InputDecoration(
-                        hintText: 'Message…',
+                        hintText: 'Message… or /help for commands',
                         filled: false,
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,

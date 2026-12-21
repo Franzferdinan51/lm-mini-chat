@@ -37,6 +37,7 @@ class SettingsState {
     this.braveApiKey,
     this.genUiEnabled = true,
     this.timeToolEnabled = true,
+    this.memoryEnabled = true,
     this.toolCallLimit = 10,
     this.favoriteModels = const {},
     this.appLockEnabled = false,
@@ -65,6 +66,10 @@ class SettingsState {
   /// Give the model the current device date/time as context by default.
   final bool timeToolEnabled;
 
+  /// Inject persistent memory and offer the memory tool. On by default;
+  /// incognito chats always skip it.
+  final bool memoryEnabled;
+
   /// Maximum tool-call rounds per reply. 0 means unlimited.
   final int toolCallLimit;
 
@@ -89,6 +94,7 @@ class SettingsState {
     bool clearBraveApiKey = false,
     bool? genUiEnabled,
     bool? timeToolEnabled,
+    bool? memoryEnabled,
     int? toolCallLimit,
     Set<String>? favoriteModels,
     bool? appLockEnabled,
@@ -106,6 +112,7 @@ class SettingsState {
       braveApiKey: clearBraveApiKey ? null : (braveApiKey ?? this.braveApiKey),
       genUiEnabled: genUiEnabled ?? this.genUiEnabled,
       timeToolEnabled: timeToolEnabled ?? this.timeToolEnabled,
+      memoryEnabled: memoryEnabled ?? this.memoryEnabled,
       toolCallLimit: toolCallLimit ?? this.toolCallLimit,
       favoriteModels: favoriteModels ?? this.favoriteModels,
       appLockEnabled: appLockEnabled ?? this.appLockEnabled,
@@ -135,6 +142,7 @@ class SettingsController extends StateNotifier<SettingsState> {
   static const _kBraveKey = 'settings.braveApiKey';
   static const _kGenUi = 'settings.genUiEnabled';
   static const _kTimeTool = 'settings.timeToolEnabled';
+  static const _kMemory = 'settings.memoryEnabled.v1';
   static const _kToolCallLimit = 'settings.toolCallLimit.v1';
   static const _kFavorites = 'settings.favoriteModels.v1';
   static const _kAppLock = 'settings.appLock.v1';
@@ -155,6 +163,7 @@ class SettingsController extends StateNotifier<SettingsState> {
       final braveKey = await _storage.read(key: _kBraveKey);
       final genUiStored = await _storage.read(key: _kGenUi);
       final timeToolStored = await _storage.read(key: _kTimeTool);
+      final memoryStored = await _storage.read(key: _kMemory);
       final toolCallLimitStored = await _storage.read(key: _kToolCallLimit);
       final favoritesStored = await _storage.read(key: _kFavorites);
       final appLockStored = await _storage.read(key: _kAppLock);
@@ -210,6 +219,9 @@ class SettingsController extends StateNotifier<SettingsState> {
       final timeTool = cur.timeToolEnabled != start.timeToolEnabled
           ? cur.timeToolEnabled
           : (timeToolStored != 'false');
+      final memory = cur.memoryEnabled != start.memoryEnabled
+          ? cur.memoryEnabled
+          : (memoryStored != 'false');
       final webSearchAsTool = cur.webSearchAsTool != start.webSearchAsTool
           ? cur.webSearchAsTool
           : (webSearchAsToolStored != 'false');
@@ -220,6 +232,7 @@ class SettingsController extends StateNotifier<SettingsState> {
       state = state.copyWith(
         genUiEnabled: genUi,
         timeToolEnabled: timeTool,
+        memoryEnabled: memory,
         toolCallLimit: toolCallLimit,
         webSearchAsTool: webSearchAsTool,
         favoriteModels:
@@ -308,6 +321,13 @@ class SettingsController extends StateNotifier<SettingsState> {
   Future<void> setTimeToolEnabled(bool enabled) async {
     state = state.copyWith(timeToolEnabled: enabled);
     await _storage.write(key: _kTimeTool, value: enabled ? 'true' : 'false');
+  }
+
+  Future<void> setMemoryEnabled(bool enabled) async {
+    state = state.copyWith(memoryEnabled: enabled);
+    try {
+      await _storage.write(key: _kMemory, value: enabled ? 'true' : 'false');
+    } catch (_) {}
   }
 
   Future<void> setToolCallLimit(int limit) async {

@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'dart:io';
 
+import 'package:lm_mini_chat/services/assistant_memory.dart';
 import 'package:lm_mini_chat/services/attachment_service.dart';
 import 'package:lm_mini_chat/services/builtin_tools.dart';
 import 'package:lm_mini_chat/services/inference_engine.dart';
@@ -1267,6 +1268,156 @@ void main() {
       expect(s().error, isNull);
       expect(s().messages.last.content, 'That expression was not valid.');
       expect(s().messages.last.toolCalls.single.failed, isTrue);
+    });
+  });
+
+  group('persistent memory and slash commands', () {
+    test('persistent memory is injected into the system prompt', () async {
+      await container
+          .read(assistantMemoryProvider.notifier)
+          .addEntry(MemoryTarget.memory, 'Prefers dark mode');
+      await container
+          .read(assistantMemoryProvider.notifier)
+          .addEntry(MemoryTarget.user, 'Name is Alex');
+
+      expect(await controller.send('hi'), isTrue);
+      final system = engine.requests.single.messages.first.content;
+      expect(system, contains('## Persistent memory'));
+      expect(system, contains('Prefers dark mode'));
+      expect(system, contains('Name is Alex'));
+      await engine.finish();
+    });
+
+    test('memory is skipped in incognito chats and when disabled', () async {
+      final memory = container.read(assistantMemoryProvider.notifier);
+      await memory.addEntry(MemoryTarget.memory, 'Private note');
+
+      controller.setIncognito(true);
+      await controller.send('incognito message');
+      final incognitoSystem = engine.requests.single.messages.first.content;
+      expect(incognitoSystem, isNot(contains('Private note')));
+      expect(incognitoSystem, isNot(contains('builtin/memory')));
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      controller.newConversation();
+      await container.read(settingsProvider.notifier).setMemoryEnabled(false);
+      await controller.send('disabled memory');
+      final disabledSystem = engine.requests.last.messages.first.content;
+      expect(disabledSystem, isNot(contains('Private note')));
+      expect(disabledSystem, isNot(contains('builtin/memory')));
+      await engine.finish();
+    });
+
+    test('the built-in memory tool can add a fact through a tool call',
+        () async {
+      expect(await controller.send('Remember that I like tea'), isTrue);
+      engine.emitContent(
+        '```mcp\n{"server":"builtin","tool":"memory","arguments":'
+        '{"action":"add","target":"memory","content":"Likes tea"}}\n```',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(engine.requests, hasLength(2));
+      expect(engine.requests.last.messages.last.content,
+          contains('Memory updated'));
+      expect(container.read(assistantMemoryProvider).memory, 'Likes tea');
+      expect(s().messages.last.toolCalls.single.toolName, 'memory');
+
+      engine.emitContent('Got it, I will remember that.');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      expect(s().messages.last.content, 'Got it, I will remember that.');
+    });
+
+    test('slash /help replies locally without calling the model', () async {
+      expect(await controller.send('/help'), isTrue);
+      expect(engine.requests, isEmpty);
+      expect(s().error, isNull);
+      expect(
+          s().messages.map((m) => m.role), [ChatRole.user, ChatRole.assistant]);
+      expect(s().messages.last.content, contains('/remember'));
+      expect(s().messages.last.content, contains('/profile'));
+      expect(s().conversationId, isNotNull);
+    });
+
+    test('/remember, /memory, and /forget manage persistent memory locally',
+        () async {
+      expect(await controller.send('/remember Likes tea'), isTrue);
+      expect(container.read(assistantMemoryProvider).memory, 'Likes tea');
+      expect(s().messages.last.content, contains('Saved to memory'));
+      expect(engine.requests, isEmpty);
+
+      await controller.send('/memory');
+      expect(s().messages.last.content, contains('Likes tea'));
+
+      await controller.send('/forget Likes tea');
+      expect(container.read(assistantMemoryProvider).memory, isEmpty);
+      expect(s().messages.last.content, contains('Removed'));
+      expect(engine.requests, isEmpty);
+    });
+
+    test('/user saves a user profile fact', () async {
+      await controller.send('/user I prefer concise answers');
+      expect(container.read(assistantMemoryProvider).userProfile,
+          'I prefer concise answers');
+      expect(s().messages.last.content, contains('Saved to user profile'));
+      expect(engine.requests, isEmpty);
+    });
+
+    test('/profile switches the active profile and current prompt', () async {
+      final profile = await container
+          .read(systemProfilesProvider.notifier)
+          .addProfile(name: 'Tutor', prompt: 'Explain step by step.');
+      await container
+          .read(systemProfilesProvider.notifier)
+          .setActive(defaultDuckBotProfileId);
+
+      await controller.send('/profile Tutor');
+      expect(container.read(systemProfilesProvider).activeId, profile.id);
+      expect(s().systemPrompt, 'Explain step by step.');
+      expect(s().messages.last.content, contains('Switched profile to Tutor'));
+      expect(engine.requests, isEmpty);
+    });
+
+    test('/usage reports context size locally and /new resets the chat',
+        () async {
+      await controller.send('/usage');
+      expect(engine.requests, isEmpty);
+      expect(s().messages.last.content, contains('Approximate context'));
+
+      expect(await controller.send('/new'), isTrue);
+      expect(s().messages, isEmpty);
+      expect(s().conversationId, isNull);
+      expect(engine.requests, isEmpty);
+    });
+
+    test('unknown slash commands stay local and point to /help', () async {
+      await controller.send('/doesnotexist');
+      expect(engine.requests, isEmpty);
+      expect(s().messages.last.content, contains('Unknown command'));
+      expect(s().messages.last.content, contains('/help'));
+    });
+
+    test('/retry regenerates the last reply without adding a user message',
+        () async {
+      await controller.send('hello');
+      engine.emitContent('first answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      expect(s().messages.map((m) => m.content), ['hello', 'first answer']);
+
+      final pending = controller.send('/retry');
+      await pumpEventQueue(times: 40);
+      expect(engine.requests, hasLength(2));
+      expect(s().messages.where((m) => m.role == ChatRole.user), hasLength(1));
+
+      engine.emitContent('second answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      expect(await pending, isTrue);
+      expect(s().messages.map((m) => m.content), ['hello', 'second answer']);
     });
   });
 }

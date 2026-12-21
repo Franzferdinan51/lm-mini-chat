@@ -303,6 +303,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       isScrollControlled: true,
       builder: (_) => const _HistorySheet(),
     );
+    // Titles and the conversation list may have changed while the sheet was
+    // open (rename / delete); refresh the recent-chats list behind it.
+    if (mounted) setState(() {});
   }
 
   void _applyGenUiPrompt(String prompt) {
@@ -423,6 +426,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           _composer.selection =
                               TextSelection.collapsed(offset: text.length);
                         },
+                        onOpenConversation: (id) => ref
+                            .read(chatControllerProvider.notifier)
+                            .loadConversation(id),
+                        onOpenHistory: _openHistory,
                       )
                     : ListView.builder(
                         controller: _scroll,
@@ -604,10 +611,14 @@ class _EmptyState extends ConsumerWidget {
   const _EmptyState({
     required this.onChooseModel,
     required this.onSuggestion,
+    required this.onOpenConversation,
+    required this.onOpenHistory,
   });
 
   final VoidCallback onChooseModel;
   final ValueChanged<String> onSuggestion;
+  final ValueChanged<int> onOpenConversation;
+  final VoidCallback onOpenHistory;
 
   static const _suggestions = <String>[
     'Explain a tricky concept simply',
@@ -717,6 +728,62 @@ class _EmptyState extends ConsumerWidget {
                     ],
                   ),
                 const SizedBox(height: 24),
+                FutureBuilder<List<Conversation>>(
+                  future: ref.watch(chatDbProvider).getConversations(limit: 5),
+                  builder: (context, snapshot) {
+                    final conversations =
+                        snapshot.data ?? const <Conversation>[];
+                    if (conversations.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    final recent =
+                        conversations.take(5).toList(growable: false);
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Recent chats',
+                                style: theme.textTheme.titleSmall,
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: onOpenHistory,
+                              child: const Text('All chats'),
+                            ),
+                          ],
+                        ),
+                        for (final conversation in recent)
+                          Card(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            clipBehavior: Clip.antiAlias,
+                            child: ListTile(
+                              dense: true,
+                              leading: const Icon(
+                                Icons.chat_bubble_outline_rounded,
+                                size: 20,
+                              ),
+                              title: Text(
+                                conversation.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(
+                                formatRelativeTime(conversation.updatedAt),
+                              ),
+                              trailing: const Icon(
+                                Icons.chevron_right_rounded,
+                              ),
+                              onTap: () => onOpenConversation(conversation.id),
+                            ),
+                          ),
+                        const SizedBox(height: 8),
+                      ],
+                    );
+                  },
+                ),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [

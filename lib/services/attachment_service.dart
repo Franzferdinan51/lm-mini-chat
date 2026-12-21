@@ -151,7 +151,7 @@ class DeviceAttachmentPicker implements AttachmentPicker {
   @override
   Future<XFile?> pickVideo() => _picker.pickVideo(
         source: ImageSource.gallery,
-        maxDuration: const Duration(minutes: 2),
+        maxDuration: const Duration(minutes: 10),
       );
 }
 
@@ -162,7 +162,7 @@ class AttachmentService {
     AttachmentPicker? picker,
     Future<Directory> Function()? directoryProvider,
     this.maxImageBytes = 8 * 1024 * 1024,
-    this.maxVideoBytes = 20 * 1024 * 1024,
+    this.maxVideoBytes = 500 * 1024 * 1024,
     this.videoFrameExtractor,
     this.videoFrameCount = 8,
   })  : _picker = picker ?? DeviceAttachmentPicker(),

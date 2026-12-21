@@ -96,6 +96,16 @@ class ChatDb extends _$ChatDb {
         .watch();
   }
 
+  Future<List<Conversation>> getConversations({int limit = 20}) {
+    return (select(conversations)
+          ..orderBy([
+            (t) => OrderingTerm.desc(t.updatedAt),
+            (t) => OrderingTerm.desc(t.id),
+          ])
+          ..limit(limit))
+        .get();
+  }
+
   Future<Conversation?> getConversation(int id) {
     return (select(conversations)..where((t) => t.id.equals(id)))
         .getSingleOrNull();

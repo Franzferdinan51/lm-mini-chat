@@ -453,6 +453,22 @@ void main() {
       );
     }
 
+    testWidgets('empty chat lists recent chats and tapping reopens one',
+        (tester) async {
+      await seed();
+      await pumpChatScreen(tester, db: db);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Recent chats'), findsOneWidget);
+      expect(find.text('Saved chat'), findsOneWidget);
+      await tester.tap(find.text('Saved chat').last);
+      await tester.pumpAndSettle();
+
+      expect(find.text('first question about widgets'), findsOneWidget);
+      expect(find.textContaining('answer about Flutter'), findsOneWidget);
+      expect(find.text('Recent chats'), findsNothing);
+    });
+
     testWidgets('history lists conversations and opens one', (tester) async {
       await seed();
       await pumpChatScreen(tester, db: db);
@@ -460,9 +476,15 @@ void main() {
       await tester.tap(find.byTooltip('History & search'));
       await tester.pumpAndSettle();
       expect(find.text('History'), findsOneWidget);
-      expect(find.text('Saved chat'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Saved chat'),
+        ),
+        findsOneWidget,
+      );
 
-      await tester.tap(find.text('Saved chat'));
+      await tester.tap(find.text('Saved chat').last);
       await tester.pumpAndSettle();
       expect(find.text('first question about widgets'), findsOneWidget);
       expect(find.textContaining('answer about Flutter'), findsOneWidget);
@@ -668,7 +690,13 @@ void main() {
       await tester.tap(find.byTooltip('History & search'));
       await settle(tester);
 
-      expect(find.text('Trip plan'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Trip plan'),
+        ),
+        findsOneWidget,
+      );
       await tester.tap(find.byTooltip('Copy as Markdown'));
       await settle(tester);
       expect(clipboard, hasLength(1));
@@ -792,7 +820,13 @@ void main() {
       await pumpChatScreen(tester, db: db);
       await tester.tap(find.byTooltip('History & search'));
       await settle(tester);
-      expect(find.text('Old title'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Old title'),
+        ),
+        findsOneWidget,
+      );
 
       await tester.tap(find.byTooltip('Rename conversation'));
       await settle(tester);
@@ -806,8 +840,20 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await settle(tester);
 
-      expect(find.text('New title'), findsOneWidget);
-      expect(find.text('Old title'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('New title'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Old title'),
+        ),
+        findsNothing,
+      );
 
       await tester.tapAt(const Offset(400, 20));
       await tester.pumpAndSettle();

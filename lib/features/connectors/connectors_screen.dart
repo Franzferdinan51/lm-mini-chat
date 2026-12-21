@@ -514,6 +514,7 @@ class _ConnectorIcon extends StatelessWidget {
   static IconData _iconFor(String key) {
     return switch (key) {
       'code' => Icons.code_rounded,
+      'model_training' => Icons.model_training_rounded,
       'notes' => Icons.sticky_note_2_rounded,
       'task' => Icons.task_alt_rounded,
       'chat' => Icons.chat_bubble_rounded,

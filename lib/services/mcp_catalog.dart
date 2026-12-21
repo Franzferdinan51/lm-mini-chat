@@ -29,6 +29,7 @@ class McpPreset {
         'atlassian',
         'figma',
         'supabase',
+        'huggingface',
       }.contains(id);
 }
 
@@ -41,6 +42,15 @@ const List<McpPreset> mcpPresets = [
     category: 'Developer',
     icon: 'code',
     tokenHint: 'GitHub personal access token or OAuth token',
+  ),
+  McpPreset(
+    id: 'huggingface',
+    name: 'Hugging Face',
+    description: 'Models, datasets, Spaces, papers, jobs and Hub search.',
+    url: 'https://huggingface.co/mcp?login',
+    category: 'AI',
+    icon: 'model_training',
+    tokenHint: 'Hugging Face access token (or use browser OAuth)',
   ),
   McpPreset(
     id: 'notion',

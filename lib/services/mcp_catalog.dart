@@ -20,6 +20,16 @@ class McpPreset {
   final String category;
   final String icon;
   final String tokenHint;
+
+  /// Whether the service supports MCP dynamic client registration, so a
+  /// one-tap browser OAuth flow works without pre-registering an app.
+  bool get supportsOAuth => const {
+        'notion',
+        'linear',
+        'atlassian',
+        'figma',
+        'supabase',
+      }.contains(id);
 }
 
 const List<McpPreset> mcpPresets = [

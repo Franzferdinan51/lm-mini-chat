@@ -14,17 +14,43 @@ class McpServerConfig {
     this.token,
     this.enabled = true,
     this.presetId,
+    this.oauthClientId,
+    this.oauthClientSecret,
+    this.oauthRefreshToken,
+    this.oauthExpiresAt,
+    this.oauthTokenEndpoint,
+    this.oauthScope,
+    this.oauthResource,
   });
 
   final String id;
   final String name;
   final String url;
 
-  /// Optional bearer token or API key (stored in secure storage with the
-  /// rest of the config; never written to the database).
+  /// Bearer access token, personal access token, or API key. After an OAuth
+  /// flow this holds the access token (refreshed automatically when expired).
   final String? token;
   final bool enabled;
   final String? presetId;
+
+  /// OAuth state persisted in secure storage with the server config.
+  final String? oauthClientId;
+  final String? oauthClientSecret;
+  final String? oauthRefreshToken;
+  final int? oauthExpiresAt;
+  final String? oauthTokenEndpoint;
+  final String? oauthScope;
+  final String? oauthResource;
+
+  bool get hasOAuth =>
+      (oauthRefreshToken != null && oauthRefreshToken!.isNotEmpty) ||
+      (oauthClientId != null && oauthClientId!.isNotEmpty);
+
+  bool get isOAuthTokenExpired {
+    final expiresAt = oauthExpiresAt;
+    if (expiresAt == null) return false;
+    return DateTime.now().millisecondsSinceEpoch >= expiresAt - 60000;
+  }
 
   McpServerConfig copyWith({
     String? name,
@@ -33,6 +59,14 @@ class McpServerConfig {
     bool clearToken = false,
     bool? enabled,
     String? presetId,
+    String? oauthClientId,
+    String? oauthClientSecret,
+    String? oauthRefreshToken,
+    int? oauthExpiresAt,
+    String? oauthTokenEndpoint,
+    String? oauthScope,
+    String? oauthResource,
+    bool clearOAuth = false,
   }) {
     return McpServerConfig(
       id: id,
@@ -41,6 +75,17 @@ class McpServerConfig {
       token: clearToken ? null : (token ?? this.token),
       enabled: enabled ?? this.enabled,
       presetId: presetId ?? this.presetId,
+      oauthClientId: clearOAuth ? null : (oauthClientId ?? this.oauthClientId),
+      oauthClientSecret:
+          clearOAuth ? null : (oauthClientSecret ?? this.oauthClientSecret),
+      oauthRefreshToken:
+          clearOAuth ? null : (oauthRefreshToken ?? this.oauthRefreshToken),
+      oauthExpiresAt:
+          clearOAuth ? null : (oauthExpiresAt ?? this.oauthExpiresAt),
+      oauthTokenEndpoint:
+          clearOAuth ? null : (oauthTokenEndpoint ?? this.oauthTokenEndpoint),
+      oauthScope: clearOAuth ? null : (oauthScope ?? this.oauthScope),
+      oauthResource: clearOAuth ? null : (oauthResource ?? this.oauthResource),
     );
   }
 
@@ -51,6 +96,14 @@ class McpServerConfig {
         if (token != null && token!.isNotEmpty) 'token': token,
         'enabled': enabled,
         if (presetId != null) 'presetId': presetId,
+        if (oauthClientId != null) 'oauthClientId': oauthClientId,
+        if (oauthClientSecret != null) 'oauthClientSecret': oauthClientSecret,
+        if (oauthRefreshToken != null) 'oauthRefreshToken': oauthRefreshToken,
+        if (oauthExpiresAt != null) 'oauthExpiresAt': oauthExpiresAt,
+        if (oauthTokenEndpoint != null)
+          'oauthTokenEndpoint': oauthTokenEndpoint,
+        if (oauthScope != null) 'oauthScope': oauthScope,
+        if (oauthResource != null) 'oauthResource': oauthResource,
       };
 
   factory McpServerConfig.fromJson(Map<String, dynamic> json) {
@@ -61,6 +114,14 @@ class McpServerConfig {
       token: json['token'] as String?,
       enabled: json['enabled'] is bool ? json['enabled'] as bool : true,
       presetId: json['presetId'] as String?,
+      oauthClientId: json['oauthClientId'] as String?,
+      oauthClientSecret: json['oauthClientSecret'] as String?,
+      oauthRefreshToken: json['oauthRefreshToken'] as String?,
+      oauthExpiresAt:
+          json['oauthExpiresAt'] is int ? json['oauthExpiresAt'] as int : null,
+      oauthTokenEndpoint: json['oauthTokenEndpoint'] as String?,
+      oauthScope: json['oauthScope'] as String?,
+      oauthResource: json['oauthResource'] as String?,
     );
   }
 }

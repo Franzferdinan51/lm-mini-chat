@@ -5,8 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../services/mcp_client.dart';
+import '../services/mcp_oauth.dart';
 
 final mcpClientProvider = Provider<McpClient>((ref) => McpClient());
+
+final mcpOAuthProvider = Provider<McpOAuthService>((ref) => McpOAuthService());
 
 final mcpControllerProvider =
     StateNotifierProvider<McpController, McpState>((ref) {
@@ -99,7 +102,10 @@ class McpController extends StateNotifier<McpState> {
     }
   }
 
-  Future<void> addServer(McpServerConfig server) async {
+  Future<McpServerConfig> addServer(
+    McpServerConfig server, {
+    bool refresh = true,
+  }) async {
     final presetId = server.presetId;
     final id = server.id.isNotEmpty
         ? server.id
@@ -113,13 +119,20 @@ class McpController extends StateNotifier<McpState> {
       token: server.token,
       enabled: server.enabled,
       presetId: server.presetId,
+      oauthClientId: server.oauthClientId,
+      oauthClientSecret: server.oauthClientSecret,
+      oauthScope: server.oauthScope,
     );
     state = state.copyWith(servers: [...state.servers, created]);
     await _persist();
-    unawaited(refreshTools(id));
+    if (refresh) unawaited(refreshTools(id));
+    return created;
   }
 
-  Future<void> updateServer(McpServerConfig server) async {
+  Future<void> updateServer(
+    McpServerConfig server, {
+    bool refresh = true,
+  }) async {
     state = state.copyWith(
       servers: [
         for (final s in state.servers)
@@ -127,7 +140,7 @@ class McpController extends StateNotifier<McpState> {
       ],
     );
     await _persist();
-    unawaited(refreshTools(server.id));
+    if (refresh) unawaited(refreshTools(server.id));
   }
 
   Future<void> removeServer(String id) async {
@@ -161,13 +174,14 @@ class McpController extends StateNotifier<McpState> {
   }
 
   Future<void> refreshTools(String id) async {
-    final server = state.servers.where((s) => s.id == id).firstOrNull;
-    if (server == null) return;
+    final initial = state.servers.where((s) => s.id == id).firstOrNull;
+    if (initial == null) return;
     state = state.copyWith(
       isLoading: true,
       errors: {...state.errors}..remove(id),
     );
     try {
+      var server = await _ensureFreshToken(initial);
       final tools = await _ref.read(mcpClientProvider).listTools(server);
       if (!mounted) return;
       state = state.copyWith(
@@ -185,15 +199,93 @@ class McpController extends StateNotifier<McpState> {
     }
   }
 
+  /// Runs the official browser OAuth flow for [id], persists the tokens in
+  /// secure storage, then discovers the connector's tools.
+  Future<void> connectOAuth(
+    String id, {
+    String? clientId,
+    String? clientSecret,
+  }) async {
+    final server = state.servers.where((s) => s.id == id).firstOrNull;
+    if (server == null) {
+      throw const McpOAuthException('That connector is no longer configured.');
+    }
+    state = state.copyWith(
+      isLoading: true,
+      errors: {...state.errors}..remove(id),
+    );
+    try {
+      final connected = await _ref.read(mcpOAuthProvider).connect(
+            server,
+            clientIdOverride: clientId,
+            clientSecretOverride: clientSecret,
+          );
+      await _replaceServer(connected);
+      if (!mounted) return;
+      state = state.copyWith(isLoading: false);
+      await refreshTools(id);
+    } catch (e) {
+      if (mounted) state = state.copyWith(isLoading: false);
+      rethrow;
+    }
+  }
+
+  Future<void> clearOAuth(String id) async {
+    final server = state.servers.where((s) => s.id == id).firstOrNull;
+    if (server == null) return;
+    await _replaceServer(
+      McpServerConfig(
+        id: server.id,
+        name: server.name,
+        url: server.url,
+        enabled: server.enabled,
+        presetId: server.presetId,
+      ),
+    );
+    if (mounted) {
+      state = state.copyWith(
+        tools: {...state.tools, id: const <McpTool>[]},
+        errors: {...state.errors}..remove(id),
+      );
+    }
+  }
+
+  Future<McpServerConfig> _ensureFreshToken(McpServerConfig server) async {
+    if (!server.hasOAuth ||
+        !server.isOAuthTokenExpired ||
+        server.oauthRefreshToken == null ||
+        server.oauthRefreshToken!.isEmpty) {
+      return server;
+    }
+    try {
+      final refreshed = await _ref.read(mcpOAuthProvider).refresh(server);
+      await _replaceServer(refreshed);
+      return refreshed;
+    } catch (_) {
+      return server;
+    }
+  }
+
+  Future<void> _replaceServer(McpServerConfig server) async {
+    state = state.copyWith(
+      servers: [
+        for (final s in state.servers)
+          if (s.id == server.id) server else s,
+      ],
+    );
+    await _persist();
+  }
+
   Future<String> callTool(
     String serverId,
     String toolName,
     Map<String, dynamic> arguments,
   ) async {
-    final server = state.servers.where((s) => s.id == serverId).firstOrNull;
+    var server = state.servers.where((s) => s.id == serverId).firstOrNull;
     if (server == null) {
       throw McpException('MCP server "$serverId" is no longer configured.');
     }
+    server = await _ensureFreshToken(server);
     return _ref.read(mcpClientProvider).callTool(server, toolName, arguments);
   }
 }

@@ -50,7 +50,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Connect GitHub'), findsOneWidget);
 
-    await tester.tap(find.text('Connect'));
+    await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
 
     final state = container.read(mcpControllerProvider);

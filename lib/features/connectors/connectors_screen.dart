@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/mcp_catalog.dart';
 import '../../services/mcp_client.dart';
+import '../../services/mcp_oauth.dart';
 import '../../state/mcp_provider.dart';
 
 class ConnectorsScreen extends ConsumerWidget {
@@ -29,6 +30,22 @@ class ConnectorsScreen extends ConsumerWidget {
       context: context,
       builder: (_) => _ServerEditDialog(preset: preset, existing: existing),
     );
+  }
+
+  Future<void> _reconnect(
+    BuildContext context,
+    WidgetRef ref,
+    McpServerConfig server,
+  ) async {
+    try {
+      await ref.read(mcpControllerProvider.notifier).connectOAuth(server.id);
+    } catch (e) {
+      if (!context.mounted) return;
+      final message = e is McpOAuthException ? e.message : '$e';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message)));
+    }
   }
 
   @override
@@ -152,6 +169,9 @@ class ConnectorsScreen extends ConsumerWidget {
                   onRefresh: () => ref
                       .read(mcpControllerProvider.notifier)
                       .refreshTools(server.id),
+                  onReconnect: server.hasOAuth
+                      ? () => _reconnect(context, ref, server)
+                      : null,
                   onEdit: () => _openEditor(context, ref, existing: server),
                   onDelete: () => _confirmDelete(context, ref, server),
                 ),
@@ -159,7 +179,8 @@ class ConnectorsScreen extends ConsumerWidget {
             ],
             _SectionTitle(
               title: 'Popular connectors',
-              subtitle: 'Tap to add — then paste an access token if asked',
+              subtitle:
+                  'Tap to connect — official browser OAuth where available',
             ),
             const SizedBox(height: 10),
             for (final preset in mcpPresets)
@@ -306,6 +327,7 @@ class _ConnectedServerCard extends StatelessWidget {
     required this.error,
     required this.onToggle,
     required this.onRefresh,
+    required this.onReconnect,
     required this.onEdit,
     required this.onDelete,
   });
@@ -315,6 +337,7 @@ class _ConnectedServerCard extends StatelessWidget {
   final String? error;
   final ValueChanged<bool> onToggle;
   final VoidCallback onRefresh;
+  final VoidCallback? onReconnect;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
 
@@ -353,11 +376,38 @@ class _ConnectedServerCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        server.name,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              server.name,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (server.hasOAuth) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.primaryContainer,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                'OAuth',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: scheme.onPrimaryContainer,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                       Text(
                         server.url,
@@ -375,11 +425,17 @@ class _ConnectedServerCard extends StatelessWidget {
                   tooltip: 'Connector actions',
                   onSelected: (value) {
                     if (value == 'edit') onEdit();
+                    if (value == 'reconnect') onReconnect?.call();
                     if (value == 'delete') onDelete();
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'edit', child: Text('Edit')),
-                    PopupMenuItem(value: 'delete', child: Text('Remove')),
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                    if (onReconnect != null)
+                      const PopupMenuItem(
+                        value: 'reconnect',
+                        child: Text('Reconnect OAuth'),
+                      ),
+                    const PopupMenuItem(value: 'delete', child: Text('Remove')),
                   ],
                 ),
               ],
@@ -405,6 +461,12 @@ class _ConnectedServerCard extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (onReconnect != null)
+                  TextButton.icon(
+                    onPressed: onReconnect,
+                    icon: const Icon(Icons.login_rounded, size: 16),
+                    label: const Text('Reconnect'),
+                  ),
                 TextButton.icon(
                   onPressed: onRefresh,
                   icon: const Icon(Icons.refresh_rounded, size: 16),
@@ -497,8 +559,12 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
   late final TextEditingController _name;
   late final TextEditingController _url;
   late final TextEditingController _token;
+  late final TextEditingController _clientId;
+  late final TextEditingController _clientSecret;
   late bool _enabled;
   bool _showToken = false;
+  bool _showSecret = false;
+  bool _connecting = false;
   String? _error;
 
   @override
@@ -509,6 +575,9 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
     _name = TextEditingController(text: existing?.name ?? preset?.name ?? '');
     _url = TextEditingController(text: existing?.url ?? preset?.url ?? '');
     _token = TextEditingController(text: existing?.token ?? '');
+    _clientId = TextEditingController(text: existing?.oauthClientId ?? '');
+    _clientSecret =
+        TextEditingController(text: existing?.oauthClientSecret ?? '');
     _enabled = existing?.enabled ?? true;
   }
 
@@ -517,35 +586,55 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
     _name.dispose();
     _url.dispose();
     _token.dispose();
+    _clientId.dispose();
+    _clientSecret.dispose();
     super.dispose();
   }
 
-  Future<void> _save() async {
+  bool get _autoOAuth =>
+      widget.preset?.supportsOAuth ?? widget.existing?.hasOAuth ?? true;
+
+  bool get _canOAuth => _autoOAuth || _clientId.text.trim().isNotEmpty;
+
+  bool _validate() {
     final name = _name.text.trim();
     final url = _url.text.trim();
     final uri = Uri.tryParse(url);
     if (name.isEmpty) {
       setState(() => _error = 'Give this connector a name.');
-      return;
+      return false;
     }
     if (uri == null ||
         !uri.hasScheme ||
         (uri.scheme != 'http' && uri.scheme != 'https') ||
         uri.host.isEmpty) {
       setState(() => _error = 'Enter a full http(s) MCP server URL.');
-      return;
+      return false;
     }
+    return true;
+  }
+
+  Future<void> _save() async {
+    if (!_validate()) return;
     final controller = ref.read(mcpControllerProvider.notifier);
     final existing = widget.existing;
+    final name = _name.text.trim();
+    final url = _url.text.trim();
     final token = _token.text.trim();
+    final clientId = _clientId.text.trim();
+    final clientSecret = _clientSecret.text.trim();
     if (existing != null) {
+      final tokenChanged = token.isNotEmpty && token != (existing.token ?? '');
       await controller.updateServer(
         existing.copyWith(
           name: name,
           url: url,
           token: token.isEmpty ? null : token,
-          clearToken: token.isEmpty,
+          clearToken: token.isEmpty && !existing.hasOAuth,
           enabled: _enabled,
+          oauthClientId: clientId.isEmpty ? null : clientId,
+          oauthClientSecret: clientSecret.isEmpty ? null : clientSecret,
+          clearOAuth: tokenChanged,
         ),
       );
     } else {
@@ -557,10 +646,71 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
           token: token.isEmpty ? null : token,
           enabled: _enabled,
           presetId: widget.preset?.id,
+          oauthClientId: clientId.isEmpty ? null : clientId,
+          oauthClientSecret: clientSecret.isEmpty ? null : clientSecret,
         ),
       );
     }
     if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _connectOAuth() async {
+    if (!_validate()) return;
+    setState(() {
+      _connecting = true;
+      _error = null;
+    });
+    final controller = ref.read(mcpControllerProvider.notifier);
+    final existing = widget.existing;
+    final name = _name.text.trim();
+    final url = _url.text.trim();
+    final token = _token.text.trim();
+    final clientId = _clientId.text.trim();
+    final clientSecret = _clientSecret.text.trim();
+    McpServerConfig target;
+    try {
+      if (existing != null) {
+        final tokenChanged =
+            token.isNotEmpty && token != (existing.token ?? '');
+        target = existing.copyWith(
+          name: name,
+          url: url,
+          enabled: _enabled,
+          token: token.isEmpty ? null : token,
+          clearToken: token.isEmpty && !existing.hasOAuth,
+          oauthClientId: clientId.isEmpty ? null : clientId,
+          oauthClientSecret: clientSecret.isEmpty ? null : clientSecret,
+          clearOAuth: tokenChanged,
+        );
+        await controller.updateServer(target, refresh: false);
+      } else {
+        target = await controller.addServer(
+          McpServerConfig(
+            id: '',
+            name: name,
+            url: url,
+            token: token.isEmpty ? null : token,
+            enabled: _enabled,
+            presetId: widget.preset?.id,
+            oauthClientId: clientId.isEmpty ? null : clientId,
+            oauthClientSecret: clientSecret.isEmpty ? null : clientSecret,
+          ),
+          refresh: false,
+        );
+      }
+      await controller.connectOAuth(
+        target.id,
+        clientId: clientId.isEmpty ? null : clientId,
+        clientSecret: clientSecret.isEmpty ? null : clientSecret,
+      );
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _connecting = false;
+        _error = e is McpOAuthException ? e.message : '$e';
+      });
+    }
   }
 
   @override
@@ -568,6 +718,8 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
     final preset = widget.preset;
     final existing = widget.existing;
     final theme = Theme.of(context);
+    final canOAuth = _canOAuth && !_connecting;
+    final isReconnect = existing?.hasOAuth ?? false;
     return AlertDialog(
       title: Text(
         existing != null
@@ -585,6 +737,46 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
               Text(
                 preset.description,
                 style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_autoOAuth) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primaryContainer
+                      .withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.verified_user_rounded,
+                      size: 20,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Official OAuth: sign in on '
+                        '${preset?.name ?? 'the service'}\'s website in '
+                        'your browser. This app never sees your password.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ] else ...[
+              Text(
+                'Automatic OAuth isn\'t available for this connector. Use a '
+                'personal access token, or add your own OAuth client ID under '
+                'Advanced.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
               const SizedBox(height: 12),
             ],
@@ -614,9 +806,14 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
               obscureText: !_showToken,
               autocorrect: false,
               enableSuggestions: false,
+              onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
-                labelText: 'Access token / API key (optional)',
-                helperText: preset?.tokenHint,
+                labelText: _autoOAuth
+                    ? 'Personal access token (optional)'
+                    : 'Access token / API key',
+                helperText: _autoOAuth
+                    ? 'Only needed if you prefer a token instead of browser sign-in.'
+                    : preset?.tokenHint,
                 helperMaxLines: 3,
                 prefixIcon: const Icon(Icons.key_rounded),
                 suffixIcon: IconButton(
@@ -628,6 +825,64 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
                         : Icons.visibility_rounded,
                   ),
                 ),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Theme(
+              data: theme.copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(top: 8),
+                title: const Text('Advanced OAuth client'),
+                subtitle: const Text(
+                  'Only if you registered your own OAuth app with this service.',
+                  style: TextStyle(fontSize: 12),
+                ),
+                children: [
+                  TextField(
+                    controller: _clientId,
+                    autocorrect: false,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                      labelText: 'OAuth client ID (optional)',
+                      prefixIcon: Icon(Icons.app_registration_rounded),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _clientSecret,
+                    obscureText: !_showSecret,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: InputDecoration(
+                      labelText: 'OAuth client secret (optional)',
+                      prefixIcon: const Icon(Icons.lock_outline_rounded),
+                      suffixIcon: IconButton(
+                        tooltip: _showSecret ? 'Hide secret' : 'Show secret',
+                        onPressed: () =>
+                            setState(() => _showSecret = !_showSecret),
+                        icon: Icon(
+                          _showSecret
+                              ? Icons.visibility_off_rounded
+                              : Icons.visibility_rounded,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Redirect URI to register: '
+                      '${McpOAuthService.redirectUri}\n'
+                      'Supports MCP OAuth discovery, dynamic client '
+                      'registration, PKCE, and refresh tokens.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
             if (existing != null) ...[
@@ -650,9 +905,8 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
             ],
             const SizedBox(height: 8),
             Text(
-              'The token is stored in the device keychain and sent only to '
-              'this MCP server. OAuth-only services may need an access token '
-              'from their developer settings.',
+              'Credentials are stored in the device keychain. OAuth tokens stay '
+              'on this device and are refreshed automatically.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -662,13 +916,32 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: _connecting ? null : () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),
-        FilledButton(
-          onPressed: _save,
-          child: Text(existing != null ? 'Save' : 'Connect'),
-        ),
+        if (_autoOAuth || _canOAuth)
+          FilledButton.icon(
+            onPressed: canOAuth ? _connectOAuth : null,
+            icon: _connecting
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.login_rounded, size: 18),
+            label: Text(
+              _connecting
+                  ? 'Connecting…'
+                  : isReconnect
+                      ? 'Reconnect with OAuth'
+                      : 'Connect with OAuth',
+            ),
+          ),
+        if (_canOAuth || !_autoOAuth)
+          TextButton(
+            onPressed: _connecting ? null : _save,
+            child: Text(_autoOAuth ? 'Save token' : 'Save'),
+          ),
       ],
     );
   }

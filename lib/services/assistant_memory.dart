@@ -55,23 +55,23 @@ class AssistantMemory {
 
 /// A memory view formatted for the model (and for local /memory replies).
 String formatMemoryBlock(AssistantMemory memory) {
-  final buffer = StringBuffer();
+  final sections = <String>[];
   if (memory.memory.trim().isNotEmpty) {
-    buffer.writeln(
-      'MEMORY (your notes) [${memory.memory.length}/$memoryCharLimit chars]',
+    sections.add(
+      '**MEMORY (your notes)** '
+      '[${memory.memory.length}/$memoryCharLimit chars]\n\n'
+      '${memory.memory.trim()}',
     );
-    buffer.writeln(memory.memory.trim());
   }
   if (memory.userProfile.trim().isNotEmpty) {
-    if (buffer.isNotEmpty) buffer.writeln();
-    buffer.writeln(
-      'USER PROFILE (who the user is) '
-      '[${memory.userProfile.length}/$userProfileCharLimit chars]',
+    sections.add(
+      '**USER PROFILE (who the user is)** '
+      '[${memory.userProfile.length}/$userProfileCharLimit chars]\n\n'
+      '${memory.userProfile.trim()}',
     );
-    buffer.writeln(memory.userProfile.trim());
   }
-  if (buffer.isEmpty) return 'Persistent memory is empty.';
-  return buffer.toString().trim();
+  if (sections.isEmpty) return 'Persistent memory is empty.';
+  return sections.join('\n\n');
 }
 
 /// Prompt block injected into the system prompt. Returns an empty string

@@ -696,16 +696,17 @@ class ChatController extends StateNotifier<ChatState> {
   // -------------------------------------------------------------------------
 
   static const String _slashHelp = '''Available commands:
-/help — show this list
-/new — start a fresh chat (also /reset)
-/retry — regenerate the last reply
-/model [name] — show the active model or switch to a matching one
-/profile [name] — show profiles or switch the active system prompt
-/usage — show this chat's approximate context size
-/memory — show persistent memory and user profile
-/remember <fact> — save a durable fact to memory
-/forget <text> — remove the memory entry containing that text
-/user <fact> — save a fact about you to the user profile
+
+- /help — show this list
+- /new — start a fresh chat (also /reset)
+- /retry — regenerate the last reply
+- /model [name] — show the active model or switch to a matching one
+- /profile [name] — show profiles or switch the active system prompt
+- /usage — show this chat's approximate context size
+- /memory — show persistent memory and user profile
+- /remember <fact> — save a durable fact to memory
+- /forget <text> — remove the memory entry containing that text
+- /user <fact> — save a fact about you to the user profile
 
 Commands run on this device only.''';
 
@@ -774,14 +775,14 @@ Commands run on this device only.''';
       }
       final lines = models.models
           .take(25)
-          .map((m) => '• ${m.id}${m.id == active?.id ? ' (active)' : ''}')
+          .map((m) => '- ${m.id}${m.id == active?.id ? ' (active)' : ''}')
           .join('\n');
       final more = models.models.length > 25
-          ? '\n…and ${models.models.length - 25} more.'
+          ? '\n\n…and ${models.models.length - 25} more.'
           : '';
       return _replyLocally(
         command,
-        'Active model: ${active?.id ?? 'none'}\n\nAvailable models:\n'
+        'Active model: ${active?.id ?? 'none'}\n\nAvailable models:\n\n'
         '$lines$more\n\nUse /model <name> to switch.',
       );
     }
@@ -820,7 +821,7 @@ Commands run on this device only.''';
     if (args.isEmpty) {
       final lines = profiles.profiles
           .map((p) =>
-              '• ${p.name}${p.id == profiles.activeId ? ' (active)' : ''}')
+              '- ${p.name}${p.id == profiles.activeId ? ' (active)' : ''}')
           .join('\n');
       return _replyLocally(
         command,
@@ -865,11 +866,11 @@ Commands run on this device only.''';
     final active = _ref.read(serverModelsProvider).activeModel;
     return _replyLocally(
       command,
-      'Model: ${active?.id ?? 'none'}\n'
-      'Messages: ${messages.length}\n'
-      'Approximate context: $totalChars characters (~$approxTokens tokens)\n'
-      'System prompt/photos/attachments are estimated separately by the server. '
-      'This is an estimate, not the server tokenizer.',
+      '- Model: ${active?.id ?? 'none'}\n'
+      '- Messages: ${messages.length}\n'
+      '- Approximate context: $totalChars characters (~$approxTokens tokens)\n\n'
+      'System prompt, photos and attachments are estimated separately by the '
+      'server. This is an estimate, not the server tokenizer.',
     );
   }
 
@@ -887,7 +888,7 @@ Commands run on this device only.''';
     if (args.isEmpty) {
       return _replyLocally(
         command,
-        'Usage: /remember <fact to keep across chats>\n'
+        'Usage: /remember <fact to keep across chats>\n\n'
         'Use /user <fact> to save something about yourself.',
       );
     }
@@ -915,7 +916,7 @@ Commands run on this device only.''';
     if (args.isEmpty) {
       return _replyLocally(
         command,
-        'Usage: /forget <text in a memory entry to remove>\n'
+        'Usage: /forget <text in a memory entry to remove>\n\n'
         'Use /memory to see what is saved.',
       );
     }

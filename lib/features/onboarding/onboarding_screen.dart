@@ -250,46 +250,69 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              return SingleChildScrollView(
-                keyboardDismissBehavior:
-                    ScrollViewKeyboardDismissBehavior.onDrag,
-                padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 620),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _OnboardingTopBar(
-                          replay: widget.replay,
-                          onClose: () => Navigator.of(context).maybePop(),
-                        ),
-                        const SizedBox(height: 14),
-                        _StepProgress(step: _step, count: _stepCount),
-                        const SizedBox(height: 16),
-                        AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 180),
-                          child: KeyedSubtree(
-                            key: ValueKey<int>(_step),
-                            child: _buildStepBody(
-                              theme: theme,
-                              scheme: scheme,
-                              settings: settings,
-                              modelsState: modelsState,
-                              profiles: profiles,
+          child: Column(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 620),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _OnboardingTopBar(
+                            replay: widget.replay,
+                            onClose: () => Navigator.of(context).maybePop(),
+                          ),
+                          const SizedBox(height: 14),
+                          _StepProgress(step: _step, count: _stepCount),
+                          const SizedBox(height: 16),
+                          AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 180),
+                            child: KeyedSubtree(
+                              key: ValueKey<int>(_step),
+                              child: _buildStepBody(
+                                theme: theme,
+                                scheme: scheme,
+                                settings: settings,
+                                modelsState: modelsState,
+                                profiles: profiles,
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 18),
-                        _buildActions(),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              );
-            },
+              ),
+              // Keep navigation pinned so long model lists can scroll under it.
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: scheme.surface.withValues(alpha: 0.92),
+                  border: Border(
+                    top: BorderSide(
+                      color: scheme.outlineVariant.withValues(alpha: 0.5),
+                    ),
+                  ),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 620),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
+                        child: _buildActions(),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -686,7 +709,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     SettingsState settings,
     ServerModelsState modelsState,
   ) {
-    final models = modelsState.models;
+    // Embedding models can't hold a conversation; keep them out of onboarding.
+    final models = modelsState.models
+        .where((m) => !m.id.toLowerCase().contains('embed'))
+        .toList(growable: false);
     final activeId = modelsState.activeModelId;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

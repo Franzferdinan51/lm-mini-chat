@@ -37,6 +37,7 @@ class _OnboardingModels extends FakeModelsController {
           initial: const ServerModelsState(models: [
             ServerModel(id: 'qwen-test'),
             ServerModel(id: 'muse-test'),
+            ServerModel(id: 'text-embedding-test'),
           ]),
         );
 
@@ -47,6 +48,7 @@ class _OnboardingModels extends FakeModelsController {
       models: const [
         ServerModel(id: 'qwen-test'),
         ServerModel(id: 'muse-test'),
+        ServerModel(id: 'text-embedding-test'),
       ],
       activeModelId: 'qwen-test',
       isLoading: false,
@@ -116,6 +118,8 @@ void main() {
     expect(find.text('Pick a model'), findsOneWidget);
     expect(find.text('qwen-test'), findsOneWidget);
     expect(find.text('muse-test'), findsOneWidget);
+    // Embedding models are not offered as chat choices in onboarding.
+    expect(find.text('text-embedding-test'), findsNothing);
 
     await tester.tap(find.text('muse-test'));
     await tester.pumpAndSettle();

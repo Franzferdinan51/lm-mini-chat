@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 
 /// LM Mini Chat's visual identity: rounded Material 3 surfaces over a soft
@@ -238,6 +238,67 @@ class AppTheme {
     );
   }
 
+  // flutter_markdown still accepts the legacy ThemeData type. Build the same
+  // base styles from the standalone Material theme instead of crossing types.
+  static MarkdownStyleSheet _markdownBase(ThemeData theme) {
+    final body = theme.textTheme.bodyMedium!;
+    return MarkdownStyleSheet(
+      a: const TextStyle(color: Colors.blue),
+      p: body,
+      pPadding: EdgeInsets.zero,
+      code: body.copyWith(
+        backgroundColor: theme.cardTheme.color,
+        fontFamily: 'monospace',
+        fontSize: body.fontSize! * 0.85,
+      ),
+      h1: theme.textTheme.headlineSmall,
+      h1Padding: EdgeInsets.zero,
+      h2: theme.textTheme.titleLarge,
+      h2Padding: EdgeInsets.zero,
+      h3: theme.textTheme.titleMedium,
+      h3Padding: EdgeInsets.zero,
+      h4: theme.textTheme.bodyLarge,
+      h4Padding: EdgeInsets.zero,
+      h5: theme.textTheme.bodyLarge,
+      h5Padding: EdgeInsets.zero,
+      h6: theme.textTheme.bodyLarge,
+      h6Padding: EdgeInsets.zero,
+      em: const TextStyle(fontStyle: FontStyle.italic),
+      strong: const TextStyle(fontWeight: FontWeight.bold),
+      del: const TextStyle(decoration: TextDecoration.lineThrough),
+      blockquote: body,
+      img: body,
+      checkbox: body.copyWith(color: theme.primaryColor),
+      blockSpacing: 8.0,
+      listIndent: 24.0,
+      listBullet: body,
+      listBulletPadding: const EdgeInsets.only(right: 4),
+      tableHead: const TextStyle(fontWeight: FontWeight.w600),
+      tableBody: body,
+      tableHeadAlign: TextAlign.center,
+      tablePadding: const EdgeInsets.only(bottom: 4.0),
+      tableBorder: TableBorder.all(color: theme.dividerColor),
+      tableColumnWidth: const FlexColumnWidth(),
+      tableCellsPadding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      tableCellsDecoration: const BoxDecoration(),
+      blockquotePadding: const EdgeInsets.all(8.0),
+      blockquoteDecoration: BoxDecoration(
+        color: Colors.blue.shade100,
+        borderRadius: BorderRadius.circular(2.0),
+      ),
+      codeblockPadding: const EdgeInsets.all(8.0),
+      codeblockDecoration: BoxDecoration(
+        color: theme.cardTheme.color ?? theme.cardColor,
+        borderRadius: BorderRadius.circular(2.0),
+      ),
+      horizontalRuleDecoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(width: 5.0, color: theme.dividerColor),
+        ),
+      ),
+    );
+  }
+
   /// Markdown styling that follows the app theme: generous line height,
   /// accent-colored links and bullets, tinted inline code, and code blocks
   /// that sit on a gently outlined, rounded surface.
@@ -245,7 +306,7 @@ class AppTheme {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
-    final base = MarkdownStyleSheet.fromTheme(theme);
+    final base = _markdownBase(theme);
     final codeBackground = scheme.surfaceContainerHighest;
     final codeForeground = dark ? scheme.primary : scheme.onSurface;
 

@@ -17,14 +17,33 @@ class ExtractedDocument {
 /// unzipped and its word/document.xml text runs are collected; plain text
 /// formats are read directly.
 class DocumentService {
+  /// File-picker filter shared by every platform. iOS ignores `extensions`
+  /// and requires `uniformTypeIdentifiers`; Android needs MIME types or
+  /// extensions. Supplying all three keeps the picker usable on both.
+  static const XTypeGroup documentTypeGroup = XTypeGroup(
+    label: 'Documents',
+    extensions: ['pdf', 'docx', 'txt', 'md', 'csv', 'json', 'log'],
+    mimeTypes: [
+      'application/pdf',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'text/plain',
+      'text/markdown',
+      'text/csv',
+      'application/json',
+    ],
+    uniformTypeIdentifiers: [
+      'com.adobe.pdf',
+      'org.openxmlformats.wordprocessingml.document',
+      'public.plain-text',
+      'public.utf8-plain-text',
+      'public.json',
+      'net.daringfireball.markdown',
+    ],
+  );
+
   Future<ExtractedDocument?> pickAndExtract() async {
     final picked = await openFile(
-      acceptedTypeGroups: const [
-        XTypeGroup(
-          label: 'Documents',
-          extensions: ['pdf', 'docx', 'txt', 'md', 'csv', 'json', 'log'],
-        ),
-      ],
+      acceptedTypeGroups: const [documentTypeGroup],
     );
     if (picked == null) return null;
     final path = picked.path;

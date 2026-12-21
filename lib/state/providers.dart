@@ -276,7 +276,7 @@ final webSearchServiceProvider = Provider<WebSearchService>((ref) {
 
 final attachmentServiceProvider = Provider<AttachmentService>((ref) {
   return AttachmentService(
-    videoThumbnailer: deviceVideoThumbnail,
+    videoFrameExtractor: deviceVideoFrames,
   );
 });
 

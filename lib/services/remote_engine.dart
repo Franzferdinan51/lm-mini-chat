@@ -1,3 +1,4 @@
+import 'video_thumbnailer.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -267,28 +268,55 @@ class RemoteEngine implements InferenceEngine {
         if (attachment.kind == AttachmentKind.video) {
           // LM Studio and most OpenAI-compatible servers only accept 'text'
           // and 'image_url' content parts; a 'video_url' part is rejected
-          // with HTTP 400. Send a text description plus the extracted first
-          // frame (image_url) instead — a compatible preview of the video.
+          // with HTTP 400. Send frames sampled across the video as multiple
+          // image_url parts (chronological order) so vision models can
+          // actually "watch" it.
           final label = attachment.name.isEmpty ? 'video' : attachment.name;
-          parts.add({
-            'type': 'text',
-            'text': '[Video attached: $label — sent as a single preview frame '
-                'because this server does not accept video input.]',
-          });
-          final thumbPath = attachment.thumbnailPath;
-          if (thumbPath != null && thumbPath.isNotEmpty) {
-            final thumb = File(thumbPath);
-            final List<int> thumbBytes;
+          final candidateFrames = <String>[
+            ...attachment.framePaths,
+            if (attachment.thumbnailPath != null &&
+                attachment.thumbnailPath!.isNotEmpty &&
+                !attachment.framePaths.contains(attachment.thumbnailPath))
+              attachment.thumbnailPath!,
+          ];
+          final frameBytes = <List<int>>[];
+          for (final path in candidateFrames) {
+            final frame = File(path);
             try {
-              if (!await thumb.exists()) continue;
-              thumbBytes = await thumb.readAsBytes();
+              if (!await frame.exists()) continue;
+              frameBytes.add(await frame.readAsBytes());
             } on FileSystemException {
               continue;
             }
+          }
+          if (frameBytes.isEmpty &&
+              attachment.framePaths.isEmpty &&
+              attachment.thumbnailPath == null) {
+            // Older saved video messages have no stored frames yet: extract
+            // them on demand so they start working without re-picking.
+            try {
+              frameBytes.addAll(
+                await deviceVideoFrames(attachment.path, maxFrames: 8),
+              );
+            } catch (_) {
+              // Fall back to the text-only video note below.
+            }
+          }
+          final count = frameBytes.length;
+          parts.add({
+            'type': 'text',
+            'text': count == 0
+                ? '[Video attached: $label — video preview frames are '
+                    'unavailable on this device; no frames could be sent.]'
+                : '[Video attached: $label — $count frames sampled in '
+                    'chronological order from the video; treat them as frames '
+                    'of one video, not separate images.]',
+          });
+          for (final bytes in frameBytes) {
             parts.add({
               'type': 'image_url',
               'image_url': {
-                'url': 'data:image/jpeg;base64,${base64Encode(thumbBytes)}',
+                'url': 'data:image/jpeg;base64,${base64Encode(bytes)}',
               },
             });
           }

@@ -2,7 +2,6 @@ package com.lmminichat.lm_mini_chat
 
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
-import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -15,7 +14,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
-                if (call.method != "thumbnail") {
+                if (call.method != "frames" && call.method != "thumbnail") {
                     result.notImplemented()
                     return@setMethodCallHandler
                 }
@@ -24,31 +23,43 @@ class MainActivity : FlutterActivity() {
                     result.error("bad_args", "Missing video path", null)
                     return@setMethodCallHandler
                 }
-                val maxWidth = call.argument<Int>("maxWidth") ?: 1024
+                val maxFrames = (call.argument<Int>("maxFrames") ?: 8).coerceIn(1, 32)
+                val maxWidth = call.argument<Int>("maxWidth") ?: 768
                 Thread {
                     val retriever = MediaMetadataRetriever()
                     try {
                         retriever.setDataSource(path)
-                        val frame: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                            retriever.getScaledFrameAtTime(
-                                0,
-                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                                maxWidth,
-                                (maxWidth * 3) / 4
-                            )
-                        } else {
-                            retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        val durationMs = retriever
+                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull() ?: 0L
+                        val frames = ArrayList<ByteArray>()
+                        val count = if (call.method == "thumbnail") 1 else maxFrames
+                        for (i in 0 until count) {
+                            val frac = if (count <= 1) 0.0 else i.toDouble() / (count - 1).toDouble()
+                            val timeMs = if (durationMs > 0) {
+                                val t = (durationMs * frac).toLong()
+                                t.coerceAtMost(maxOf(durationMs - 100, 0L))
+                            } else 0L
+                            val frame = retriever.getFrameAtTime(
+                                timeMs * 1000,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                            ) ?: continue
+                            val scaled = if (frame.width > maxWidth && frame.width > 0) {
+                                val h = (frame.height.toLong() * maxWidth / frame.width)
+                                    .toInt().coerceAtLeast(1)
+                                Bitmap.createScaledBitmap(frame, maxWidth, h, true)
+                            } else frame
+                            val out = ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                            frames.add(out.toByteArray())
                         }
-                        if (frame == null) {
+                        if (frames.isEmpty()) {
                             runOnUiThread {
-                                result.error("no_frame", "No video frame found", null)
+                                result.error("no_frame", "No video frames found", null)
                             }
-                            return@Thread
+                        } else {
+                            runOnUiThread { result.success(frames) }
                         }
-                        val out = ByteArrayOutputStream()
-                        frame.compress(Bitmap.CompressFormat.JPEG, 80, out)
-                        val bytes = out.toByteArray()
-                        runOnUiThread { result.success(bytes) }
                     } catch (e: Exception) {
                         runOnUiThread {
                             result.error("thumbnail_failed", e.message, null)

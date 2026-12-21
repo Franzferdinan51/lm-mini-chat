@@ -17,8 +17,11 @@ class AttachmentException implements Exception {
   String toString() => message;
 }
 
-/// Extracts a JPEG/PNG preview frame from a video file.
-typedef VideoThumbnailer = Future<Uint8List?> Function(String videoPath);
+/// Extracts JPEG preview frames sampled from a video file.
+typedef VideoFrameExtractor = Future<List<Uint8List>> Function(
+  String videoPath, {
+  int maxFrames,
+});
 
 /// What kind of media is attached to a user message.
 enum AttachmentKind { image, video }
@@ -33,6 +36,7 @@ class ChatAttachment {
     required this.mimeType,
     this.name = '',
     this.thumbnailPath,
+    this.framePaths = const [],
   });
 
   final String path;
@@ -40,10 +44,14 @@ class ChatAttachment {
   final String mimeType;
   final String name;
 
-  /// For videos, path to a locally generated preview frame (JPEG/PNG).
-  /// Servers like LM Studio accept `image_url`, not `video_url`, so the
-  /// preview frame is what actually reaches the model.
+  /// For videos, path to the first locally generated preview frame (used as
+  /// the UI thumbnail). Servers like LM Studio accept `image_url`, not
+  /// `video_url`, so frames are what actually reach the model.
   final String? thumbnailPath;
+
+  /// For videos, paths to frames sampled across the whole video. They are
+  /// sent to the model as multiple `image_url` parts in chronological order.
+  final List<String> framePaths;
 
   bool get isImage => kind == AttachmentKind.image;
   bool get isVideo => kind == AttachmentKind.video;
@@ -54,6 +62,7 @@ class ChatAttachment {
         'mime': mimeType,
         'name': name,
         if (thumbnailPath != null) 'thumbnail': thumbnailPath,
+        if (framePaths.isNotEmpty) 'frames': framePaths,
       };
 
   static ChatAttachment? fromJson(Object? raw) {
@@ -66,6 +75,13 @@ class ChatAttachment {
     );
     final mime = raw['mime'];
     final thumb = raw['thumbnail'];
+    final rawFrames = raw['frames'];
+    final frames = rawFrames is List
+        ? rawFrames
+            .whereType<String>()
+            .where((f) => f.trim().isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
     return ChatAttachment(
       path: path,
       kind: kind,
@@ -74,6 +90,7 @@ class ChatAttachment {
           : AttachmentService.mimeForPath(path),
       name: raw['name'] is String ? raw['name'] as String : p.basename(path),
       thumbnailPath: thumb is String && thumb.trim().isNotEmpty ? thumb : null,
+      framePaths: frames,
     );
   }
 
@@ -146,7 +163,8 @@ class AttachmentService {
     Future<Directory> Function()? directoryProvider,
     this.maxImageBytes = 8 * 1024 * 1024,
     this.maxVideoBytes = 20 * 1024 * 1024,
-    this.videoThumbnailer,
+    this.videoFrameExtractor,
+    this.videoFrameCount = 8,
   })  : _picker = picker ?? DeviceAttachmentPicker(),
         _directoryProvider =
             directoryProvider ?? getApplicationDocumentsDirectory;
@@ -154,9 +172,13 @@ class AttachmentService {
   final AttachmentPicker _picker;
   final Future<Directory> Function() _directoryProvider;
 
-  /// Optional: generates a first-frame preview for picked videos. Injected
-  /// so tests don't hit a platform channel.
-  final VideoThumbnailer? videoThumbnailer;
+  /// Optional: samples frames from picked videos. Injected so tests don't
+  /// hit a platform channel.
+  final VideoFrameExtractor? videoFrameExtractor;
+
+  /// How many frames to sample across a picked video (first frame doubles as
+  /// the UI thumbnail).
+  final int videoFrameCount;
 
   /// Size limits keep the base64 request body (about 1.37x the file) within
   /// memory limits and sane server payload sizes. Configurable for tests.
@@ -241,17 +263,25 @@ class AttachmentService {
     await source.copy(dest);
 
     String? thumbnailPath;
-    if (kind == AttachmentKind.video && videoThumbnailer != null) {
+    final framePaths = <String>[];
+    if (kind == AttachmentKind.video && videoFrameExtractor != null) {
       try {
-        final bytes = await videoThumbnailer!(source.path);
-        if (bytes != null && bytes.isNotEmpty) {
-          final thumbDest = p.join(dir.path, '${const Uuid().v4()}_thumb.jpg');
-          await File(thumbDest).writeAsBytes(bytes);
-          thumbnailPath = thumbDest;
+        final frames = await videoFrameExtractor!(
+          source.path,
+          maxFrames: videoFrameCount,
+        );
+        for (var i = 0; i < frames.length; i++) {
+          final bytes = frames[i];
+          if (bytes.isEmpty) continue;
+          final frameDest =
+              p.join(dir.path, '${const Uuid().v4()}_frame$i.jpg');
+          await File(frameDest).writeAsBytes(bytes);
+          framePaths.add(frameDest);
         }
+        if (framePaths.isNotEmpty) thumbnailPath = framePaths.first;
       } catch (_) {
-        // A missing preview frame is non-fatal: the request falls back to a
-        // text description of the video instead of failing.
+        // Missing frames are non-fatal: the request falls back to a text
+        // description of the video instead of failing.
       }
     }
 
@@ -261,6 +291,7 @@ class AttachmentService {
       mimeType: mime,
       name: originalName,
       thumbnailPath: thumbnailPath,
+      framePaths: framePaths,
     );
   }
 
@@ -279,10 +310,15 @@ class AttachmentService {
     } catch (_) {
       // Leaving an orphan file is harmless.
     }
-    final thumb = attachment.thumbnailPath;
-    if (thumb != null && thumb.isNotEmpty) {
+    final generated = <String>{
+      if (attachment.thumbnailPath != null &&
+          attachment.thumbnailPath!.isNotEmpty)
+        attachment.thumbnailPath!,
+      ...attachment.framePaths,
+    };
+    for (final path in generated) {
       try {
-        final file = File(thumb);
+        final file = File(path);
         if (await file.exists()) await file.delete();
       } catch (_) {
         // Best effort.

@@ -448,12 +448,12 @@ void main() {
       ]);
     });
 
-    test(
-        'sends videos as a text note plus thumbnail image_url (never video_url)',
-        () async {
+    test('sends video frames as image_url parts (never video_url)', () async {
       final video = File('${tempDir.path}/clip.mp4')..writeAsBytesSync([9, 8]);
-      final thumb = File('${tempDir.path}/clip-thumb.jpg')
+      final frame1 = File('${tempDir.path}/frame1.jpg')
         ..writeAsBytesSync([7, 7, 7]);
+      final frame2 = File('${tempDir.path}/frame2.jpg')
+        ..writeAsBytesSync([8, 8]);
       final stub = StubHttpClient((_) async => streamedResponse([
             utf8.encode(event('{"choices":[{"delta":{"content":"ok"}}]}')),
             utf8.encode(event('[DONE]')),
@@ -472,7 +472,8 @@ void main() {
                   kind: AttachmentKind.video,
                   mimeType: 'video/mp4',
                   name: 'clip.mp4',
-                  thumbnailPath: thumb.path,
+                  thumbnailPath: frame1.path,
+                  framePaths: [frame1.path, frame2.path],
                 ),
               ],
             ),
@@ -485,15 +486,21 @@ void main() {
       final messages = body['messages'] as List<dynamic>;
       final content =
           (messages.single as Map<String, dynamic>)['content'] as List<dynamic>;
-      expect(content, hasLength(2));
+      expect(content, hasLength(3));
       expect(content.first, {
         'type': 'text',
-        'text': contains('Video attached: clip.mp4'),
+        'text': contains('2 frames sampled'),
       });
-      expect(content.last, {
+      expect(content[1], {
         'type': 'image_url',
         'image_url': {
           'url': 'data:image/jpeg;base64,${base64Encode([7, 7, 7])}'
+        },
+      });
+      expect(content[2], {
+        'type': 'image_url',
+        'image_url': {
+          'url': 'data:image/jpeg;base64,${base64Encode([8, 8])}'
         },
       });
     });

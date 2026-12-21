@@ -205,7 +205,11 @@ class McpController extends StateNotifier<McpState> {
       presetId: server.presetId,
       oauthClientId: server.oauthClientId,
       oauthClientSecret: server.oauthClientSecret,
+      oauthRefreshToken: server.oauthRefreshToken,
+      oauthExpiresAt: server.oauthExpiresAt,
+      oauthTokenEndpoint: server.oauthTokenEndpoint,
       oauthScope: server.oauthScope,
+      oauthResource: server.oauthResource,
     );
     state = state.copyWith(servers: [...state.servers, created]);
     await _persist();
@@ -230,12 +234,20 @@ class McpController extends StateNotifier<McpState> {
   Future<void> removeServer(String id) async {
     final tools = {...state.tools}..remove(id);
     final errors = {...state.errors}..remove(id);
+    final prefix = '$id/';
+    final approved =
+        state.approvedTools.where((key) => !key.startsWith(prefix)).toSet();
+    final disabled =
+        state.disabledTools.where((key) => !key.startsWith(prefix)).toSet();
     state = state.copyWith(
       servers: state.servers.where((s) => s.id != id).toList(),
       tools: tools,
       errors: errors,
+      approvedTools: approved,
+      disabledTools: disabled,
     );
     await _persist();
+    await _persistToolPrefs();
   }
 
   Future<void> toggleServer(String id, bool enabled) async {

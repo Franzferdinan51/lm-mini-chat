@@ -242,7 +242,7 @@ class McpOAuthService {
     ];
     if (issuers.isEmpty) {
       final uri = Uri.parse(server.url);
-      issuers.add('${uri.scheme}://${uri.host}');
+      issuers.add(_originOf(uri));
     }
     for (final issuer in issuers) {
       final authMeta = await _authorizationMetadata(issuer);
@@ -296,7 +296,7 @@ class McpOAuthService {
       // Fall through to the well-known candidates.
     }
 
-    final origin = '${uri.scheme}://${uri.host}';
+    final origin = _originOf(uri);
     final path = uri.path.replaceAll(RegExp(r'/+$'), '');
     final candidates = <String>[
       if (metadataUrl != null && metadataUrl.isNotEmpty) metadataUrl,
@@ -314,6 +314,11 @@ class McpOAuthService {
     );
   }
 
+  static String _originOf(Uri uri) {
+    final port = uri.hasPort ? ':${uri.port}' : '';
+    return '${uri.scheme}://${uri.host}$port';
+  }
+
   Future<Map<String, dynamic>?> _authorizationMetadata(String issuer) async {
     final base = issuer.replaceAll(RegExp(r'/+$'), '');
     final uri = Uri.tryParse(base);
@@ -321,9 +326,9 @@ class McpOAuthService {
       '$base/.well-known/oauth-authorization-server',
       '$base/.well-known/openid-configuration',
       if (uri != null && uri.path.isNotEmpty && uri.path != '/')
-        '${uri.scheme}://${uri.host}/.well-known/oauth-authorization-server${uri.path}',
+        '${_originOf(uri)}/.well-known/oauth-authorization-server${uri.path}',
       if (uri != null && uri.path.isNotEmpty && uri.path != '/')
-        '${uri.scheme}://${uri.host}/.well-known/openid-configuration${uri.path}',
+        '${_originOf(uri)}/.well-known/openid-configuration${uri.path}',
     ];
     for (final candidate in candidates) {
       final json = await _getJson(candidate);

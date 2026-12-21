@@ -2142,7 +2142,10 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
     );
     if (confirmed != true || !mounted) return;
     final messages = await ref.read(chatDbProvider).getMessages(c.id);
-    await ref.read(chatControllerProvider.notifier).deleteConversation(c.id);
+    final deleted = await ref
+        .read(chatControllerProvider.notifier)
+        .deleteConversation(c.id);
+    if (!deleted) return;
     for (final message in messages) {
       final attachments = ChatAttachment.listFromJson(message.attachments);
       for (final attachment in attachments) {

@@ -477,9 +477,13 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
   bool _selectionMade = false;
 
   Future<void> _restoreActive() async {
-    final saved = await _storage.read(key: _kActiveModel);
-    if (!mounted || saved == null || _selectionMade) return;
-    state = state.copyWith(activeModelId: saved);
+    try {
+      final saved = await _storage.read(key: _kActiveModel);
+      if (!mounted || saved == null || _selectionMade) return;
+      state = state.copyWith(activeModelId: saved);
+    } catch (_) {
+      // Secure storage unavailable: the server selection still works in memory.
+    }
   }
 
   /// (Re)fetch the server's model list from `GET /v1/models`.
@@ -543,7 +547,11 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
     if (!mounted) return;
     _selectionMade = true;
     state = state.copyWith(activeModelId: model.id);
-    await _storage.write(key: _kActiveModel, value: model.id);
+    try {
+      await _storage.write(key: _kActiveModel, value: model.id);
+    } catch (_) {
+      // Keep the in-memory selection even if secure storage is unavailable.
+    }
   }
 
   /// Re-read which model instances are currently loaded. Safe to call when

@@ -53,6 +53,27 @@ void main() {
     executor.dispose();
   });
 
+  test('fetch detects HTML without content-type and decodes entities',
+      () async {
+    final stub = StubHttpClient((_) async => streamedResponse(
+          [
+            utf8.encode(
+                '<html><body><p>Tom &#x27;n&#39; Jerry&#x2014;</p></body></html>')
+          ],
+          headers: const {'content-type': 'application/octet-stream'},
+        ));
+    final executor = BuiltinToolExecutor(client: stub);
+    final text = await executor.execute(
+      name: 'fetch',
+      arguments: const {'url': 'https://example.com/noctype'},
+      searchProvider: WebSearchProvider.off,
+      searxngUrl: '',
+    );
+    expect(text, contains("Tom 'n' Jerry—"));
+    expect(text, isNot(contains('<html>')));
+    executor.dispose();
+  });
+
   test('fetch rejects non-http URLs without a network call', () async {
     final stub = StubHttpClient((_) async {
       fail('fetch must not run for an invalid URL');

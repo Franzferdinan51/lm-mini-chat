@@ -213,6 +213,7 @@ class BuiltinToolExecutor {
     final limit = switch (rawLimit) {
       int value => value.clamp(1, 10),
       num value => value.toInt().clamp(1, 10),
+      String value => int.tryParse(value.trim())?.clamp(1, 10) ?? 5,
       _ => 5,
     };
     try {
@@ -261,6 +262,8 @@ class BuiltinToolExecutor {
     final maxChars = switch (rawMax) {
       int value => value.clamp(1000, 30000),
       num value => value.toInt().clamp(1000, 30000),
+      String value =>
+        int.tryParse(value.trim())?.clamp(1000, 30000) ?? _defaultMaxChars,
       _ => _defaultMaxChars,
     };
 
@@ -286,8 +289,12 @@ class BuiltinToolExecutor {
     }
 
     final contentType = response.headers['content-type'] ?? '';
+    final prefix = utf8
+        .decode(response.bodyBytes.take(256).toList(), allowMalformed: true)
+        .toLowerCase();
     final isHtml = contentType.toLowerCase().contains('html') ||
-        response.bodyBytes.take(256).toString().toLowerCase().contains('<html');
+        prefix.contains('<html') ||
+        prefix.contains('<!doctype html');
     var text = utf8.decode(response.bodyBytes, allowMalformed: true);
     if (isHtml) text = _htmlToText(text);
     text = text.trim();
@@ -329,6 +336,14 @@ class BuiltinToolExecutor {
       '&ndash;': '–',
     };
     entities.forEach((from, to) => text = text.replaceAll(from, to));
+    text = text.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
+      final code = int.tryParse(m.group(1)!, radix: 16);
+      return code == null ? m.group(0)! : String.fromCharCode(code);
+    });
+    text = text.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+      final code = int.tryParse(m.group(1)!);
+      return code == null ? m.group(0)! : String.fromCharCode(code);
+    });
     return text.replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 

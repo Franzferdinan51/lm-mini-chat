@@ -113,6 +113,47 @@ void main() {
     expect(call.arguments['max_chars'], 2500);
   });
 
+  test('parses builtin function-call syntax with quoted query', () {
+    final call = parseMcpToolCall(
+      'Searching GitHub directly for Splash support, Muse Glimmer 1.5, and '
+      'any Mistral 5 / NemoChonk PRs.'
+      r'''<|start|>assistant to=builtin<|message|>web_search(query="incoai splash \"Muse Glimmer 1.5\" OR NemoChonk OR \"Mistral 5\"")''',
+    );
+    expect(call, isNotNull);
+    expect(call!.serverId, 'builtin');
+    expect(call.toolName, 'web_search');
+    expect(
+      call.arguments['query'],
+      'incoai splash "Muse Glimmer 1.5" OR NemoChonk OR "Mistral 5"',
+    );
+  });
+
+  test('parses unescaped inner quotes in a function-call query', () {
+    final call = parseMcpToolCall(
+      '<|start|>assistant to=builtin<|message|>'
+      'web_search(query="incoai splash "Muse Glimmer 1.5" OR NemoChonk '
+      'OR "Mistral 5"")',
+    );
+    expect(call, isNotNull);
+    expect(call!.toolName, 'web_search');
+    expect(
+      call.arguments['query'],
+      'incoai splash "Muse Glimmer 1.5" OR NemoChonk OR "Mistral 5"',
+    );
+  });
+
+  test('parses function-call syntax with multiple arguments', () {
+    final call = parseMcpToolCall(
+      '<|start|>assistant to=builtin<|message|>'
+      'web_search(query="latest news", limit=10)',
+    );
+    expect(call, isNotNull);
+    expect(call!.serverId, 'builtin');
+    expect(call.toolName, 'web_search');
+    expect(call.arguments['query'], 'latest news');
+    expect(call.arguments['limit'], 10);
+  });
+
   test('malformed or unterminated native tool calls are ignored', () {
     expect(
       parseMcpToolCall('<|start|>assistant to=mcp<|message|>{"server":"hf"'),

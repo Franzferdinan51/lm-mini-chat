@@ -94,6 +94,14 @@ McpToolCall? parseMcpToolCall(String content) {
   );
   if (atem != null) return atem;
 
+  // Function-call syntax:
+  // to=builtin<|message|>web_search(query="...")
+  final callExpression = _parseCallExpression(
+    content.substring(cursor),
+    fallbackServer: target,
+  );
+  if (callExpression != null) return callExpression;
+
   // Standard payload: to=mcp<|message|>{"server":...,"tool":...}
   // or to=builtin<|message|>{"server":...,"tool":...}
   if (cursor < content.length && content[cursor] == '{') {
@@ -121,6 +129,232 @@ McpToolCall? parseMcpToolCall(String content) {
     fallbackServer: target,
     fallbackTool: toolName,
   );
+}
+
+/// Parses `web_search(query="...")` / `github.search_repos(q="...")` emitted
+/// after a native `assistant to=<target>` token.
+McpToolCall? _parseCallExpression(
+  String input, {
+  required String fallbackServer,
+}) {
+  final match = RegExp(r'^\s*([A-Za-z0-9_.-]+)\s*\(').firstMatch(input);
+  if (match == null) return null;
+  final rawName = match.group(1)!.trim();
+  final open = match.end - 1;
+  final close = _matchingParen(input, open);
+  if (close < 0) return null;
+  final args = _parseCallArguments(input.substring(open + 1, close));
+  if (args == null) return null;
+
+  var serverId = fallbackServer == 'mcp' ? 'builtin' : fallbackServer;
+  var toolName = rawName;
+  final dot = rawName.lastIndexOf('.');
+  if (dot > 0 && dot < rawName.length - 1) {
+    serverId = rawName.substring(0, dot);
+    toolName = rawName.substring(dot + 1);
+  }
+  if (serverId.trim().isEmpty || toolName.trim().isEmpty) return null;
+  return McpToolCall(
+    serverId: serverId.trim(),
+    toolName: toolName.trim(),
+    arguments: args,
+  );
+}
+
+int _matchingParen(String input, int openIndex) {
+  var depth = 0;
+  var inString = false;
+  var quote = '';
+  var escaped = false;
+  for (var i = openIndex; i < input.length; i++) {
+    final char = input[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (char == r'\') {
+        escaped = true;
+      } else if (char == quote) {
+        inString = false;
+      }
+      continue;
+    }
+    if (char == '"' || char == "'") {
+      inString = true;
+      quote = char;
+    } else if (char == '(') {
+      depth++;
+    } else if (char == ')') {
+      depth--;
+      if (depth == 0) return i;
+    }
+  }
+  return -1;
+}
+
+Map<String, dynamic>? _parseCallArguments(String input) {
+  final args = <String, dynamic>{};
+  var i = 0;
+  var positional = 0;
+  while (i < input.length) {
+    while (i < input.length && (input[i].trim().isEmpty || input[i] == ',')) {
+      i++;
+    }
+    if (i >= input.length) break;
+
+    String? key;
+    final keyMatch =
+        RegExp(r'[A-Za-z_][A-Za-z0-9_.-]*').matchAsPrefix(input, i);
+    if (keyMatch != null) {
+      var afterKey = keyMatch.end;
+      while (afterKey < input.length && input[afterKey].trim().isEmpty) {
+        afterKey++;
+      }
+      if (afterKey < input.length && input[afterKey] == '=') {
+        key = keyMatch.group(0)!;
+        i = afterKey + 1;
+        while (i < input.length && input[i].trim().isEmpty) {
+          i++;
+        }
+      }
+    }
+
+    final parsed = _readCallValue(input, i);
+    if (parsed == null) return null;
+    i = parsed.next;
+    if (key == null) {
+      key = positional == 0 ? 'query' : 'arg$positional';
+    }
+    args[key] = parsed.value;
+    positional++;
+
+    while (i < input.length && input[i].trim().isEmpty) {
+      i++;
+    }
+    if (i < input.length && input[i] == ',') {
+      i++;
+    }
+  }
+  return args;
+}
+
+_CallValue? _readCallValue(String input, int start) {
+  if (start >= input.length) return null;
+  final first = input[start];
+  if (first == '"' || first == "'") return _readCallString(input, start);
+  if (first == '{') {
+    final end = _matchingBrace(input, start);
+    if (end < 0) return null;
+    final raw = input.substring(start, end);
+    try {
+      return _CallValue(jsonDecode(raw), end);
+    } catch (_) {
+      return null;
+    }
+  }
+  if (first == '[') {
+    final end = _matchingDelimiter(input, start, '[', ']');
+    if (end < 0) return null;
+    final raw = input.substring(start, end);
+    try {
+      return _CallValue(jsonDecode(raw), end);
+    } catch (_) {
+      return null;
+    }
+  }
+  var end = input.indexOf(',', start);
+  if (end < 0) end = input.length;
+  final raw = input.substring(start, end).trim();
+  if (raw.isEmpty) return null;
+  return _CallValue(_parseScalar(raw), end);
+}
+
+_CallValue? _readCallString(String input, int start) {
+  final quote = input[start];
+  final buffer = StringBuffer();
+  var i = start + 1;
+  while (i < input.length) {
+    final char = input[i++];
+    if (char == r'\' && i < input.length) {
+      final next = input[i++];
+      switch (next) {
+        case 'n':
+          buffer.write('\n');
+        case 'r':
+          buffer.write('\r');
+        case 't':
+          buffer.write('\t');
+        default:
+          buffer.write(next);
+      }
+      continue;
+    }
+    if (char == quote) {
+      // Treat a quote as the closing quote only when it is followed by the
+      // end of the argument list or a comma. This tolerates models emitting
+      // unescaped quotes inside a query, e.g. query="foo "bar" baz".
+      var lookahead = i;
+      while (lookahead < input.length && input[lookahead].trim().isEmpty) {
+        lookahead++;
+      }
+      if (lookahead >= input.length || input[lookahead] == ',') {
+        return _CallValue(buffer.toString(), i);
+      }
+    }
+    buffer.write(char);
+  }
+  return null;
+}
+
+dynamic _parseScalar(String raw) {
+  if (raw == 'true') return true;
+  if (raw == 'false') return false;
+  if (raw == 'null') return null;
+  final asInt = int.tryParse(raw);
+  if (asInt != null) return asInt;
+  final asDouble = double.tryParse(raw);
+  if (asDouble != null) return asDouble;
+  return raw;
+}
+
+int _matchingDelimiter(
+  String input,
+  int start,
+  String open,
+  String close,
+) {
+  var depth = 0;
+  var inString = false;
+  var quote = '';
+  var escaped = false;
+  for (var i = start; i < input.length; i++) {
+    final char = input[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (char == r'\') {
+        escaped = true;
+      } else if (char == quote) {
+        inString = false;
+      }
+      continue;
+    }
+    if (char == '"' || char == "'") {
+      inString = true;
+      quote = char;
+    } else if (char == open) {
+      depth++;
+    } else if (char == close) {
+      depth--;
+      if (depth == 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+class _CallValue {
+  const _CallValue(this.value, this.next);
+  final dynamic value;
+  final int next;
 }
 
 /// Parses `<atem:function_calls><atem:invoke name="server.tool">

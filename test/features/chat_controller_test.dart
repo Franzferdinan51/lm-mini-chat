@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -921,6 +923,30 @@ void main() {
       await engine.finish();
       await pumpEventQueue(times: 40);
       expect(s().messages.last.content, 'The page says hello.');
+    });
+
+    test('stop while a tool call is awaiting approval drops the placeholder',
+        () async {
+      final gate = Completer<bool>();
+      controller.toolApprovalHandler = (_) => gate.future;
+
+      expect(await controller.send('fetch example'), isTrue);
+      engine.emitContent(
+        '<|start|>assistant to=builtin<|message|>web_search<|message|>'
+        '{"query":"flutter"}',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 30);
+      expect(s().messages.last.content, contains('Calling'));
+
+      controller.stop();
+      expect(s().messages.where((m) => m.isStreaming), isEmpty);
+      expect(s().messages.any((m) => m.content.contains('Calling')), isFalse);
+      expect(s().messages.single.role, ChatRole.user);
+
+      gate.complete(true);
+      await pumpEventQueue(times: 20);
+      expect(engine.requests, hasLength(1));
     });
 
     test('search_chat_history finds saved messages through atem XML', () async {

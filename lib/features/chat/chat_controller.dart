@@ -132,6 +132,11 @@ class ChatController extends StateNotifier<ChatState> {
   /// Stop while the completion is already being saved.
   int? _persistingOp;
 
+  /// True while a parsed tool call is waiting for approval/execution. A stop
+  /// during this window must not persist the "Calling ..." placeholder as if
+  /// it were a partial assistant reply.
+  bool _toolCallInFlight = false;
+
   Timer? _promptDebounce;
 
   /// Remembers the conversation currently waiting on a reply so a reply can
@@ -191,6 +196,7 @@ class ChatController extends StateNotifier<ChatState> {
   /// completions, without finalizing the streaming bubble.
   void _abandonInFlight({bool clearPending = true}) {
     _opId++;
+    _toolCallInFlight = false;
     _subscription?.cancel();
     _subscription = null;
     if (clearPending) {
@@ -221,7 +227,14 @@ class ChatController extends StateNotifier<ChatState> {
     if (state.conversationId != pendingId) {
       await loadConversation(pendingId, clearPending: false);
     }
-    if (!mounted || state.isGenerating || state.messages.isEmpty) return false;
+    if (!mounted) return false;
+    // The pending conversation may have been deleted while the app was away;
+    // loadConversation swallows that error and leaves the previous state.
+    if (state.conversationId != pendingId) {
+      await _pendingStore.clear();
+      return false;
+    }
+    if (state.isGenerating || state.messages.isEmpty) return false;
     if (state.messages.last.role != ChatRole.user) {
       await _pendingStore.clear();
       return false;
@@ -285,7 +298,11 @@ class ChatController extends StateNotifier<ChatState> {
       }
     } catch (e) {
       if (mounted && op == _opId) {
-        state = state.copyWith(error: 'Could not open the conversation: $e');
+        state = state.copyWith(
+          isGenerating: false,
+          isSearching: false,
+          error: 'Could not open the conversation: $e',
+        );
       }
     }
   }
@@ -293,17 +310,22 @@ class ChatController extends StateNotifier<ChatState> {
   /// Delete a conversation (and, via ON DELETE CASCADE, its messages).
   /// If it is the one currently open, the active conversation is reset so
   /// no stale id is left behind.
-  Future<void> deleteConversation(int id) async {
-    if (state.conversationId == id) {
-      _abandonInFlight();
-      state = const ChatState();
-    }
+  Future<bool> deleteConversation(int id) async {
+    final wasCurrent = state.conversationId == id;
+    if (wasCurrent) _abandonInFlight();
     try {
       await _ref.read(chatDbProvider).deleteConversation(id);
+      if (mounted && wasCurrent) state = const ChatState();
+      return true;
     } catch (e) {
-      if (mounted && state.conversationId == id) {
-        state = state.copyWith(error: 'Could not delete the conversation: $e');
+      if (mounted) {
+        state = state.copyWith(
+          isGenerating: false,
+          isSearching: false,
+          error: 'Could not delete the conversation: $e',
+        );
       }
+      return false;
     }
   }
 
@@ -679,7 +701,8 @@ class ChatController extends StateNotifier<ChatState> {
     final mcpTools = [
       ..._ref.read(mcpControllerProvider).enabledTools,
       ...builtinTools(
-        webSearchEnabled: settings.searchProvider != WebSearchProvider.off,
+        webSearchEnabled: settings.searchProvider != WebSearchProvider.off &&
+            settings.webSearchAsTool,
       ),
     ];
     if (mcpTools.isNotEmpty) {
@@ -751,6 +774,7 @@ class ChatController extends StateNotifier<ChatState> {
                 ? parseMcpToolCall(content)
                 : null;
             if (toolCall != null) {
+              _toolCallInFlight = true;
               unawaited(() async {
                 final executing = [...state.messages];
                 if (executing.isNotEmpty && executing.last.isStreaming) {
@@ -796,6 +820,7 @@ class ChatController extends StateNotifier<ChatState> {
                     );
                     state = state.copyWith(messages: reset);
                   }
+                  _toolCallInFlight = false;
                   await startStream(
                     params,
                     0,
@@ -858,17 +883,20 @@ class ChatController extends StateNotifier<ChatState> {
                     );
                     state = state.copyWith(messages: reset);
                   }
+                  _toolCallInFlight = false;
                   await startStream(
                     params,
                     0,
                     toolDepth: toolDepth + 1,
                   );
                 } catch (e) {
+                  _toolCallInFlight = false;
                   final message = switch (e) {
                     McpException(:final message) => message,
                     BuiltinToolException(:final message) => message,
                     _ => 'Tool failed: $e',
                   };
+                  _toolCallInFlight = false;
                   toolTraces.add(McpToolTrace(
                     serverId: toolCall.serverId,
                     toolName: toolCall.toolName,
@@ -963,6 +991,7 @@ class ChatController extends StateNotifier<ChatState> {
     final limit = switch (rawLimit) {
       int value => value.clamp(1, 20),
       num value => value.toInt().clamp(1, 20),
+      String value => int.tryParse(value.trim())?.clamp(1, 20) ?? 8,
       _ => 8,
     };
     final rows =
@@ -1052,6 +1081,7 @@ class ChatController extends StateNotifier<ChatState> {
     // Bail before writing anything if the operation was already superseded
     // (stop / conversation switch), so a stale completion can never append
     // a duplicate reply to history.
+    _toolCallInFlight = false;
     if (!mounted || op != _opId) return;
     var persistError = error;
     // A reasoning model that burns its whole token budget thinking produces
@@ -1150,6 +1180,8 @@ class ChatController extends StateNotifier<ChatState> {
     // If the completion is already being persisted, let it own the single
     // assistant row; stop only finalizes the visible bubble.
     final finishInFlight = _persistingOp == _opId;
+    final toolCallInFlight = _toolCallInFlight;
+    _toolCallInFlight = false;
     // Invalidate the pending completion handlers first: cancelling the
     // subscription must not let a late onDone/onError finalize twice.
     _opId++;
@@ -1162,16 +1194,25 @@ class ChatController extends StateNotifier<ChatState> {
     final messages = [...state.messages];
     String? partial;
     var partialReasoning = '';
+    var partialToolCalls = const <McpToolTrace>[];
     if (messages.isNotEmpty && messages.last.isStreaming) {
-      partial = messages.last.content;
-      partialReasoning = messages.last.reasoning;
-      if (partial.isEmpty && partialReasoning.isEmpty) {
-        // Zero-output stop: drop the empty placeholder entirely.
+      if (toolCallInFlight) {
+        // Stopped while a tool call was awaiting approval/execution: the
+        // "Calling ..." placeholder is not a real reply.
         messages.removeLast();
         partial = null;
       } else {
-        messages[messages.length - 1] =
-            messages.last.copyWith(isStreaming: false);
+        partial = messages.last.content;
+        partialReasoning = messages.last.reasoning;
+        partialToolCalls = List<McpToolTrace>.of(messages.last.toolCalls);
+        if (partial.isEmpty && partialReasoning.isEmpty) {
+          // Zero-output stop: drop the empty placeholder entirely.
+          messages.removeLast();
+          partial = null;
+        } else {
+          messages[messages.length - 1] =
+              messages.last.copyWith(isStreaming: false);
+        }
       }
     }
     state = state.copyWith(
@@ -1181,16 +1222,29 @@ class ChatController extends StateNotifier<ChatState> {
     );
     final id = state.conversationId;
     if (id != null && id >= 0 && partial != null && !finishInFlight) {
-      unawaited(_persistPartial(id, partial, partialReasoning));
+      unawaited(
+        _persistPartial(
+          id,
+          partial,
+          partialReasoning,
+          toolCalls: partialToolCalls,
+        ),
+      );
     }
   }
 
   Future<void> _persistPartial(
     int conversationId,
     String content,
-    String reasoning,
-  ) async {
-    final ok = await _persistAssistant(conversationId, content, reasoning);
+    String reasoning, {
+    List<McpToolTrace> toolCalls = const [],
+  }) async {
+    final ok = await _persistAssistant(
+      conversationId,
+      content,
+      reasoning,
+      toolCalls: toolCalls,
+    );
     if (!ok && mounted && state.conversationId == conversationId) {
       state = state.copyWith(
         error: 'The partial reply could not be saved to chat history.',

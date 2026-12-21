@@ -1018,6 +1018,40 @@ void main() {
       expect(s().messages.last.content, 'The page says hello.');
     });
 
+    test('tool-only markup is not persisted as the visible assistant reply',
+        () async {
+      const toolCall =
+          '<function name="server">="builtin" tool="search_chat_history">'
+          '<arg_key>query</arg_key>'
+          '<parameter_1>{"query":"E2E_earlier"}</parameter_1></function>';
+
+      expect(await controller.send('what did we discuss earlier?'), isTrue);
+      engine.emitContent(toolCall);
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(engine.requests, hasLength(2));
+      expect(s().messages.last.content, isEmpty);
+      expect(s().messages.last.isStreaming, isTrue);
+      expect(s().messages.last.toolCalls.single.toolName,
+          'search_chat_history');
+      expect(s().messages.last.toolCalls.single.arguments,
+          {'query': 'E2E_earlier'});
+
+      final saved = await db.getMessages(s().conversationId!);
+      expect(saved.where((message) => message.role == 'assistant'), isEmpty);
+
+      engine.emitContent('We discussed the earlier question.');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(s().messages.last.content, 'We discussed the earlier question.');
+      expect(s().messages.last.toolCalls.single.toolName,
+          'search_chat_history');
+      final finalSaved = await db.getMessages(s().conversationId!);
+      expect(finalSaved.last.content, 'We discussed the earlier question.');
+    });
+
     test('stop while a tool call is awaiting approval drops the placeholder',
         () async {
       final gate = Completer<bool>();
@@ -1030,7 +1064,8 @@ void main() {
       );
       await engine.finish();
       await pumpEventQueue(times: 30);
-      expect(s().messages.last.content, contains('Calling'));
+      expect(s().messages.last.content, isEmpty);
+      expect(s().messages.last.toolCalls.single.toolName, 'web_search');
 
       controller.stop();
       expect(s().messages.where((m) => m.isStreaming), isEmpty);

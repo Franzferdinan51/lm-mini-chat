@@ -1354,8 +1354,15 @@ Commands run on this device only.''';
                 final executing = [...state.messages];
                 if (executing.isNotEmpty && executing.last.isStreaming) {
                   executing[executing.length - 1] = executing.last.copyWith(
-                    content: 'Calling ${toolCall.serverId} · '
-                        '${toolCall.toolName}…',
+                    content: '',
+                    toolCalls: [
+                      ...executing.last.toolCalls,
+                      McpToolTrace(
+                        serverId: toolCall.serverId,
+                        toolName: toolCall.toolName,
+                        arguments: toolCall.arguments,
+                      ),
+                    ],
                   );
                   state = state.copyWith(messages: executing);
                 }

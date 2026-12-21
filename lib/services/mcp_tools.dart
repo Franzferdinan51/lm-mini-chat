@@ -71,6 +71,9 @@ String buildMcpToolsPrompt(List<McpTool> tools) {
 /// Returns null when [content] is a normal assistant reply, or when the
 /// attempted call is malformed (the caller can keep displaying the text).
 McpToolCall? parseMcpToolCall(String content) {
+  final legacyFunction = _parseLegacyFunctionCall(content);
+  if (legacyFunction != null) return legacyFunction;
+
   // 1. Fenced blocks. Models sometimes label the block json/tool instead of
   // mcp; accept those only when the payload actually looks like a tool call.
   final fencedBlocks = RegExp(
@@ -164,6 +167,38 @@ McpToolCall? parseMcpToolCall(String content) {
     content.substring(jsonStart, jsonEnd),
     fallbackServer: normalizedTarget,
     fallbackTool: targetTool ?? toolName,
+  );
+}
+
+/// Parses the `<function name="server">=... tool="...">` form emitted by some
+/// local chat templates. The function name is a server label; the tool
+/// attribute identifies the callable tool.
+McpToolCall? _parseLegacyFunctionCall(String content) {
+  final function = RegExp(
+    r'''<function\b[^>]*>\s*'''
+    r'''=\s*["']([^"']+)["']\s*'''
+    r'''tool\s*=\s*["']([A-Za-z0-9_.-]+)["']\s*>\s*'''
+    r'''<arg_key>\s*query\s*</arg_key>\s*'''
+    r'''<parameter_1>([\s\S]*?)</parameter_1>\s*</function>''',
+    caseSensitive: false,
+  ).firstMatch(content);
+  if (function == null) return null;
+
+  final rawArguments = function.group(3)!.trim();
+  dynamic decoded;
+  try {
+    decoded = jsonDecode(rawArguments);
+  } on FormatException {
+    decoded = rawArguments;
+  }
+  final arguments = decoded is Map<String, dynamic>
+      ? Map<String, dynamic>.from(decoded)
+      : <String, dynamic>{'query': decoded};
+
+  return McpToolCall(
+    serverId: _normalizeServerId(function.group(1)),
+    toolName: function.group(2)!,
+    arguments: arguments,
   );
 }
 

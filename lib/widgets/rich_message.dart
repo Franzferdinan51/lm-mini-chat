@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:markdown/markdown.dart' as md;
 
 import '../theme/app_theme.dart';
 import 'genui_block.dart';
@@ -101,6 +103,62 @@ const String genUiSystemPrompt =
 Future<bool> openMarkdownLink(BuildContext context, String? rawHref) =>
     openExternalLink(context, rawHref);
 
+/// Renders fenced code blocks with a copy button while keeping the rest of
+/// the markdown pipeline unchanged.
+class _CodeBlockBuilder extends MarkdownElementBuilder {
+  @override
+  Widget? visitElementAfterWithContext(
+    BuildContext context,
+    md.Element element,
+    TextStyle? preferredStyle,
+    TextStyle? parentStyle,
+  ) {
+    final code = element.textContent.replaceAll(RegExp(r'\n+$'), '');
+    if (code.trim().isEmpty) return const SizedBox.shrink();
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SelectableText(
+                code,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.copy_rounded, size: 16),
+            tooltip: 'Copy code',
+            visualDensity: VisualDensity.compact,
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: code));
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(const SnackBar(content: Text('Code copied')));
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Renders assistant markdown, upgrading ```genui fences to live
 /// [GenUiBlock] widgets while keeping everything else as rich markdown.
 class RichMessageContent extends StatelessWidget {
@@ -124,6 +182,7 @@ class RichMessageContent extends StatelessWidget {
         data: content,
         selectable: true,
         styleSheet: style,
+        builders: {'pre': _CodeBlockBuilder()},
         onTapLink: (text, href, title) {
           openMarkdownLink(context, href);
         },
@@ -138,6 +197,7 @@ class RichMessageContent extends StatelessWidget {
               data: segment.text,
               selectable: true,
               styleSheet: style,
+              builders: {'pre': _CodeBlockBuilder()},
               onTapLink: (text, href, title) {
                 openMarkdownLink(context, href);
               },

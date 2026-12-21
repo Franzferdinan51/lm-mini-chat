@@ -23,6 +23,7 @@ class UiMessage {
     this.reasoning = '',
     this.isStreaming = false,
     this.attachments = const [],
+    this.toolCalls = const [],
     this.id,
   });
 
@@ -34,6 +35,9 @@ class UiMessage {
 
   /// Local image/video attachments (user messages only).
   final List<ChatAttachment> attachments;
+
+  /// MCP tool calls made while producing this assistant reply.
+  final List<McpToolTrace> toolCalls;
 
   /// Chain-of-thought streamed alongside the reply. Only reasoning models
   /// produce it; empty for everything else. Rendered separately (collapsed)
@@ -47,6 +51,7 @@ class UiMessage {
     String? reasoning,
     bool? isStreaming,
     List<ChatAttachment>? attachments,
+    List<McpToolTrace>? toolCalls,
   }) =>
       UiMessage(
         id: id ?? this.id,
@@ -55,6 +60,7 @@ class UiMessage {
         reasoning: reasoning ?? this.reasoning,
         isStreaming: isStreaming ?? this.isStreaming,
         attachments: attachments ?? this.attachments,
+        toolCalls: toolCalls ?? this.toolCalls,
       );
 }
 
@@ -66,6 +72,7 @@ class ChatState {
     this.isGenerating = false,
     this.isSearching = false,
     this.error,
+    this.incognito = false,
   });
 
   final int? conversationId;
@@ -78,6 +85,9 @@ class ChatState {
   final bool isSearching;
   final String? error;
 
+  /// When true, new messages stay in memory and are never written to the DB.
+  final bool incognito;
+
   ChatState copyWith({
     int? conversationId,
     bool clearConversationId = false,
@@ -87,6 +97,7 @@ class ChatState {
     bool? isSearching,
     String? error,
     bool clearError = false,
+    bool? incognito,
   }) {
     return ChatState(
       conversationId:
@@ -96,6 +107,7 @@ class ChatState {
       isGenerating: isGenerating ?? this.isGenerating,
       isSearching: isSearching ?? this.isSearching,
       error: error ?? (clearError ? null : this.error),
+      incognito: incognito ?? this.incognito,
     );
   }
 }
@@ -124,6 +136,22 @@ class ChatController extends StateNotifier<ChatState> {
   /// Remembers the conversation currently waiting on a reply so a reply can
   /// resume after the app is backgrounded or killed.
   final PendingGenerationStore _pendingStore = PendingGenerationStore();
+
+  /// Set by the chat screen so tool calls can ask the user for permission.
+  /// Tests leave it null, which allows tool execution (existing behavior).
+  Future<bool> Function(McpToolApprovalRequest request)? toolApprovalHandler;
+
+  Future<bool> _approveTool(McpToolApprovalRequest request) async {
+    if (_ref.read(mcpControllerProvider).isToolApproved(
+          request.serverId,
+          request.toolName,
+        )) {
+      return true;
+    }
+    final handler = toolApprovalHandler;
+    if (handler == null) return true;
+    return handler(request);
+  }
 
   void setSystemPrompt(String value) {
     if (state.systemPrompt == value) return;
@@ -204,7 +232,15 @@ class ChatController extends StateNotifier<ChatState> {
   /// first message is sent).
   void newConversation() {
     _abandonInFlight();
-    state = const ChatState();
+    state = ChatState(incognito: state.incognito);
+  }
+
+  /// Turn incognito on/off. Switching always starts a fresh chat so an
+  /// existing saved conversation can never be mixed with so or vice versa.
+  void setIncognito(bool value) {
+    if (state.isGenerating) return;
+    _abandonInFlight();
+    state = ChatState(incognito: value);
   }
 
   /// Open an existing conversation from the DB.
@@ -225,6 +261,7 @@ class ChatController extends StateNotifier<ChatState> {
                   content: r.content,
                   reasoning: r.reasoning ?? '',
                   attachments: ChatAttachment.listFromJson(r.attachments),
+                  toolCalls: McpToolTrace.listFromJson(r.toolCalls),
                 ))
             .toList(),
         systemPrompt: conversation?.systemPrompt ?? '',
@@ -293,6 +330,7 @@ class ChatController extends StateNotifier<ChatState> {
 
     // Persist the conversation + user message before generating. DB
     // failures are caught here and surfaced, never thrown at the UI.
+    final incognito = state.incognito;
     var conversationId = state.conversationId;
     int? userMessageId;
     try {
@@ -303,22 +341,29 @@ class ChatController extends StateNotifier<ChatState> {
                 ? attachments.first.name
                 : (attachments.first.isVideo ? 'Video' : 'Image'));
         final title = text.isNotEmpty ? text : fallbackTitle;
-        conversationId = await db.insertConversation(
-          title: title.length <= 60 ? title : '${title.substring(0, 60)}…',
-          systemPrompt: state.systemPrompt.isEmpty ? null : state.systemPrompt,
-          modelId: active.id,
-        );
+        conversationId = incognito
+            ? -1
+            : await db.insertConversation(
+                title:
+                    title.length <= 60 ? title : '${title.substring(0, 60)}…',
+                systemPrompt:
+                    state.systemPrompt.isEmpty ? null : state.systemPrompt,
+                modelId: active.id,
+              );
       }
-      userMessageId = await db.insertMessage(
-        conversationId: conversationId,
-        role: ChatRole.user.wireName,
-        content: text,
-        attachments:
-            attachments.isEmpty ? null : ChatAttachment.encodeList(attachments),
-      );
-      // Keep the conversation's updatedAt/modelId fresh from the moment
-      // the user message lands, not only when a reply completes.
-      await db.touchConversation(conversationId, modelId: active.id);
+      if (!incognito) {
+        userMessageId = await db.insertMessage(
+          conversationId: conversationId,
+          role: ChatRole.user.wireName,
+          content: text,
+          attachments: attachments.isEmpty
+              ? null
+              : ChatAttachment.encodeList(attachments),
+        );
+        // Keep the conversation's updatedAt/modelId fresh from the moment
+        // the user message lands, not only when a reply completes.
+        await db.touchConversation(conversationId, modelId: active.id);
+      }
     } catch (e) {
       if (mounted && op == _opId) {
         state = state.copyWith(
@@ -379,7 +424,7 @@ class ChatController extends StateNotifier<ChatState> {
   /// and replaced by a fresh streamed response, without duplicating the
   /// user's message.
   Future<bool> regenerate() async {
-    if (state.isGenerating) return false;
+    if (state.isGenerating || state.incognito) return false;
     final active = _requireActiveModel();
     if (active == null) return false;
     final cid = state.conversationId;
@@ -443,12 +488,23 @@ class ChatController extends StateNotifier<ChatState> {
     return true;
   }
 
+  /// Regenerate from an earlier user message, dropping every later message
+  /// first. Reuses the edit/resend path so DB truncation stays consistent.
+  Future<bool> regenerateFrom(int index) {
+    if (index < 0 || index >= state.messages.length) return Future.value(false);
+    final target = state.messages[index];
+    if (target.role != ChatRole.user || target.id == null) {
+      return Future.value(false);
+    }
+    return editAndResend(index, target.content);
+  }
+
   /// Edit a previously sent user message and regenerate from that point,
   /// dropping every later message in the conversation (like the edit
   /// affordance in mainstream chat apps). Works even while the edited
   /// message is not the most recent one.
   Future<bool> editAndResend(int index, String rawText) async {
-    if (state.isGenerating) return false;
+    if (state.isGenerating || state.incognito) return false;
     final text = rawText.trim();
     if (index < 0 || index >= state.messages.length) return false;
     final target = state.messages[index];
@@ -620,14 +676,17 @@ class ChatController extends StateNotifier<ChatState> {
     if (mcpTools.isNotEmpty) {
       requestHistory = _withMcpTools(requestHistory, mcpTools);
     }
+    final toolTraces = <McpToolTrace>[];
 
     final engine = _ref.read(engineProvider);
     final params = settings.params;
 
     // Mark this conversation as waiting on a reply before the first token so
     // a background kill can be recovered on the next launch.
-    unawaited(_pendingStore.write(cid));
-    unawaited(beginBackgroundTask());
+    if (cid >= 0) {
+      unawaited(_pendingStore.write(cid));
+      unawaited(beginBackgroundTask());
+    }
     if (!mounted || op != _opId) return;
 
     // Stream one generation attempt into the placeholder bubble. A
@@ -692,6 +751,49 @@ class ChatController extends StateNotifier<ChatState> {
                   );
                   state = state.copyWith(messages: executing);
                 }
+                final approvalRequest = McpToolApprovalRequest(
+                  serverId: toolCall.serverId,
+                  toolName: toolCall.toolName,
+                  arguments: toolCall.arguments,
+                );
+                final approved = await _approveTool(approvalRequest);
+                if (!mounted || op != _opId) return;
+                if (!approved) {
+                  final denied = McpToolTrace(
+                    serverId: toolCall.serverId,
+                    toolName: toolCall.toolName,
+                    arguments: toolCall.arguments,
+                    error: 'Denied by user',
+                  );
+                  toolTraces.add(denied);
+                  requestHistory = [
+                    ...requestHistory,
+                    ChatMessage(role: ChatRole.assistant, content: content),
+                    ChatMessage(
+                      role: ChatRole.user,
+                      content: 'MCP tool call ${toolCall.serverId}/'
+                          '${toolCall.toolName} was denied by the user. '
+                          'Tell the user you could not run it and answer '
+                          'without using that tool.',
+                    ),
+                  ];
+                  final reset = [...state.messages];
+                  if (reset.isNotEmpty && reset.last.isStreaming) {
+                    reset[reset.length - 1] = UiMessage(
+                      role: ChatRole.assistant,
+                      content: '',
+                      isStreaming: true,
+                      toolCalls: List.of(toolTraces),
+                    );
+                    state = state.copyWith(messages: reset);
+                  }
+                  await startStream(
+                    params,
+                    0,
+                    toolDepth: toolDepth + 1,
+                  );
+                  return;
+                }
                 try {
                   final result =
                       await _ref.read(mcpControllerProvider.notifier).callTool(
@@ -700,6 +802,12 @@ class ChatController extends StateNotifier<ChatState> {
                             toolCall.arguments,
                           );
                   if (!mounted || op != _opId) return;
+                  toolTraces.add(McpToolTrace(
+                    serverId: toolCall.serverId,
+                    toolName: toolCall.toolName,
+                    arguments: toolCall.arguments,
+                    result: result,
+                  ));
                   requestHistory = [
                     ...requestHistory,
                     ChatMessage(role: ChatRole.assistant, content: content),
@@ -714,10 +822,11 @@ class ChatController extends StateNotifier<ChatState> {
                   ];
                   final reset = [...state.messages];
                   if (reset.isNotEmpty && reset.last.isStreaming) {
-                    reset[reset.length - 1] = const UiMessage(
+                    reset[reset.length - 1] = UiMessage(
                       role: ChatRole.assistant,
                       content: '',
                       isStreaming: true,
+                      toolCalls: List.of(toolTraces),
                     );
                     state = state.copyWith(messages: reset);
                   }
@@ -729,6 +838,12 @@ class ChatController extends StateNotifier<ChatState> {
                 } catch (e) {
                   final message =
                       e is McpException ? e.message : 'MCP tool failed: $e';
+                  toolTraces.add(McpToolTrace(
+                    serverId: toolCall.serverId,
+                    toolName: toolCall.toolName,
+                    arguments: toolCall.arguments,
+                    error: message,
+                  ));
                   await _finishGeneration(
                     op,
                     cid,
@@ -748,10 +863,11 @@ class ChatController extends StateNotifier<ChatState> {
                 // Reset the bubble to its "thinking" state for the retry.
                 final messages = [...state.messages];
                 if (messages.isNotEmpty && messages.last.isStreaming) {
-                  messages[messages.length - 1] = const UiMessage(
+                  messages[messages.length - 1] = UiMessage(
                     role: ChatRole.assistant,
                     content: '',
                     isStreaming: true,
+                    toolCalls: List.of(toolTraces),
                   );
                   state = state.copyWith(messages: messages);
                 }
@@ -888,12 +1004,23 @@ class ChatController extends StateNotifier<ChatState> {
           'The model used all of its tokens thinking without writing an '
           'answer. Raise "Max tokens" in Settings or ask a shorter question.';
     }
-    if (content.isNotEmpty || reasoning.isNotEmpty) {
+    final pendingToolCalls =
+        state.messages.isNotEmpty && state.messages.last.isStreaming
+            ? List<McpToolTrace>.of(state.messages.last.toolCalls)
+            : const <McpToolTrace>[];
+    if (conversationId < 0) {
+      // Incognito: keep the reply only in memory.
+    } else if (content.isNotEmpty || reasoning.isNotEmpty) {
       // A reasoning-only reply (thinking but no final text — happens when
       // a reasoning model is stopped by its token cap mid-thought) is
       // still a real reply and is persisted as such.
       _persistingOp = op;
-      final ok = await _persistAssistant(conversationId, content, reasoning);
+      final ok = await _persistAssistant(
+        conversationId,
+        content,
+        reasoning,
+        toolCalls: pendingToolCalls,
+      );
       if (_persistingOp == op) _persistingOp = null;
       if (!ok && persistError == null) {
         persistError = 'The reply could not be saved to chat history.';
@@ -934,8 +1061,9 @@ class ChatController extends StateNotifier<ChatState> {
   Future<bool> _persistAssistant(
     int conversationId,
     String content,
-    String reasoning,
-  ) async {
+    String reasoning, {
+    List<McpToolTrace> toolCalls = const [],
+  }) async {
     if (content.isEmpty && reasoning.isEmpty) return true;
     try {
       final db = _ref.read(chatDbProvider);
@@ -944,6 +1072,8 @@ class ChatController extends StateNotifier<ChatState> {
         role: ChatRole.assistant.wireName,
         content: content,
         reasoning: reasoning.isEmpty ? null : reasoning,
+        toolCalls:
+            toolCalls.isEmpty ? null : McpToolTrace.encodeList(toolCalls),
       );
       await db.touchConversation(conversationId);
       return true;
@@ -989,7 +1119,7 @@ class ChatController extends StateNotifier<ChatState> {
       isSearching: false,
     );
     final id = state.conversationId;
-    if (id != null && partial != null && !finishInFlight) {
+    if (id != null && id >= 0 && partial != null && !finishInFlight) {
       unawaited(_persistPartial(id, partial, partialReasoning));
     }
   }

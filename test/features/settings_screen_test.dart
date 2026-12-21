@@ -81,7 +81,7 @@ void main() {
 
     await tester.tap(find.text('Test connection'));
     await tester.pumpAndSettle();
-    expect(find.text('Reachable'), findsOneWidget);
+    expect(find.textContaining('Reachable'), findsOneWidget);
     expect(stub.requests, hasLength(1));
     expect(
         stub.requests.first.url.toString(), 'http://localhost:1234/v1/models');
@@ -169,7 +169,7 @@ void main() {
       final node = FocusManager.instance.primaryFocus!;
       expect(node.hasFocus, isTrue);
 
-      await tester.tap(find.text('Privacy by design'));
+      await tester.tap(find.text('Server').first);
       await tester.pump();
       expect(node.hasFocus, isFalse);
     });

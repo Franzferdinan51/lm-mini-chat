@@ -36,6 +36,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   bool _testing = false;
   bool? _testOk;
+  int? _testLatencyMs;
+  int? _testModelCount;
 
   Timer? _urlDebounce;
   Timer? _keyDebounce;
@@ -166,6 +168,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     setState(() {
       _testing = true;
       _testOk = null;
+      _testLatencyMs = null;
+      _testModelCount = null;
     });
     // Save the field values first: the test and the model refresh that
     // follows must both run against the same configuration — otherwise a
@@ -174,19 +178,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     await _flushUrl();
     await _flushKey();
     final settings = ref.read(settingsProvider);
+    final stopwatch = Stopwatch()..start();
     final ok = await ref.read(modelServiceProvider).ping(
           baseUrl: settings.baseUrl,
           apiKey: settings.apiKey,
         );
+    stopwatch.stop();
     if (!mounted) return;
+    var modelCount = 0;
+    if (ok) {
+      // A working endpoint deserves a fresh model list.
+      await ref.read(serverModelsProvider.notifier).refresh();
+      if (!mounted) return;
+      modelCount = ref.read(serverModelsProvider).models.length;
+    }
     setState(() {
       _testing = false;
       _testOk = ok;
+      _testLatencyMs = stopwatch.elapsedMilliseconds;
+      _testModelCount = ok ? modelCount : null;
     });
-    if (ok) {
-      // A working endpoint deserves a fresh model list.
-      ref.read(serverModelsProvider.notifier).refresh();
-    }
   }
 
   @override
@@ -345,7 +356,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ),
                             const SizedBox(width: 6),
                             Text(
-                              _testOk! ? 'Reachable' : 'Unreachable',
+                              _testOk!
+                                  ? 'Reachable${_testLatencyMs != null ? ' · ${_testLatencyMs} ms' : ''}${_testModelCount != null ? ' · $_testModelCount models' : ''}'
+                                  : 'Unreachable',
                               style: Theme.of(context).textTheme.labelMedium,
                             ),
                           ],
@@ -387,6 +400,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   subtitle: const Text(
                     'Give the model the device current date and time. '
                     'On by default.',
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _SectionCard(
+              accent: scheme.tertiary,
+              icon: Icons.lock_rounded,
+              title: 'Privacy',
+              subtitle: 'Keep the app behind Face ID, fingerprint or PIN.',
+              children: [
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: settings.appLockEnabled,
+                  onChanged: (value) => controller.setAppLockEnabled(value),
+                  title: const Text('App lock'),
+                  subtitle: const Text(
+                    'Ask for biometrics or device passcode when opening the app.',
                   ),
                 ),
               ],

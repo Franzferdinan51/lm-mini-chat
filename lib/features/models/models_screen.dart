@@ -101,7 +101,8 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
       ),
       body: RefreshIndicator(
         onRefresh: () => ref.read(serverModelsProvider.notifier).refresh(),
-        child: _buildBody(context, state, settings.baseUrl),
+        child: _buildBody(
+            context, state, settings.baseUrl, settings.favoriteModels),
       ),
     );
   }
@@ -110,6 +111,7 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
     BuildContext context,
     ServerModelsState state,
     String baseUrl,
+    Set<String> favorites,
   ) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
@@ -214,11 +216,17 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
     }
 
     final query = _query.trim().toLowerCase();
-    final visible = query.isEmpty
-        ? state.models
+    final visible = (query.isEmpty
+        ? [...state.models]
         : state.models
             .where((m) => m.id.toLowerCase().contains(query))
-            .toList();
+            .toList())
+      ..sort((a, b) {
+        final fa = favorites.contains(a.id) ? 0 : 1;
+        final fb = favorites.contains(b.id) ? 0 : 1;
+        if (fa != fb) return fa.compareTo(fb);
+        return a.id.compareTo(b.id);
+      });
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
@@ -280,6 +288,10 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                 isLoading: state.isLoadingModel(model.id),
                 isLoaded: state.isModelLoaded(model.id),
                 isUnloading: state.isUnloadingModel(model.id),
+                isFavorite: favorites.contains(model.id),
+                onToggleFavorite: () => ref
+                    .read(settingsProvider.notifier)
+                    .toggleFavoriteModel(model.id),
                 onTap: () => _select(model),
                 onLoad: () => _requestLoad(model),
                 onUnload: () => _unload(model),
@@ -397,6 +409,8 @@ class _ModelCard extends StatelessWidget {
     required this.isLoading,
     required this.isLoaded,
     required this.isUnloading,
+    required this.isFavorite,
+    required this.onToggleFavorite,
     required this.onTap,
     required this.onLoad,
     required this.onUnload,
@@ -407,6 +421,8 @@ class _ModelCard extends StatelessWidget {
   final bool isLoading;
   final bool isLoaded;
   final bool isUnloading;
+  final bool isFavorite;
+  final VoidCallback onToggleFavorite;
   final VoidCallback onTap;
   final VoidCallback onLoad;
   final VoidCallback onUnload;
@@ -513,6 +529,15 @@ class _ModelCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 4),
+              IconButton(
+                icon: Icon(
+                  isFavorite ? Icons.star_rounded : Icons.star_border_rounded,
+                ),
+                tooltip:
+                    isFavorite ? 'Remove from favorites' : 'Add to favorites',
+                color: isFavorite ? scheme.primary : scheme.onSurfaceVariant,
+                onPressed: onToggleFavorite,
+              ),
               if (isLoading || isUnloading)
                 const Padding(
                   padding: EdgeInsets.all(12),

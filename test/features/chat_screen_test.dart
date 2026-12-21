@@ -497,7 +497,9 @@ void main() {
 
       await tester.tap(find.byTooltip('History & search'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Delete conversation'));
+      await tester.tap(find.byTooltip('Conversation actions'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete').last);
       await tester.pumpAndSettle();
       expect(find.text('Delete conversation?'), findsOneWidget);
 
@@ -505,9 +507,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(await db.getConversation(convId), isNotNull);
 
-      await tester.tap(find.byTooltip('Delete conversation'));
+      await tester.tap(find.byTooltip('Conversation actions'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Delete'));
+      await tester.tap(find.text('Delete').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete').last);
       await tester.pumpAndSettle();
       expect(await db.getConversation(convId), isNull);
       // Close the sheet so its drift stream subscription is torn down, and
@@ -697,7 +701,9 @@ void main() {
         ),
         findsOneWidget,
       );
-      await tester.tap(find.byTooltip('Copy as Markdown'));
+      await tester.tap(find.byTooltip('Conversation actions'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Copy as Markdown').last);
       await settle(tester);
       expect(clipboard, hasLength(1));
       final text = (clipboard.single.arguments as Map)['text'] as String;
@@ -828,7 +834,9 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.tap(find.byTooltip('Rename conversation'));
+      await tester.tap(find.byTooltip('Conversation actions'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rename').last);
       await settle(tester);
       final field = find.descendant(
         of: find.byType(AlertDialog),

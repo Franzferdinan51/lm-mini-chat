@@ -17,6 +17,9 @@ class Conversations extends Table {
   /// Server model id this conversation was last used with (informational —
   /// the active model can be switched at any time).
   TextColumn get modelId => text().nullable()();
+  BoolColumn get pinned => boolean().withDefault(const Constant(false))();
+  TextColumn get folder => text().nullable()();
+  TextColumn get tags => text().nullable()();
   DateTimeColumn get createdAt => dateTime()();
   DateTimeColumn get updatedAt => dateTime()();
 }
@@ -37,6 +40,9 @@ class Messages extends Table {
   /// JSON array of local attachment descriptors (images/videos) added in
   /// schema v3. Null/empty for plain text messages.
   TextColumn get attachments => text().nullable()();
+
+  /// JSON array of MCP tool traces attached to an assistant reply (schema v4).
+  TextColumn get toolCalls => text().nullable()();
   DateTimeColumn get createdAt => dateTime()();
 }
 
@@ -51,7 +57,7 @@ class ChatDb extends _$ChatDb {
   ChatDb.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -66,6 +72,13 @@ class ChatDb extends _$ChatDb {
           if (from < 3) {
             // v3: messages gain a nullable attachments JSON column.
             await m.addColumn(messages, messages.attachments);
+          }
+          if (from < 4) {
+            // v4: conversations gain pinned/folder/tags; messages gain tool trace.
+            await m.addColumn(conversations, conversations.pinned);
+            await m.addColumn(conversations, conversations.folder);
+            await m.addColumn(conversations, conversations.tags);
+            await m.addColumn(messages, messages.toolCalls);
           }
         },
         beforeOpen: (details) async {
@@ -90,6 +103,7 @@ class ChatDb extends _$ChatDb {
   Stream<List<Conversation>> watchConversations() {
     return (select(conversations)
           ..orderBy([
+            (t) => OrderingTerm.desc(t.pinned),
             (t) => OrderingTerm.desc(t.updatedAt),
             (t) => OrderingTerm.desc(t.id),
           ]))
@@ -99,6 +113,7 @@ class ChatDb extends _$ChatDb {
   Future<List<Conversation>> getConversations({int limit = 20}) {
     return (select(conversations)
           ..orderBy([
+            (t) => OrderingTerm.desc(t.pinned),
             (t) => OrderingTerm.desc(t.updatedAt),
             (t) => OrderingTerm.desc(t.id),
           ])
@@ -175,6 +190,7 @@ class ChatDb extends _$ChatDb {
     required String content,
     String? reasoning,
     String? attachments,
+    String? toolCalls,
   }) {
     return into(messages).insert(
       MessagesCompanion.insert(
@@ -183,6 +199,7 @@ class ChatDb extends _$ChatDb {
         content: content,
         reasoning: Value(reasoning),
         attachments: Value(attachments),
+        toolCalls: Value(toolCalls),
         createdAt: DateTime.now(),
       ),
     );
@@ -224,6 +241,42 @@ class ChatDb extends _$ChatDb {
         .getSingleOrNull();
     if (last == null) return;
     await (delete(messages)..where((m) => m.id.equals(last.id))).go();
+  }
+
+  Future<void> setConversationPinned(int id, bool pinned) async {
+    await (update(conversations)..where((c) => c.id.equals(id)))
+        .write(ConversationsCompanion(pinned: Value(pinned)));
+  }
+
+  Future<void> setConversationFolder(int id, String? folder) async {
+    await (update(conversations)..where((c) => c.id.equals(id))).write(
+      ConversationsCompanion(
+        folder: Value(
+            folder == null || folder.trim().isEmpty ? null : folder.trim()),
+      ),
+    );
+  }
+
+  Future<void> setConversationTags(int id, List<String> tags) async {
+    final clean =
+        tags.map((t) => t.trim()).where((t) => t.isNotEmpty).toSet().toList();
+    await (update(conversations)..where((c) => c.id.equals(id))).write(
+      ConversationsCompanion(
+        tags: Value(clean.isEmpty ? null : clean.join(',')),
+      ),
+    );
+  }
+
+  Future<void> deleteMessagesFrom(int conversationId, int messageId) async {
+    await (delete(messages)
+          ..where((m) =>
+              m.conversationId.equals(conversationId) &
+              m.id.isBiggerOrEqualValue(messageId)))
+        .go();
+  }
+
+  Future<void> deleteMessage(int messageId) async {
+    await (delete(messages)..where((m) => m.id.equals(messageId))).go();
   }
 
   /// Full-text-ish search across all message bodies (chat history search).

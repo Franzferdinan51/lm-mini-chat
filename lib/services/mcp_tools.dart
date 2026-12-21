@@ -76,3 +76,79 @@ McpToolCall? parseMcpToolCall(String content) {
     return null;
   }
 }
+
+/// One executed (or denied) MCP tool call, kept with the assistant message
+/// so the UI can show a collapsible tool-used card. Persisted in
+/// messages.tool_calls (schema v4).
+class McpToolTrace {
+  const McpToolTrace({
+    required this.serverId,
+    required this.toolName,
+    required this.arguments,
+    this.result,
+    this.error,
+  });
+
+  final String serverId;
+  final String toolName;
+  final Map<String, dynamic> arguments;
+  final String? result;
+  final String? error;
+
+  bool get failed => error != null;
+
+  Map<String, dynamic> toJson() => {
+        'server': serverId,
+        'tool': toolName,
+        'arguments': arguments,
+        if (result != null) 'result': result,
+        if (error != null) 'error': error,
+      };
+
+  static McpToolTrace? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final server = raw['server'];
+    final tool = raw['tool'];
+    if (server is! String || tool is! String) return null;
+    final args = raw['arguments'];
+    final result = raw['result'];
+    final error = raw['error'];
+    return McpToolTrace(
+      serverId: server,
+      toolName: tool,
+      arguments: args is Map ? Map<String, dynamic>.from(args) : const {},
+      result: result is String ? result : null,
+      error: error is String ? error : null,
+    );
+  }
+
+  static List<McpToolTrace> listFromJson(String? encoded) {
+    if (encoded == null || encoded.trim().isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(encoded);
+      if (decoded is! List) return const [];
+      return decoded
+          .map(McpToolTrace.fromJson)
+          .whereType<McpToolTrace>()
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static String encodeList(List<McpToolTrace> traces) =>
+      jsonEncode(traces.map((t) => t.toJson()).toList());
+}
+
+/// Request shown to the user before a tool is executed.
+class McpToolApprovalRequest {
+  const McpToolApprovalRequest({
+    required this.serverId,
+    required this.toolName,
+    required this.arguments,
+  });
+
+  final String serverId;
+  final String toolName;
+  final Map<String, dynamic> arguments;
+}

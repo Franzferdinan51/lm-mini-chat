@@ -38,6 +38,25 @@ class $ConversationsTable extends Conversations
   late final GeneratedColumn<String> modelId = GeneratedColumn<String>(
       'model_id', aliasedName, true,
       type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _pinnedMeta = const VerificationMeta('pinned');
+  @override
+  late final GeneratedColumn<bool> pinned = GeneratedColumn<bool>(
+      'pinned', aliasedName, false,
+      type: DriftSqlType.bool,
+      requiredDuringInsert: false,
+      defaultConstraints:
+          GeneratedColumn.constraintIsAlways('CHECK ("pinned" IN (0, 1))'),
+      defaultValue: const Constant(false));
+  static const VerificationMeta _folderMeta = const VerificationMeta('folder');
+  @override
+  late final GeneratedColumn<String> folder = GeneratedColumn<String>(
+      'folder', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _tagsMeta = const VerificationMeta('tags');
+  @override
+  late final GeneratedColumn<String> tags = GeneratedColumn<String>(
+      'tags', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _createdAtMeta =
       const VerificationMeta('createdAt');
   @override
@@ -51,8 +70,17 @@ class $ConversationsTable extends Conversations
       'updated_at', aliasedName, false,
       type: DriftSqlType.dateTime, requiredDuringInsert: true);
   @override
-  List<GeneratedColumn> get $columns =>
-      [id, title, systemPrompt, modelId, createdAt, updatedAt];
+  List<GeneratedColumn> get $columns => [
+        id,
+        title,
+        systemPrompt,
+        modelId,
+        pinned,
+        folder,
+        tags,
+        createdAt,
+        updatedAt
+      ];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -81,6 +109,18 @@ class $ConversationsTable extends Conversations
     if (data.containsKey('model_id')) {
       context.handle(_modelIdMeta,
           modelId.isAcceptableOrUnknown(data['model_id']!, _modelIdMeta));
+    }
+    if (data.containsKey('pinned')) {
+      context.handle(_pinnedMeta,
+          pinned.isAcceptableOrUnknown(data['pinned']!, _pinnedMeta));
+    }
+    if (data.containsKey('folder')) {
+      context.handle(_folderMeta,
+          folder.isAcceptableOrUnknown(data['folder']!, _folderMeta));
+    }
+    if (data.containsKey('tags')) {
+      context.handle(
+          _tagsMeta, tags.isAcceptableOrUnknown(data['tags']!, _tagsMeta));
     }
     if (data.containsKey('created_at')) {
       context.handle(_createdAtMeta,
@@ -111,6 +151,12 @@ class $ConversationsTable extends Conversations
           .read(DriftSqlType.string, data['${effectivePrefix}system_prompt']),
       modelId: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}model_id']),
+      pinned: attachedDatabase.typeMapping
+          .read(DriftSqlType.bool, data['${effectivePrefix}pinned'])!,
+      folder: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}folder']),
+      tags: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}tags']),
       createdAt: attachedDatabase.typeMapping
           .read(DriftSqlType.dateTime, data['${effectivePrefix}created_at'])!,
       updatedAt: attachedDatabase.typeMapping
@@ -132,6 +178,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
   /// Server model id this conversation was last used with (informational —
   /// the active model can be switched at any time).
   final String? modelId;
+  final bool pinned;
+  final String? folder;
+  final String? tags;
   final DateTime createdAt;
   final DateTime updatedAt;
   const Conversation(
@@ -139,6 +188,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
       required this.title,
       this.systemPrompt,
       this.modelId,
+      required this.pinned,
+      this.folder,
+      this.tags,
       required this.createdAt,
       required this.updatedAt});
   @override
@@ -151,6 +203,13 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     }
     if (!nullToAbsent || modelId != null) {
       map['model_id'] = Variable<String>(modelId);
+    }
+    map['pinned'] = Variable<bool>(pinned);
+    if (!nullToAbsent || folder != null) {
+      map['folder'] = Variable<String>(folder);
+    }
+    if (!nullToAbsent || tags != null) {
+      map['tags'] = Variable<String>(tags);
     }
     map['created_at'] = Variable<DateTime>(createdAt);
     map['updated_at'] = Variable<DateTime>(updatedAt);
@@ -167,6 +226,10 @@ class Conversation extends DataClass implements Insertable<Conversation> {
       modelId: modelId == null && nullToAbsent
           ? const Value.absent()
           : Value(modelId),
+      pinned: Value(pinned),
+      folder:
+          folder == null && nullToAbsent ? const Value.absent() : Value(folder),
+      tags: tags == null && nullToAbsent ? const Value.absent() : Value(tags),
       createdAt: Value(createdAt),
       updatedAt: Value(updatedAt),
     );
@@ -180,6 +243,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
       title: serializer.fromJson<String>(json['title']),
       systemPrompt: serializer.fromJson<String?>(json['systemPrompt']),
       modelId: serializer.fromJson<String?>(json['modelId']),
+      pinned: serializer.fromJson<bool>(json['pinned']),
+      folder: serializer.fromJson<String?>(json['folder']),
+      tags: serializer.fromJson<String?>(json['tags']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
       updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
     );
@@ -192,6 +258,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
       'title': serializer.toJson<String>(title),
       'systemPrompt': serializer.toJson<String?>(systemPrompt),
       'modelId': serializer.toJson<String?>(modelId),
+      'pinned': serializer.toJson<bool>(pinned),
+      'folder': serializer.toJson<String?>(folder),
+      'tags': serializer.toJson<String?>(tags),
       'createdAt': serializer.toJson<DateTime>(createdAt),
       'updatedAt': serializer.toJson<DateTime>(updatedAt),
     };
@@ -202,6 +271,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           String? title,
           Value<String?> systemPrompt = const Value.absent(),
           Value<String?> modelId = const Value.absent(),
+          bool? pinned,
+          Value<String?> folder = const Value.absent(),
+          Value<String?> tags = const Value.absent(),
           DateTime? createdAt,
           DateTime? updatedAt}) =>
       Conversation(
@@ -210,6 +282,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
         systemPrompt:
             systemPrompt.present ? systemPrompt.value : this.systemPrompt,
         modelId: modelId.present ? modelId.value : this.modelId,
+        pinned: pinned ?? this.pinned,
+        folder: folder.present ? folder.value : this.folder,
+        tags: tags.present ? tags.value : this.tags,
         createdAt: createdAt ?? this.createdAt,
         updatedAt: updatedAt ?? this.updatedAt,
       );
@@ -221,6 +296,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           ? data.systemPrompt.value
           : this.systemPrompt,
       modelId: data.modelId.present ? data.modelId.value : this.modelId,
+      pinned: data.pinned.present ? data.pinned.value : this.pinned,
+      folder: data.folder.present ? data.folder.value : this.folder,
+      tags: data.tags.present ? data.tags.value : this.tags,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
     );
@@ -233,6 +311,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           ..write('title: $title, ')
           ..write('systemPrompt: $systemPrompt, ')
           ..write('modelId: $modelId, ')
+          ..write('pinned: $pinned, ')
+          ..write('folder: $folder, ')
+          ..write('tags: $tags, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt')
           ..write(')'))
@@ -240,8 +321,8 @@ class Conversation extends DataClass implements Insertable<Conversation> {
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, title, systemPrompt, modelId, createdAt, updatedAt);
+  int get hashCode => Object.hash(id, title, systemPrompt, modelId, pinned,
+      folder, tags, createdAt, updatedAt);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -250,6 +331,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           other.title == this.title &&
           other.systemPrompt == this.systemPrompt &&
           other.modelId == this.modelId &&
+          other.pinned == this.pinned &&
+          other.folder == this.folder &&
+          other.tags == this.tags &&
           other.createdAt == this.createdAt &&
           other.updatedAt == this.updatedAt);
 }
@@ -259,6 +343,9 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
   final Value<String> title;
   final Value<String?> systemPrompt;
   final Value<String?> modelId;
+  final Value<bool> pinned;
+  final Value<String?> folder;
+  final Value<String?> tags;
   final Value<DateTime> createdAt;
   final Value<DateTime> updatedAt;
   const ConversationsCompanion({
@@ -266,6 +353,9 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     this.title = const Value.absent(),
     this.systemPrompt = const Value.absent(),
     this.modelId = const Value.absent(),
+    this.pinned = const Value.absent(),
+    this.folder = const Value.absent(),
+    this.tags = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
   });
@@ -274,6 +364,9 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     required String title,
     this.systemPrompt = const Value.absent(),
     this.modelId = const Value.absent(),
+    this.pinned = const Value.absent(),
+    this.folder = const Value.absent(),
+    this.tags = const Value.absent(),
     required DateTime createdAt,
     required DateTime updatedAt,
   })  : title = Value(title),
@@ -284,6 +377,9 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     Expression<String>? title,
     Expression<String>? systemPrompt,
     Expression<String>? modelId,
+    Expression<bool>? pinned,
+    Expression<String>? folder,
+    Expression<String>? tags,
     Expression<DateTime>? createdAt,
     Expression<DateTime>? updatedAt,
   }) {
@@ -292,6 +388,9 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
       if (title != null) 'title': title,
       if (systemPrompt != null) 'system_prompt': systemPrompt,
       if (modelId != null) 'model_id': modelId,
+      if (pinned != null) 'pinned': pinned,
+      if (folder != null) 'folder': folder,
+      if (tags != null) 'tags': tags,
       if (createdAt != null) 'created_at': createdAt,
       if (updatedAt != null) 'updated_at': updatedAt,
     });
@@ -302,6 +401,9 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
       Value<String>? title,
       Value<String?>? systemPrompt,
       Value<String?>? modelId,
+      Value<bool>? pinned,
+      Value<String?>? folder,
+      Value<String?>? tags,
       Value<DateTime>? createdAt,
       Value<DateTime>? updatedAt}) {
     return ConversationsCompanion(
@@ -309,6 +411,9 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
       title: title ?? this.title,
       systemPrompt: systemPrompt ?? this.systemPrompt,
       modelId: modelId ?? this.modelId,
+      pinned: pinned ?? this.pinned,
+      folder: folder ?? this.folder,
+      tags: tags ?? this.tags,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -329,6 +434,15 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     if (modelId.present) {
       map['model_id'] = Variable<String>(modelId.value);
     }
+    if (pinned.present) {
+      map['pinned'] = Variable<bool>(pinned.value);
+    }
+    if (folder.present) {
+      map['folder'] = Variable<String>(folder.value);
+    }
+    if (tags.present) {
+      map['tags'] = Variable<String>(tags.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<DateTime>(createdAt.value);
     }
@@ -345,6 +459,9 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
           ..write('title: $title, ')
           ..write('systemPrompt: $systemPrompt, ')
           ..write('modelId: $modelId, ')
+          ..write('pinned: $pinned, ')
+          ..write('folder: $folder, ')
+          ..write('tags: $tags, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt')
           ..write(')'))
@@ -398,6 +515,12 @@ class $MessagesTable extends Messages with TableInfo<$MessagesTable, Message> {
   late final GeneratedColumn<String> attachments = GeneratedColumn<String>(
       'attachments', aliasedName, true,
       type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _toolCallsMeta =
+      const VerificationMeta('toolCalls');
+  @override
+  late final GeneratedColumn<String> toolCalls = GeneratedColumn<String>(
+      'tool_calls', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _createdAtMeta =
       const VerificationMeta('createdAt');
   @override
@@ -405,8 +528,16 @@ class $MessagesTable extends Messages with TableInfo<$MessagesTable, Message> {
       'created_at', aliasedName, false,
       type: DriftSqlType.dateTime, requiredDuringInsert: true);
   @override
-  List<GeneratedColumn> get $columns =>
-      [id, conversationId, role, content, reasoning, attachments, createdAt];
+  List<GeneratedColumn> get $columns => [
+        id,
+        conversationId,
+        role,
+        content,
+        reasoning,
+        attachments,
+        toolCalls,
+        createdAt
+      ];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -450,6 +581,10 @@ class $MessagesTable extends Messages with TableInfo<$MessagesTable, Message> {
           attachments.isAcceptableOrUnknown(
               data['attachments']!, _attachmentsMeta));
     }
+    if (data.containsKey('tool_calls')) {
+      context.handle(_toolCallsMeta,
+          toolCalls.isAcceptableOrUnknown(data['tool_calls']!, _toolCallsMeta));
+    }
     if (data.containsKey('created_at')) {
       context.handle(_createdAtMeta,
           createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta));
@@ -477,6 +612,8 @@ class $MessagesTable extends Messages with TableInfo<$MessagesTable, Message> {
           .read(DriftSqlType.string, data['${effectivePrefix}reasoning']),
       attachments: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}attachments']),
+      toolCalls: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}tool_calls']),
       createdAt: attachedDatabase.typeMapping
           .read(DriftSqlType.dateTime, data['${effectivePrefix}created_at'])!,
     );
@@ -502,6 +639,9 @@ class Message extends DataClass implements Insertable<Message> {
   /// JSON array of local attachment descriptors (images/videos) added in
   /// schema v3. Null/empty for plain text messages.
   final String? attachments;
+
+  /// JSON array of MCP tool traces attached to an assistant reply (schema v4).
+  final String? toolCalls;
   final DateTime createdAt;
   const Message(
       {required this.id,
@@ -510,6 +650,7 @@ class Message extends DataClass implements Insertable<Message> {
       required this.content,
       this.reasoning,
       this.attachments,
+      this.toolCalls,
       required this.createdAt});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -523,6 +664,9 @@ class Message extends DataClass implements Insertable<Message> {
     }
     if (!nullToAbsent || attachments != null) {
       map['attachments'] = Variable<String>(attachments);
+    }
+    if (!nullToAbsent || toolCalls != null) {
+      map['tool_calls'] = Variable<String>(toolCalls);
     }
     map['created_at'] = Variable<DateTime>(createdAt);
     return map;
@@ -540,6 +684,9 @@ class Message extends DataClass implements Insertable<Message> {
       attachments: attachments == null && nullToAbsent
           ? const Value.absent()
           : Value(attachments),
+      toolCalls: toolCalls == null && nullToAbsent
+          ? const Value.absent()
+          : Value(toolCalls),
       createdAt: Value(createdAt),
     );
   }
@@ -554,6 +701,7 @@ class Message extends DataClass implements Insertable<Message> {
       content: serializer.fromJson<String>(json['content']),
       reasoning: serializer.fromJson<String?>(json['reasoning']),
       attachments: serializer.fromJson<String?>(json['attachments']),
+      toolCalls: serializer.fromJson<String?>(json['toolCalls']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
     );
   }
@@ -567,6 +715,7 @@ class Message extends DataClass implements Insertable<Message> {
       'content': serializer.toJson<String>(content),
       'reasoning': serializer.toJson<String?>(reasoning),
       'attachments': serializer.toJson<String?>(attachments),
+      'toolCalls': serializer.toJson<String?>(toolCalls),
       'createdAt': serializer.toJson<DateTime>(createdAt),
     };
   }
@@ -578,6 +727,7 @@ class Message extends DataClass implements Insertable<Message> {
           String? content,
           Value<String?> reasoning = const Value.absent(),
           Value<String?> attachments = const Value.absent(),
+          Value<String?> toolCalls = const Value.absent(),
           DateTime? createdAt}) =>
       Message(
         id: id ?? this.id,
@@ -586,6 +736,7 @@ class Message extends DataClass implements Insertable<Message> {
         content: content ?? this.content,
         reasoning: reasoning.present ? reasoning.value : this.reasoning,
         attachments: attachments.present ? attachments.value : this.attachments,
+        toolCalls: toolCalls.present ? toolCalls.value : this.toolCalls,
         createdAt: createdAt ?? this.createdAt,
       );
   Message copyWithCompanion(MessagesCompanion data) {
@@ -599,6 +750,7 @@ class Message extends DataClass implements Insertable<Message> {
       reasoning: data.reasoning.present ? data.reasoning.value : this.reasoning,
       attachments:
           data.attachments.present ? data.attachments.value : this.attachments,
+      toolCalls: data.toolCalls.present ? data.toolCalls.value : this.toolCalls,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
     );
   }
@@ -612,14 +764,15 @@ class Message extends DataClass implements Insertable<Message> {
           ..write('content: $content, ')
           ..write('reasoning: $reasoning, ')
           ..write('attachments: $attachments, ')
+          ..write('toolCalls: $toolCalls, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(
-      id, conversationId, role, content, reasoning, attachments, createdAt);
+  int get hashCode => Object.hash(id, conversationId, role, content, reasoning,
+      attachments, toolCalls, createdAt);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -630,6 +783,7 @@ class Message extends DataClass implements Insertable<Message> {
           other.content == this.content &&
           other.reasoning == this.reasoning &&
           other.attachments == this.attachments &&
+          other.toolCalls == this.toolCalls &&
           other.createdAt == this.createdAt);
 }
 
@@ -640,6 +794,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
   final Value<String> content;
   final Value<String?> reasoning;
   final Value<String?> attachments;
+  final Value<String?> toolCalls;
   final Value<DateTime> createdAt;
   const MessagesCompanion({
     this.id = const Value.absent(),
@@ -648,6 +803,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
     this.content = const Value.absent(),
     this.reasoning = const Value.absent(),
     this.attachments = const Value.absent(),
+    this.toolCalls = const Value.absent(),
     this.createdAt = const Value.absent(),
   });
   MessagesCompanion.insert({
@@ -657,6 +813,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
     required String content,
     this.reasoning = const Value.absent(),
     this.attachments = const Value.absent(),
+    this.toolCalls = const Value.absent(),
     required DateTime createdAt,
   })  : conversationId = Value(conversationId),
         role = Value(role),
@@ -669,6 +826,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
     Expression<String>? content,
     Expression<String>? reasoning,
     Expression<String>? attachments,
+    Expression<String>? toolCalls,
     Expression<DateTime>? createdAt,
   }) {
     return RawValuesInsertable({
@@ -678,6 +836,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
       if (content != null) 'content': content,
       if (reasoning != null) 'reasoning': reasoning,
       if (attachments != null) 'attachments': attachments,
+      if (toolCalls != null) 'tool_calls': toolCalls,
       if (createdAt != null) 'created_at': createdAt,
     });
   }
@@ -689,6 +848,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
       Value<String>? content,
       Value<String?>? reasoning,
       Value<String?>? attachments,
+      Value<String?>? toolCalls,
       Value<DateTime>? createdAt}) {
     return MessagesCompanion(
       id: id ?? this.id,
@@ -697,6 +857,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
       content: content ?? this.content,
       reasoning: reasoning ?? this.reasoning,
       attachments: attachments ?? this.attachments,
+      toolCalls: toolCalls ?? this.toolCalls,
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -722,6 +883,9 @@ class MessagesCompanion extends UpdateCompanion<Message> {
     if (attachments.present) {
       map['attachments'] = Variable<String>(attachments.value);
     }
+    if (toolCalls.present) {
+      map['tool_calls'] = Variable<String>(toolCalls.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<DateTime>(createdAt.value);
     }
@@ -737,6 +901,7 @@ class MessagesCompanion extends UpdateCompanion<Message> {
           ..write('content: $content, ')
           ..write('reasoning: $reasoning, ')
           ..write('attachments: $attachments, ')
+          ..write('toolCalls: $toolCalls, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
@@ -773,6 +938,9 @@ typedef $$ConversationsTableCreateCompanionBuilder = ConversationsCompanion
   required String title,
   Value<String?> systemPrompt,
   Value<String?> modelId,
+  Value<bool> pinned,
+  Value<String?> folder,
+  Value<String?> tags,
   required DateTime createdAt,
   required DateTime updatedAt,
 });
@@ -782,6 +950,9 @@ typedef $$ConversationsTableUpdateCompanionBuilder = ConversationsCompanion
   Value<String> title,
   Value<String?> systemPrompt,
   Value<String?> modelId,
+  Value<bool> pinned,
+  Value<String?> folder,
+  Value<String?> tags,
   Value<DateTime> createdAt,
   Value<DateTime> updatedAt,
 });
@@ -826,6 +997,15 @@ class $$ConversationsTableFilterComposer
 
   ColumnFilters<String> get modelId => $composableBuilder(
       column: $table.modelId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<bool> get pinned => $composableBuilder(
+      column: $table.pinned, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get folder => $composableBuilder(
+      column: $table.folder, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get tags => $composableBuilder(
+      column: $table.tags, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<DateTime> get createdAt => $composableBuilder(
       column: $table.createdAt, builder: (column) => ColumnFilters(column));
@@ -877,6 +1057,15 @@ class $$ConversationsTableOrderingComposer
   ColumnOrderings<String> get modelId => $composableBuilder(
       column: $table.modelId, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<bool> get pinned => $composableBuilder(
+      column: $table.pinned, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get folder => $composableBuilder(
+      column: $table.folder, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get tags => $composableBuilder(
+      column: $table.tags, builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<DateTime> get createdAt => $composableBuilder(
       column: $table.createdAt, builder: (column) => ColumnOrderings(column));
 
@@ -904,6 +1093,15 @@ class $$ConversationsTableAnnotationComposer
 
   GeneratedColumn<String> get modelId =>
       $composableBuilder(column: $table.modelId, builder: (column) => column);
+
+  GeneratedColumn<bool> get pinned =>
+      $composableBuilder(column: $table.pinned, builder: (column) => column);
+
+  GeneratedColumn<String> get folder =>
+      $composableBuilder(column: $table.folder, builder: (column) => column);
+
+  GeneratedColumn<String> get tags =>
+      $composableBuilder(column: $table.tags, builder: (column) => column);
 
   GeneratedColumn<DateTime> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
@@ -960,6 +1158,9 @@ class $$ConversationsTableTableManager extends RootTableManager<
             Value<String> title = const Value.absent(),
             Value<String?> systemPrompt = const Value.absent(),
             Value<String?> modelId = const Value.absent(),
+            Value<bool> pinned = const Value.absent(),
+            Value<String?> folder = const Value.absent(),
+            Value<String?> tags = const Value.absent(),
             Value<DateTime> createdAt = const Value.absent(),
             Value<DateTime> updatedAt = const Value.absent(),
           }) =>
@@ -968,6 +1169,9 @@ class $$ConversationsTableTableManager extends RootTableManager<
             title: title,
             systemPrompt: systemPrompt,
             modelId: modelId,
+            pinned: pinned,
+            folder: folder,
+            tags: tags,
             createdAt: createdAt,
             updatedAt: updatedAt,
           ),
@@ -976,6 +1180,9 @@ class $$ConversationsTableTableManager extends RootTableManager<
             required String title,
             Value<String?> systemPrompt = const Value.absent(),
             Value<String?> modelId = const Value.absent(),
+            Value<bool> pinned = const Value.absent(),
+            Value<String?> folder = const Value.absent(),
+            Value<String?> tags = const Value.absent(),
             required DateTime createdAt,
             required DateTime updatedAt,
           }) =>
@@ -984,6 +1191,9 @@ class $$ConversationsTableTableManager extends RootTableManager<
             title: title,
             systemPrompt: systemPrompt,
             modelId: modelId,
+            pinned: pinned,
+            folder: folder,
+            tags: tags,
             createdAt: createdAt,
             updatedAt: updatedAt,
           ),
@@ -1038,6 +1248,7 @@ typedef $$MessagesTableCreateCompanionBuilder = MessagesCompanion Function({
   required String content,
   Value<String?> reasoning,
   Value<String?> attachments,
+  Value<String?> toolCalls,
   required DateTime createdAt,
 });
 typedef $$MessagesTableUpdateCompanionBuilder = MessagesCompanion Function({
@@ -1047,6 +1258,7 @@ typedef $$MessagesTableUpdateCompanionBuilder = MessagesCompanion Function({
   Value<String> content,
   Value<String?> reasoning,
   Value<String?> attachments,
+  Value<String?> toolCalls,
   Value<DateTime> createdAt,
 });
 
@@ -1092,6 +1304,9 @@ class $$MessagesTableFilterComposer extends Composer<_$ChatDb, $MessagesTable> {
 
   ColumnFilters<String> get attachments => $composableBuilder(
       column: $table.attachments, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get toolCalls => $composableBuilder(
+      column: $table.toolCalls, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<DateTime> get createdAt => $composableBuilder(
       column: $table.createdAt, builder: (column) => ColumnFilters(column));
@@ -1141,6 +1356,9 @@ class $$MessagesTableOrderingComposer
   ColumnOrderings<String> get attachments => $composableBuilder(
       column: $table.attachments, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get toolCalls => $composableBuilder(
+      column: $table.toolCalls, builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<DateTime> get createdAt => $composableBuilder(
       column: $table.createdAt, builder: (column) => ColumnOrderings(column));
 
@@ -1188,6 +1406,9 @@ class $$MessagesTableAnnotationComposer
 
   GeneratedColumn<String> get attachments => $composableBuilder(
       column: $table.attachments, builder: (column) => column);
+
+  GeneratedColumn<String> get toolCalls =>
+      $composableBuilder(column: $table.toolCalls, builder: (column) => column);
 
   GeneratedColumn<DateTime> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
@@ -1242,6 +1463,7 @@ class $$MessagesTableTableManager extends RootTableManager<
             Value<String> content = const Value.absent(),
             Value<String?> reasoning = const Value.absent(),
             Value<String?> attachments = const Value.absent(),
+            Value<String?> toolCalls = const Value.absent(),
             Value<DateTime> createdAt = const Value.absent(),
           }) =>
               MessagesCompanion(
@@ -1251,6 +1473,7 @@ class $$MessagesTableTableManager extends RootTableManager<
             content: content,
             reasoning: reasoning,
             attachments: attachments,
+            toolCalls: toolCalls,
             createdAt: createdAt,
           ),
           createCompanionCallback: ({
@@ -1260,6 +1483,7 @@ class $$MessagesTableTableManager extends RootTableManager<
             required String content,
             Value<String?> reasoning = const Value.absent(),
             Value<String?> attachments = const Value.absent(),
+            Value<String?> toolCalls = const Value.absent(),
             required DateTime createdAt,
           }) =>
               MessagesCompanion.insert(
@@ -1269,6 +1493,7 @@ class $$MessagesTableTableManager extends RootTableManager<
             content: content,
             reasoning: reasoning,
             attachments: attachments,
+            toolCalls: toolCalls,
             createdAt: createdAt,
           ),
           withReferenceMapper: (p0) => p0

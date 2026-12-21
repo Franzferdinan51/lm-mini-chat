@@ -319,4 +319,29 @@ void main() {
           (await db.getMessages(other)).map((m) => m.content), ['unrelated']);
     });
   });
+
+  group('Chat organization', () {
+    test('pinned, folder and tags persist and pinned sorts first', () async {
+      final a = await db.insertConversation(title: 'a');
+      final b = await db.insertConversation(title: 'b');
+      await db.setConversationPinned(a, true);
+      await db.setConversationFolder(a, 'Work');
+      await db.setConversationTags(a, ['x', 'y', 'x', ' ']);
+
+      final row = (await db.getConversation(a))!;
+      expect(row.pinned, isTrue);
+      expect(row.folder, 'Work');
+      expect(row.tags, 'x,y');
+      expect((await db.watchConversations().first).first.id, a);
+
+      await db.setConversationFolder(a, '  ');
+      await db.setConversationTags(a, [' ', '']);
+      await db.setConversationPinned(a, false);
+      final cleared = (await db.getConversation(a))!;
+      expect(cleared.pinned, isFalse);
+      expect(cleared.folder, isNull);
+      expect(cleared.tags, isNull);
+      expect((await db.watchConversations().first).first.id, b);
+    });
+  });
 }

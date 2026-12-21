@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../data/chat_db.dart';
 import '../services/inference_engine.dart';
 import '../services/attachment_service.dart';
+import '../services/document_service.dart';
 import '../services/video_thumbnailer.dart';
 import '../services/model_service.dart';
 import '../services/remote_engine.dart';
@@ -34,6 +35,8 @@ class SettingsState {
     this.braveApiKey,
     this.genUiEnabled = true,
     this.timeToolEnabled = true,
+    this.favoriteModels = const {},
+    this.appLockEnabled = false,
   });
 
   final String baseUrl;
@@ -55,6 +58,12 @@ class SettingsState {
   /// Give the model the current device date/time as context by default.
   final bool timeToolEnabled;
 
+  /// Model ids the user pinned/favorited in the Models tab.
+  final Set<String> favoriteModels;
+
+  /// Require biometric/device auth before showing the app.
+  final bool appLockEnabled;
+
   SettingsState copyWith({
     String? baseUrl,
     String? apiKey,
@@ -69,6 +78,8 @@ class SettingsState {
     bool clearBraveApiKey = false,
     bool? genUiEnabled,
     bool? timeToolEnabled,
+    Set<String>? favoriteModels,
+    bool? appLockEnabled,
   }) {
     return SettingsState(
       baseUrl: baseUrl ?? this.baseUrl,
@@ -82,6 +93,8 @@ class SettingsState {
       braveApiKey: clearBraveApiKey ? null : (braveApiKey ?? this.braveApiKey),
       genUiEnabled: genUiEnabled ?? this.genUiEnabled,
       timeToolEnabled: timeToolEnabled ?? this.timeToolEnabled,
+      favoriteModels: favoriteModels ?? this.favoriteModels,
+      appLockEnabled: appLockEnabled ?? this.appLockEnabled,
     );
   }
 }
@@ -107,6 +120,8 @@ class SettingsController extends StateNotifier<SettingsState> {
   static const _kBraveKey = 'settings.braveApiKey';
   static const _kGenUi = 'settings.genUiEnabled';
   static const _kTimeTool = 'settings.timeToolEnabled';
+  static const _kFavorites = 'settings.favoriteModels.v1';
+  static const _kAppLock = 'settings.appLock.v1';
 
   Future<void> _load() async {
     // Snapshot the state at load start: any field the user edits while the
@@ -123,6 +138,16 @@ class SettingsController extends StateNotifier<SettingsState> {
       final braveKey = await _storage.read(key: _kBraveKey);
       final genUiStored = await _storage.read(key: _kGenUi);
       final timeToolStored = await _storage.read(key: _kTimeTool);
+      final favoritesStored = await _storage.read(key: _kFavorites);
+      final appLockStored = await _storage.read(key: _kAppLock);
+      var loadedFavorites = <String>{};
+      if (favoritesStored != null && favoritesStored.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(favoritesStored);
+          if (decoded is List)
+            loadedFavorites = decoded.whereType<String>().toSet();
+        } catch (_) {}
+      }
       if (!mounted) return;
 
       var loadedParams = const GenerationParams();
@@ -167,7 +192,15 @@ class SettingsController extends StateNotifier<SettingsState> {
       final timeTool = cur.timeToolEnabled != start.timeToolEnabled
           ? cur.timeToolEnabled
           : (timeToolStored != 'false');
-      state = state.copyWith(genUiEnabled: genUi, timeToolEnabled: timeTool);
+      state = state.copyWith(
+        genUiEnabled: genUi,
+        timeToolEnabled: timeTool,
+        favoriteModels:
+            cur.favoriteModels.isEmpty ? loadedFavorites : cur.favoriteModels,
+        appLockEnabled: cur.appLockEnabled != start.appLockEnabled
+            ? cur.appLockEnabled
+            : appLockStored == 'true',
+      );
     } catch (_) {
       // Secure storage unavailable or unreadable: keep the current
       // (default or already-edited) state instead of crashing the app.
@@ -241,6 +274,26 @@ class SettingsController extends StateNotifier<SettingsState> {
     state = state.copyWith(timeToolEnabled: enabled);
     await _storage.write(key: _kTimeTool, value: enabled ? 'true' : 'false');
   }
+
+  Future<void> toggleFavoriteModel(String modelId) async {
+    final next = {...state.favoriteModels};
+    if (next.contains(modelId)) {
+      next.remove(modelId);
+    } else {
+      next.add(modelId);
+    }
+    state = state.copyWith(favoriteModels: next);
+    try {
+      await _storage.write(key: _kFavorites, value: jsonEncode(next.toList()));
+    } catch (_) {}
+  }
+
+  Future<void> setAppLockEnabled(bool enabled) async {
+    state = state.copyWith(appLockEnabled: enabled);
+    try {
+      await _storage.write(key: _kAppLock, value: enabled ? 'true' : 'false');
+    } catch (_) {}
+  }
 }
 
 final settingsProvider =
@@ -272,6 +325,10 @@ final webSearchServiceProvider = Provider<WebSearchService>((ref) {
   final service = WebSearchService();
   ref.onDispose(service.dispose);
   return service;
+});
+
+final documentServiceProvider = Provider<DocumentService>((ref) {
+  return DocumentService();
 });
 
 final attachmentServiceProvider = Provider<AttachmentService>((ref) {

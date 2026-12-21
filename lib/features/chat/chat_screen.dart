@@ -1,14 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../data/chat_db.dart';
 import '../../services/attachment_service.dart';
 import '../../services/inference_engine.dart';
+import '../../services/mcp_tools.dart';
+import '../../services/prompt_library.dart';
+import '../../state/mcp_provider.dart';
 import '../../state/providers.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/time_format.dart';
@@ -35,6 +40,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// list — scrolling up to re-read earlier messages must not be yanked
   /// back down on every streamed token.
   bool _stickToBottom = true;
+  bool _showJumpToBottom = false;
 
   @override
   void initState() {
@@ -42,7 +48,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     WidgetsBinding.instance.addObserver(this);
     _scroll.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ref.read(chatControllerProvider.notifier).resumePending();
+      if (!mounted) return;
+      ref.read(chatControllerProvider.notifier).toolApprovalHandler =
+          _approveToolCall;
+      ref.read(chatControllerProvider.notifier).resumePending();
     });
   }
 
@@ -68,6 +77,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (!_scroll.hasClients) return;
     final pos = _scroll.position;
     _stickToBottom = (pos.maxScrollExtent - pos.pixels) < 160;
+    final show = !_stickToBottom;
+    if (show != _showJumpToBottom && mounted) {
+      setState(() => _showJumpToBottom = show);
+    }
   }
 
   void _scrollToBottom({bool animate = false}) {
@@ -84,6 +97,78 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _scroll.jumpTo(target);
       }
     });
+  }
+
+  /// Ask before an MCP connector performs an action. "Always allow" is
+  /// remembered per server/tool in secure storage.
+  Future<bool> _approveToolCall(McpToolApprovalRequest request) async {
+    if (!mounted) return false;
+    final decision = await showDialog<_ToolApproval>(
+      context: context,
+      builder: (dialogContext) {
+        final scheme = Theme.of(dialogContext).colorScheme;
+        return AlertDialog(
+          title: const Text('Allow tool action?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${request.serverId} · ${request.toolName}',
+                style: Theme.of(dialogContext)
+                    .textTheme
+                    .titleSmall
+                    ?.copyWith(color: scheme.primary),
+              ),
+              const SizedBox(height: 8),
+              const Text('The model wants to run this connector tool with:'),
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                constraints: const BoxConstraints(maxHeight: 180),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    const JsonEncoder.withIndent('  ')
+                        .convert(request.arguments),
+                    style:
+                        const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () =>
+                  Navigator.of(dialogContext).pop(_ToolApproval.deny),
+              child: const Text('Deny'),
+            ),
+            TextButton(
+              onPressed: () =>
+                  Navigator.of(dialogContext).pop(_ToolApproval.once),
+              child: const Text('Allow once'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.of(dialogContext).pop(_ToolApproval.always),
+              child: const Text('Always allow'),
+            ),
+          ],
+        );
+      },
+    );
+    if (decision == _ToolApproval.always) {
+      await ref
+          .read(mcpControllerProvider.notifier)
+          .approveTool(request.serverId, request.toolName);
+      return true;
+    }
+    return decision == _ToolApproval.once;
   }
 
   Future<void> _send() async {
@@ -145,6 +230,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     Navigator.of(sheetContext).pop(_AttachSource.camera),
               ),
               ListTile(
+                leading: const Icon(Icons.description_outlined),
+                title: const Text('Document'),
+                subtitle:
+                    const Text('PDF, DOCX or text — inserts extracted text'),
+                onTap: () =>
+                    Navigator.of(sheetContext).pop(_AttachSource.document),
+              ),
+              ListTile(
                 leading: const Icon(Icons.videocam_outlined),
                 title: const Text('Video'),
                 subtitle: const Text(
@@ -171,6 +264,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         case _AttachSource.video:
           final one = await service.pickVideo();
           if (one != null) picked = [one];
+        case _AttachSource.document:
+          await _pickDocument();
+          return;
       }
       if (!mounted || picked.isEmpty) return;
       final rejected = <ChatAttachment>[];
@@ -205,6 +301,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
     } catch (e) {
       if (mounted) _showAttachmentMessage('Could not attach the file: $e');
+    }
+  }
+
+  Future<void> _pickDocument() async {
+    try {
+      final doc = await ref.read(documentServiceProvider).pickAndExtract();
+      if (doc == null || !mounted) return;
+      if (doc.text.trim().isEmpty) {
+        _showAttachmentMessage('No readable text found in ${doc.name}.');
+        return;
+      }
+      final existing = _composer.text.trim();
+      final addition = '[Document: ${doc.name}]\n${doc.text.trim()}';
+      final next = existing.isEmpty ? addition : '$existing\n\n$addition';
+      _composer.text = next;
+      _composer.selection = TextSelection.collapsed(offset: next.length);
+      setState(() {});
+      _showAttachmentMessage('Added text from ${doc.name}');
+    } catch (e) {
+      if (mounted) _showAttachmentMessage('Could not read the document: $e');
     }
   }
 
@@ -304,6 +420,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
   }
 
+  Future<void> _openPromptLibrary() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => _PromptLibrarySheet(
+        onSelected: (prompt) {
+          Navigator.of(sheetContext).pop();
+          _composer.text = prompt;
+          _composer.selection = TextSelection.collapsed(offset: prompt.length);
+        },
+      ),
+    );
+  }
+
   Future<void> _openModelPicker() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -387,6 +518,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             media.size.width > media.size.height;
 
         return Scaffold(
+          floatingActionButton: _showJumpToBottom && state.messages.isNotEmpty
+              ? Padding(
+                  padding: const EdgeInsets.only(bottom: 76),
+                  child: FloatingActionButton.small(
+                    tooltip: 'Jump to latest',
+                    onPressed: () {
+                      setState(() => _showJumpToBottom = false);
+                      _scrollToBottom(animate: true);
+                    },
+                    child: const Icon(Icons.keyboard_arrow_down_rounded),
+                  ),
+                )
+              : null,
           appBar: tightLandscape
               ? PreferredSize(
                   preferredSize: Size.zero,
@@ -396,6 +540,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   titleSpacing: 8,
                   title: _ModelChip(onTap: _openModelPicker),
                   actions: [
+                    IconButton(
+                      icon: Icon(
+                        state.incognito
+                            ? Icons.visibility_off_rounded
+                            : Icons.visibility_outlined,
+                      ),
+                      color: state.incognito ? scheme.primary : null,
+                      tooltip: state.incognito
+                          ? 'Incognito on — tap to turn off'
+                          : 'Incognito chat',
+                      onPressed: () => ref
+                          .read(chatControllerProvider.notifier)
+                          .setIncognito(!state.incognito),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.auto_stories_rounded),
+                      tooltip: 'Prompt library',
+                      onPressed: _openPromptLibrary,
+                    ),
                     IconButton(
                       icon: Badge(
                         isLabelVisible: state.systemPrompt.trim().isNotEmpty,
@@ -420,6 +583,35 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 ),
           body: Column(
             children: [
+              if (state.incognito)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.tertiaryContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.visibility_off_rounded,
+                          size: 16, color: scheme.onTertiaryContainer),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Incognito — new messages are not saved to history.',
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelSmall
+                              ?.copyWith(color: scheme.onTertiaryContainer),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               if (state.error != null)
                 _ErrorBanner(
                   message: state.error!,
@@ -469,6 +661,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                     message.id != null &&
                                     !state.isGenerating
                                 ? () => _editMessage(i, message)
+                                : null,
+                            onRegenerateFrom: message.role == ChatRole.user &&
+                                    message.id != null &&
+                                    !state.isGenerating
+                                ? () => ref
+                                    .read(chatControllerProvider.notifier)
+                                    .regenerateFrom(i)
                                 : null,
                           );
                         },
@@ -829,7 +1028,7 @@ class _EmptyState extends ConsumerWidget {
 // Composer
 // ---------------------------------------------------------------------------
 
-enum _AttachSource { images, camera, video }
+enum _AttachSource { images, camera, video, document }
 
 class _Composer extends StatelessWidget {
   const _Composer({
@@ -1148,6 +1347,12 @@ void _showImagePreview(BuildContext context, ChatAttachment attachment) {
 // Messages
 // ---------------------------------------------------------------------------
 
+int _estimateTokens(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return 0;
+  return (trimmed.length / 4).ceil();
+}
+
 void _copyText(BuildContext context, String text) {
   Clipboard.setData(ClipboardData(text: text));
   ScaffoldMessenger.of(context)
@@ -1161,17 +1366,23 @@ class _MessageBubble extends StatelessWidget {
     this.onGenUiAction,
     this.onRegenerate,
     this.onEdit,
+    this.onRegenerateFrom,
   });
 
   final UiMessage message;
   final ValueChanged<String>? onGenUiAction;
   final VoidCallback? onRegenerate;
   final VoidCallback? onEdit;
+  final VoidCallback? onRegenerateFrom;
 
   @override
   Widget build(BuildContext context) {
     return message.role == ChatRole.user
-        ? _UserBubble(message: message, onEdit: onEdit)
+        ? _UserBubble(
+            message: message,
+            onEdit: onEdit,
+            onRegenerateFrom: onRegenerateFrom,
+          )
         : _AssistantBubble(
             message: message,
             onGenUiAction: onGenUiAction,
@@ -1181,10 +1392,12 @@ class _MessageBubble extends StatelessWidget {
 }
 
 class _UserBubble extends StatelessWidget {
-  const _UserBubble({required this.message, this.onEdit});
+  const _UserBubble(
+      {required this.message, this.onEdit, this.onRegenerateFrom});
 
   final UiMessage message;
   final VoidCallback? onEdit;
+  final VoidCallback? onRegenerateFrom;
 
   @override
   Widget build(BuildContext context) {
@@ -1198,14 +1411,27 @@ class _UserBubble extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            if (onEdit != null)
+            if (onRegenerateFrom != null || onEdit != null)
               Padding(
                 padding: const EdgeInsets.only(right: 4, bottom: 4),
-                child: IconButton(
-                  icon: const Icon(Icons.edit_outlined, size: 18),
-                  tooltip: 'Edit message',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: onEdit,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (onRegenerateFrom != null)
+                      IconButton(
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        tooltip: 'Regenerate from here',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onRegenerateFrom,
+                      ),
+                    if (onEdit != null)
+                      IconButton(
+                        icon: const Icon(Icons.edit_outlined, size: 18),
+                        tooltip: 'Edit message',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onEdit,
+                      ),
+                  ],
                 ),
               ),
             Flexible(
@@ -1327,6 +1553,8 @@ class _AssistantBubble extends StatelessWidget {
               children: [
                 if (message.reasoning.isNotEmpty)
                   _ReasoningPanel(message: message),
+                if (message.toolCalls.isNotEmpty)
+                  _ToolCallsCard(toolCalls: message.toolCalls),
                 if (message.content.isNotEmpty)
                   Container(
                     width: double.infinity,
@@ -1390,6 +1618,16 @@ class _AssistantBubble extends StatelessWidget {
                             tooltip: 'Regenerate reply',
                             onPressed: onRegenerate!,
                           ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '~${_estimateTokens(message.content)} tokens',
+                          style:
+                              Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                        ),
                       ],
                     ),
                   ),
@@ -1594,6 +1832,102 @@ class _TypingDotsState extends State<_TypingDots>
           ],
         );
       },
+    );
+  }
+}
+
+enum _ToolApproval { deny, once, always }
+
+class _ToolCallsCard extends StatelessWidget {
+  const _ToolCallsCard({required this.toolCalls});
+
+  final List<McpToolTrace> toolCalls;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final failed = toolCalls.any((t) => t.failed);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Container(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: failed
+                ? scheme.error.withValues(alpha: 0.45)
+                : scheme.outlineVariant,
+          ),
+        ),
+        child: ExpansionTile(
+          tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+          childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          shape: const Border(),
+          collapsedShape: const Border(),
+          leading: Icon(
+            failed ? Icons.error_outline_rounded : Icons.handyman_outlined,
+            size: 18,
+            color: failed ? scheme.error : scheme.primary,
+          ),
+          title: Text(
+            toolCalls.length == 1
+                ? 'Tool used · ${toolCalls.first.toolName}'
+                : 'Tools used · ${toolCalls.length}',
+            style: theme.textTheme.labelLarge,
+          ),
+          subtitle: Text(
+            failed ? 'One or more calls had an error' : 'Tap to inspect',
+            style: theme.textTheme.labelSmall,
+          ),
+          children: [
+            for (final call in toolCalls)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SelectableText(
+                        '${call.serverId} / ${call.toolName}',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: scheme.primary,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      SelectableText(
+                        'Arguments: ${const JsonEncoder.withIndent('  ').convert(call.arguments)}',
+                        style: const TextStyle(
+                            fontFamily: 'monospace', fontSize: 11),
+                      ),
+                      if (call.result != null) ...[
+                        const SizedBox(height: 4),
+                        SelectableText(
+                          call.result!.length > 1200
+                              ? '${call.result!.substring(0, 1200)}…'
+                              : call.result!,
+                          style: const TextStyle(
+                              fontFamily: 'monospace', fontSize: 11),
+                        ),
+                      ],
+                      if (call.error != null) ...[
+                        const SizedBox(height: 4),
+                        SelectableText(
+                          'Error: ${call.error}',
+                          style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 11,
+                              color: scheme.error),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1846,26 +2180,73 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
     }
   }
 
+  Future<void> _togglePin(Conversation c) async {
+    await ref.read(chatDbProvider).setConversationPinned(c.id, !c.pinned);
+  }
+
+  String _markdownFor(Conversation c, List<Message> rows) {
+    final buffer = StringBuffer()
+      ..writeln('# ${c.title}')
+      ..writeln();
+    for (final m in rows) {
+      final attachments = ChatAttachment.listFromJson(m.attachments);
+      if (m.content.trim().isEmpty && attachments.isEmpty) continue;
+      buffer.writeln(m.role == 'user' ? '**You:**' : '**Assistant:**');
+      for (final attachment in attachments) {
+        final label = attachment.isVideo ? 'video' : 'image';
+        final name =
+            attachment.name.isEmpty ? attachment.path : attachment.name;
+        buffer.writeln('[$label: $name]');
+      }
+      if (m.content.trim().isNotEmpty) buffer.writeln(m.content.trim());
+      buffer.writeln();
+    }
+    return buffer.toString().trim();
+  }
+
+  Future<void> _shareConversation(Conversation c) async {
+    try {
+      final rows = await ref.read(chatDbProvider).getMessages(c.id);
+      final text = _markdownFor(c, rows);
+      await SharePlus.instance.share(
+        ShareParams(text: text, subject: c.title),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+            const SnackBar(content: Text('Could not share the conversation')));
+    }
+  }
+
+  Future<void> _editMeta(Conversation c) async {
+    final result = await showDialog<_ConversationMeta>(
+      context: context,
+      builder: (_) => _ConversationMetaDialog(
+        folder: c.folder ?? '',
+        tags: c.tags ?? '',
+      ),
+    );
+    if (result == null || !mounted) return;
+    final db = ref.read(chatDbProvider);
+    await db.setConversationFolder(c.id, result.folder);
+    await db.setConversationTags(
+      c.id,
+      result.tags
+          .split(',')
+          .map((t) => t.trim())
+          .where((t) => t.isNotEmpty)
+          .toList(),
+    );
+  }
+
   Future<void> _copyConversation(Conversation c) async {
     try {
       final rows = await ref.read(chatDbProvider).getMessages(c.id);
-      final buffer = StringBuffer()
-        ..writeln('# ${c.title}')
-        ..writeln();
-      for (final m in rows) {
-        final attachments = ChatAttachment.listFromJson(m.attachments);
-        if (m.content.trim().isEmpty && attachments.isEmpty) continue;
-        buffer.writeln(m.role == 'user' ? '**You:**' : '**Assistant:**');
-        for (final attachment in attachments) {
-          final label = attachment.isVideo ? 'video' : 'image';
-          final name =
-              attachment.name.isEmpty ? attachment.path : attachment.name;
-          buffer.writeln('[$label: $name]');
-        }
-        if (m.content.trim().isNotEmpty) buffer.writeln(m.content.trim());
-        buffer.writeln();
-      }
-      await Clipboard.setData(ClipboardData(text: buffer.toString().trim()));
+      await Clipboard.setData(
+        ClipboardData(text: _markdownFor(c, rows)),
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
@@ -1987,7 +2368,9 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
                                 shape: BoxShape.circle,
                               ),
                               child: Icon(
-                                Icons.chat_bubble_outline_rounded,
+                                c.pinned
+                                    ? Icons.push_pin_rounded
+                                    : Icons.chat_bubble_outline_rounded,
                                 size: 18,
                                 color: isActive
                                     ? scheme.onPrimaryContainer
@@ -2000,30 +2383,63 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
                               overflow: TextOverflow.ellipsis,
                             ),
                             subtitle: Text(
-                              isActive
-                                  ? 'Current · ${formatRelativeTime(c.updatedAt)}'
-                                  : formatRelativeTime(c.updatedAt),
+                              [
+                                if (isActive) 'Current',
+                                if ((c.folder ?? '').isNotEmpty) c.folder!,
+                                if ((c.tags ?? '').isNotEmpty) c.tags!,
+                                formatRelativeTime(c.updatedAt),
+                              ].join(' · '),
                             ),
                             selected: isActive,
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 IconButton(
-                                  icon: const Icon(
-                                      Icons.drive_file_rename_outline_rounded),
-                                  tooltip: 'Rename conversation',
-                                  onPressed: () => _renameConversation(c),
+                                  icon: Icon(
+                                    c.pinned
+                                        ? Icons.push_pin_rounded
+                                        : Icons.push_pin_outlined,
+                                  ),
+                                  tooltip: c.pinned ? 'Unpin' : 'Pin',
+                                  onPressed: () => _togglePin(c),
                                 ),
-                                IconButton(
-                                  icon: const Icon(Icons.copy_all_rounded),
-                                  tooltip: 'Copy as Markdown',
-                                  onPressed: () => _copyConversation(c),
-                                ),
-                                IconButton(
-                                  icon:
-                                      const Icon(Icons.delete_outline_rounded),
-                                  tooltip: 'Delete conversation',
-                                  onPressed: () => _confirmDelete(c),
+                                PopupMenuButton<String>(
+                                  tooltip: 'Conversation actions',
+                                  onSelected: (value) {
+                                    if (value == 'rename') {
+                                      _renameConversation(c);
+                                    } else if (value == 'copy') {
+                                      _copyConversation(c);
+                                    } else if (value == 'share') {
+                                      _shareConversation(c);
+                                    } else if (value == 'meta') {
+                                      _editMeta(c);
+                                    } else if (value == 'delete') {
+                                      _confirmDelete(c);
+                                    }
+                                  },
+                                  itemBuilder: (_) => const [
+                                    PopupMenuItem(
+                                      value: 'rename',
+                                      child: Text('Rename'),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'share',
+                                      child: Text('Share as Markdown'),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'copy',
+                                      child: Text('Copy as Markdown'),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'meta',
+                                      child: Text('Folder & tags'),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'delete',
+                                      child: Text('Delete'),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -2075,6 +2491,172 @@ class _SheetEmpty extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _PromptLibrarySheet extends ConsumerWidget {
+  const _PromptLibrarySheet({required this.onSelected});
+
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final prompts = ref.watch(promptLibraryProvider);
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.75,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 8, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text('Prompt library',
+                        style: theme.textTheme.titleLarge),
+                  ),
+                  IconButton(
+                    tooltip: 'Add prompt',
+                    icon: const Icon(Icons.add_rounded),
+                    onPressed: () async {
+                      final created = await showDialog<PromptTemplate>(
+                        context: context,
+                        builder: (_) => const _PromptEditorDialog(),
+                      );
+                      if (created == null) return;
+                      await ref
+                          .read(promptLibraryProvider.notifier)
+                          .add(created);
+                    },
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: ListView.builder(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                itemCount: prompts.length,
+                itemBuilder: (context, i) {
+                  final prompt = prompts[i];
+                  return Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      title: Text(prompt.title),
+                      subtitle: Text(
+                        prompt.body,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Chip(
+                            label: Text(prompt.category),
+                            visualDensity: VisualDensity.compact,
+                            labelStyle: theme.textTheme.labelSmall,
+                          ),
+                          if (!defaultPromptTemplates
+                              .any((p) => p.id == prompt.id))
+                            IconButton(
+                              tooltip: 'Delete prompt',
+                              icon: const Icon(Icons.delete_outline_rounded),
+                              onPressed: () => ref
+                                  .read(promptLibraryProvider.notifier)
+                                  .remove(prompt.id),
+                            ),
+                        ],
+                      ),
+                      onTap: () => onSelected(prompt.body),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PromptEditorDialog extends StatefulWidget {
+  const _PromptEditorDialog();
+
+  @override
+  State<_PromptEditorDialog> createState() => _PromptEditorDialogState();
+}
+
+class _PromptEditorDialogState extends State<_PromptEditorDialog> {
+  final _title = TextEditingController();
+  final _body = TextEditingController();
+  final _category = TextEditingController(text: 'General');
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _body.dispose();
+    _category.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = _title.text.trim();
+    final body = _body.text.trim();
+    return AlertDialog(
+      title: const Text('New prompt'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _title,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: 'Title'),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _body,
+              minLines: 3,
+              maxLines: 6,
+              decoration: const InputDecoration(labelText: 'Prompt'),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _category,
+              decoration: const InputDecoration(labelText: 'Category'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: title.isEmpty || body.isEmpty
+              ? null
+              : () => Navigator.of(context).pop(
+                    PromptTemplate(
+                      id: 'custom_${DateTime.now().microsecondsSinceEpoch}',
+                      title: title,
+                      body: body,
+                      category: _category.text.trim().isEmpty
+                          ? 'General'
+                          : _category.text.trim(),
+                    ),
+                  ),
+          child: const Text('Save'),
+        ),
+      ],
     );
   }
 }
@@ -2188,6 +2770,81 @@ class _RenameConversationDialogState extends State<_RenameConversationDialog> {
         ),
         FilledButton(
           onPressed: _submit,
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ConversationMeta {
+  const _ConversationMeta({required this.folder, required this.tags});
+  final String folder;
+  final String tags;
+}
+
+class _ConversationMetaDialog extends StatefulWidget {
+  const _ConversationMetaDialog({required this.folder, required this.tags});
+  final String folder;
+  final String tags;
+
+  @override
+  State<_ConversationMetaDialog> createState() =>
+      _ConversationMetaDialogState();
+}
+
+class _ConversationMetaDialogState extends State<_ConversationMetaDialog> {
+  late final TextEditingController _folder;
+  late final TextEditingController _tags;
+
+  @override
+  void initState() {
+    super.initState();
+    _folder = TextEditingController(text: widget.folder);
+    _tags = TextEditingController(text: widget.tags);
+  }
+
+  @override
+  void dispose() {
+    _folder.dispose();
+    _tags.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Folder & tags'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _folder,
+            decoration: const InputDecoration(
+              labelText: 'Folder',
+              hintText: 'e.g. Work',
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _tags,
+            decoration: const InputDecoration(
+              labelText: 'Tags',
+              hintText: 'comma,separated,tags',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(
+            _ConversationMeta(
+                folder: _folder.text.trim(), tags: _tags.text.trim()),
+          ),
           child: const Text('Save'),
         ),
       ],

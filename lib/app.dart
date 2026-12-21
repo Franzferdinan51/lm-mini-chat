@@ -7,6 +7,7 @@ import 'features/models/models_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'state/providers.dart';
 import 'theme/app_theme.dart';
+import 'widgets/app_lock.dart';
 
 /// Root widget: theme from [settingsProvider], four-tab shell
 /// (Chat / Models / Connectors / Settings) with an [IndexedStack] so each tab
@@ -29,7 +30,7 @@ class LmMiniChatApp extends ConsumerWidget {
       darkTheme: AppTheme.dark(),
       builder: (context, child) =>
           AppBackdrop(child: child ?? const SizedBox.shrink()),
-      home: _HomeShell(initialIndex: initialIndex),
+      home: AppLockGate(child: _HomeShell(initialIndex: initialIndex)),
     );
   }
 }

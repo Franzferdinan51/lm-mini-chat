@@ -23,6 +23,8 @@ class McpState {
     this.errors = const {},
     this.isLoading = false,
     this.loaded = false,
+    this.approvedTools = const {},
+    this.disabledTools = const {},
   });
 
   final List<McpServerConfig> servers;
@@ -33,9 +35,25 @@ class McpState {
   final bool isLoading;
   final bool loaded;
 
+  /// Keys are "serverId/toolName". Always-allow approvals and per-tool
+  /// disabled switches are persisted in secure storage.
+  final Set<String> approvedTools;
+  final Set<String> disabledTools;
+
+  static String toolKey(String serverId, String toolName) =>
+      '$serverId/$toolName';
+
+  bool isToolApproved(String serverId, String toolName) =>
+      approvedTools.contains(toolKey(serverId, toolName));
+
+  bool isToolEnabled(String serverId, String toolName) =>
+      !disabledTools.contains(toolKey(serverId, toolName));
+
   List<McpTool> get enabledTools => [
         for (final server in servers)
-          if (server.enabled) ...?tools[server.id],
+          if (server.enabled)
+            ...?tools[server.id]
+                ?.where((t) => isToolEnabled(server.id, t.name)),
       ];
 
   McpState copyWith({
@@ -44,6 +62,8 @@ class McpState {
     Map<String, String>? errors,
     bool? isLoading,
     bool? loaded,
+    Set<String>? approvedTools,
+    Set<String>? disabledTools,
   }) {
     return McpState(
       servers: servers ?? this.servers,
@@ -51,6 +71,8 @@ class McpState {
       errors: errors ?? this.errors,
       isLoading: isLoading ?? this.isLoading,
       loaded: loaded ?? this.loaded,
+      approvedTools: approvedTools ?? this.approvedTools,
+      disabledTools: disabledTools ?? this.disabledTools,
     );
   }
 }
@@ -63,10 +85,14 @@ class McpController extends StateNotifier<McpState> {
   final Ref _ref;
   static const _storage = FlutterSecureStorage();
   static const _key = 'mcp.servers.v1';
+  static const _approvedKey = 'mcp.approvedTools.v1';
+  static const _disabledKey = 'mcp.disabledTools.v1';
 
   Future<void> _load() async {
     try {
       final raw = await _storage.read(key: _key);
+      final approvedRaw = await _storage.read(key: _approvedKey);
+      final disabledRaw = await _storage.read(key: _disabledKey);
       final servers = <McpServerConfig>[];
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
@@ -84,11 +110,69 @@ class McpController extends StateNotifier<McpState> {
         }
       }
       if (!mounted) return;
-      state = state.copyWith(servers: servers, loaded: true);
+      state = state.copyWith(
+        servers: servers,
+        approvedTools: _decodeSet(approvedRaw),
+        disabledTools: _decodeSet(disabledRaw),
+        loaded: true,
+      );
       if (servers.isNotEmpty) unawaited(refreshAll());
     } catch (_) {
       if (mounted) state = state.copyWith(loaded: true);
     }
+  }
+
+  Set<String> _decodeSet(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) return decoded.whereType<String>().toSet();
+    } catch (_) {}
+    return const {};
+  }
+
+  Future<void> _persistToolPrefs() async {
+    try {
+      await _storage.write(
+        key: _approvedKey,
+        value: jsonEncode(state.approvedTools.toList()),
+      );
+      await _storage.write(
+        key: _disabledKey,
+        value: jsonEncode(state.disabledTools.toList()),
+      );
+    } catch (_) {}
+  }
+
+  /// Remember "Always allow" for a tool.
+  Future<void> approveTool(String serverId, String toolName) async {
+    final key = McpState.toolKey(serverId, toolName);
+    state = state.copyWith(approvedTools: {...state.approvedTools, key});
+    await _persistToolPrefs();
+  }
+
+  Future<void> revokeToolApproval(String serverId, String toolName) async {
+    final key = McpState.toolKey(serverId, toolName);
+    state =
+        state.copyWith(approvedTools: {...state.approvedTools}..remove(key));
+    await _persistToolPrefs();
+  }
+
+  /// Enable or disable a single tool for the model.
+  Future<void> setToolEnabled(
+    String serverId,
+    String toolName,
+    bool enabled,
+  ) async {
+    final key = McpState.toolKey(serverId, toolName);
+    final next = {...state.disabledTools};
+    if (enabled) {
+      next.remove(key);
+    } else {
+      next.add(key);
+    }
+    state = state.copyWith(disabledTools: next);
+    await _persistToolPrefs();
   }
 
   Future<void> _persist() async {

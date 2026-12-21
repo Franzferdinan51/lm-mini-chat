@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/mcp_catalog.dart';
@@ -70,6 +73,17 @@ class ConnectorsScreen extends ConsumerWidget {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.sync_rounded),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'Connector settings',
+            onSelected: (value) {
+              if (value == 'export') _exportConfig(context, ref);
+              if (value == 'import') _importConfig(context, ref);
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'export', child: Text('Export config')),
+              PopupMenuItem(value: 'import', child: Text('Import config')),
+            ],
           ),
           IconButton(
             tooltip: 'Add custom MCP server',
@@ -174,6 +188,7 @@ class ConnectorsScreen extends ConsumerWidget {
                       : null,
                   onEdit: () => _openEditor(context, ref, existing: server),
                   onDelete: () => _confirmDelete(context, ref, server),
+                  onManageTools: () => _openToolsSheet(context, ref, server),
                 ),
               const SizedBox(height: 20),
             ],
@@ -199,6 +214,139 @@ class ConnectorsScreen extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _openToolsSheet(
+    BuildContext context,
+    WidgetRef ref,
+    McpServerConfig server,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => Consumer(
+        builder: (context, ref, _) {
+          final state = ref.watch(mcpControllerProvider);
+          final tools = state.tools[server.id] ?? const <McpTool>[];
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.7,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    title: Text('${server.name} tools',
+                        style: Theme.of(context).textTheme.titleMedium),
+                    subtitle: const Text(
+                        'Disabled tools are not offered to the model.'),
+                  ),
+                  if (tools.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.all(24),
+                      child:
+                          Text('No tools discovered yet. Tap Refresh first.'),
+                    )
+                  else
+                    Expanded(
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: [
+                          for (final tool in tools)
+                            SwitchListTile(
+                              title: Text(tool.name),
+                              subtitle: tool.description.isEmpty
+                                  ? null
+                                  : Text(
+                                      tool.description,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                              value: state.isToolEnabled(server.id, tool.name),
+                              onChanged: (v) => ref
+                                  .read(mcpControllerProvider.notifier)
+                                  .setToolEnabled(server.id, tool.name, v),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _exportConfig(BuildContext context, WidgetRef ref) async {
+    final servers = ref.read(mcpControllerProvider).servers;
+    final safe = [
+      for (final s in servers)
+        {
+          'id': s.id,
+          'name': s.name,
+          'url': s.url,
+          'enabled': s.enabled,
+          if (s.presetId != null) 'presetId': s.presetId,
+        }
+    ];
+    await Clipboard.setData(
+      ClipboardData(text: const JsonEncoder.withIndent('  ').convert(safe)),
+    );
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Copied connector config (no tokens or secrets)'),
+        ),
+      );
+  }
+
+  Future<void> _importConfig(BuildContext context, WidgetRef ref) async {
+    final text = await showDialog<String>(
+      context: context,
+      builder: (_) => const _ImportConnectorsDialog(),
+    );
+    if (text == null || text.trim().isEmpty) return;
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is! List) throw const FormatException('Expected a JSON list');
+      var imported = 0;
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final map = Map<String, dynamic>.from(item);
+        final name = map['name'] as String? ?? 'Imported connector';
+        final url = map['url'] as String? ?? '';
+        if (url.trim().isEmpty) continue;
+        await ref.read(mcpControllerProvider.notifier).addServer(
+              McpServerConfig(
+                id: '',
+                name: name,
+                url: url,
+                enabled: map['enabled'] as bool? ?? true,
+                presetId: map['presetId'] as String?,
+              ),
+            );
+        imported++;
+      }
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+              content: Text(
+                  'Imported $imported connector(s). Add tokens or OAuth where needed.')),
+        );
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('Import failed: $e')));
+    }
   }
 
   Future<void> _confirmDelete(
@@ -330,6 +478,7 @@ class _ConnectedServerCard extends StatelessWidget {
     required this.onReconnect,
     required this.onEdit,
     required this.onDelete,
+    required this.onManageTools,
   });
 
   final McpServerConfig server;
@@ -340,6 +489,7 @@ class _ConnectedServerCard extends StatelessWidget {
   final VoidCallback? onReconnect;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+  final VoidCallback onManageTools;
 
   @override
   Widget build(BuildContext context) {
@@ -466,6 +616,12 @@ class _ConnectedServerCard extends StatelessWidget {
                     onPressed: onReconnect,
                     icon: const Icon(Icons.login_rounded, size: 16),
                     label: const Text('Reconnect'),
+                  ),
+                if (tools.isNotEmpty)
+                  TextButton.icon(
+                    onPressed: onManageTools,
+                    icon: const Icon(Icons.tune_rounded, size: 16),
+                    label: const Text('Tools'),
                   ),
                 TextButton.icon(
                   onPressed: onRefresh,
@@ -943,6 +1099,50 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
             onPressed: _connecting ? null : _save,
             child: Text(_autoOAuth ? 'Save token' : 'Save'),
           ),
+      ],
+    );
+  }
+}
+
+class _ImportConnectorsDialog extends StatefulWidget {
+  const _ImportConnectorsDialog();
+
+  @override
+  State<_ImportConnectorsDialog> createState() =>
+      _ImportConnectorsDialogState();
+}
+
+class _ImportConnectorsDialogState extends State<_ImportConnectorsDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Import connectors'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        minLines: 5,
+        maxLines: 10,
+        decoration: const InputDecoration(
+          hintText: 'Paste exported connector JSON…',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: const Text('Import'),
+        ),
       ],
     );
   }

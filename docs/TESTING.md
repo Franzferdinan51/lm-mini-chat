@@ -23,9 +23,9 @@ The app is a thin client — inference performance is the server's. Budgets cove
 
 ## Test suite structure
 
-The `test/` directory holds 256 unit and widget tests:
+The `test/` directory holds 259 unit and widget tests:
 
-- `test/services/` — `inference_engine_test.dart`, `model_service_test.dart`, `remote_engine_test.dart`
+- `test/services/` — `inference_engine_test.dart`, `model_service_test.dart`, `remote_engine_test.dart`, `prompt_library_test.dart`
 - `test/data/` — `chat_db_test.dart`, including schema migration tests (v1 → v2)
 - `test/state/` — `providers_test.dart` (model list refresh/filtering, loaded instances, unload)
 - `test/features/` — `chat_controller_test.dart` (controller) and widget tests for the chat, models, and settings screens

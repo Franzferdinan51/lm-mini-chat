@@ -55,6 +55,8 @@ class McpOAuthService {
         (resourceMeta['resource'] is String
             ? resourceMeta['resource'] as String
             : server.url);
+    _parseEndpoint(authorizationEndpoint, 'authorization endpoint', server);
+    _parseEndpoint(tokenEndpoint, 'token endpoint', server);
 
     var clientId =
         (clientIdOverride != null && clientIdOverride.trim().isNotEmpty)
@@ -214,16 +216,23 @@ class McpOAuthService {
         ? response['refresh_token'] as String
         : keepRefreshToken;
     final expiresIn = response['expires_in'];
-    final expiresAt = expiresIn is num
-        ? DateTime.now().millisecondsSinceEpoch + (expiresIn.toInt() * 1000)
-        : null;
+    final expiresSeconds = switch (expiresIn) {
+      num v => v.toInt(),
+      String v => int.tryParse(v.trim()),
+      _ => null,
+    };
+    final expiresAt = expiresSeconds == null
+        ? null
+        : DateTime.now().millisecondsSinceEpoch + (expiresSeconds * 1000);
     final returnedScope = response['scope'];
     return server.copyWith(
       token: accessToken,
       oauthClientId: clientId,
       oauthClientSecret: clientSecret ?? server.oauthClientSecret,
       oauthRefreshToken: refreshToken,
+      clearOAuthRefreshToken: refreshToken == null,
       oauthExpiresAt: expiresAt,
+      clearOAuthExpiresAt: expiresAt == null,
       oauthTokenEndpoint: tokenEndpoint,
       oauthScope: returnedScope is String && returnedScope.isNotEmpty
           ? returnedScope
@@ -316,7 +325,25 @@ class McpOAuthService {
 
   static String _originOf(Uri uri) {
     final port = uri.hasPort ? ':${uri.port}' : '';
-    return '${uri.scheme}://${uri.host}$port';
+    final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+    return '${uri.scheme}://$host$port';
+  }
+
+  static Uri _parseEndpoint(
+    String raw,
+    String label,
+    McpServerConfig server,
+  ) {
+    final uri = Uri.tryParse(raw.trim());
+    final scheme = uri?.scheme.toLowerCase() ?? '';
+    if (uri == null ||
+        uri.host.isEmpty ||
+        (scheme != 'http' && scheme != 'https')) {
+      throw McpOAuthException(
+        '${server.name} advertised an invalid $label.',
+      );
+    }
+    return uri;
   }
 
   Future<Map<String, dynamic>?> _authorizationMetadata(String issuer) async {
@@ -339,8 +366,17 @@ class McpOAuthService {
 
   Future<Map<String, dynamic>?> _getJson(String url) async {
     try {
-      final response = await _client.get(Uri.parse(url),
-          headers: const {'Accept': 'application/json'}).timeout(_timeout);
+      final uri = Uri.tryParse(url);
+      final scheme = uri?.scheme.toLowerCase() ?? '';
+      if (uri == null ||
+          uri.host.isEmpty ||
+          (scheme != 'http' && scheme != 'https')) {
+        return null;
+      }
+      final response = await _client.get(
+        uri,
+        headers: const {'Accept': 'application/json'},
+      ).timeout(_timeout);
       if (response.statusCode < 200 || response.statusCode >= 300) return null;
       final decoded = jsonDecode(response.body);
       if (decoded is Map) return Map<String, dynamic>.from(decoded);
@@ -378,9 +414,11 @@ class McpOAuthService {
     final methods = authMeta['token_endpoint_auth_methods_supported'];
     final supportsNone = methods is List && methods.contains('none');
     final authMethod = supportsNone ? 'none' : 'client_secret_post';
+    final registrationUri =
+        _parseEndpoint(registrationEndpoint, 'registration endpoint', server);
     final response = await _client
         .post(
-          Uri.parse(registrationEndpoint),
+          registrationUri,
           headers: const {
             'Content-Type': 'application/json',
             'Accept': 'application/json',
@@ -426,9 +464,10 @@ class McpOAuthService {
     String tokenEndpoint,
     Map<String, String> form,
   ) async {
+    final tokenUri = _parseEndpoint(tokenEndpoint, 'token endpoint', server);
     final response = await _client
         .post(
-          Uri.parse(tokenEndpoint),
+          tokenUri,
           headers: const {
             'Content-Type': 'application/x-www-form-urlencoded',
             'Accept': 'application/json',

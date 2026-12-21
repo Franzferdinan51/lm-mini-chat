@@ -63,6 +63,8 @@ class McpServerConfig {
     String? oauthClientSecret,
     String? oauthRefreshToken,
     int? oauthExpiresAt,
+    bool clearOAuthRefreshToken = false,
+    bool clearOAuthExpiresAt = false,
     String? oauthTokenEndpoint,
     String? oauthScope,
     String? oauthResource,
@@ -78,10 +80,16 @@ class McpServerConfig {
       oauthClientId: clearOAuth ? null : (oauthClientId ?? this.oauthClientId),
       oauthClientSecret:
           clearOAuth ? null : (oauthClientSecret ?? this.oauthClientSecret),
-      oauthRefreshToken:
-          clearOAuth ? null : (oauthRefreshToken ?? this.oauthRefreshToken),
-      oauthExpiresAt:
-          clearOAuth ? null : (oauthExpiresAt ?? this.oauthExpiresAt),
+      oauthRefreshToken: clearOAuth
+          ? null
+          : (clearOAuthRefreshToken
+              ? null
+              : (oauthRefreshToken ?? this.oauthRefreshToken)),
+      oauthExpiresAt: clearOAuth
+          ? null
+          : (clearOAuthExpiresAt
+              ? null
+              : (oauthExpiresAt ?? this.oauthExpiresAt)),
       oauthTokenEndpoint:
           clearOAuth ? null : (oauthTokenEndpoint ?? this.oauthTokenEndpoint),
       oauthScope: clearOAuth ? null : (oauthScope ?? this.oauthScope),
@@ -296,7 +304,10 @@ class McpClient {
     bool allowEmpty = false,
   }) async {
     final uri = Uri.tryParse(server.url.trim());
-    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+    final scheme = uri?.scheme.toLowerCase();
+    if (uri == null ||
+        (scheme != 'http' && scheme != 'https') ||
+        uri.host.isEmpty) {
       throw McpException('Invalid MCP server URL for ${server.name}.');
     }
     final headers = <String, String>{
@@ -340,34 +351,56 @@ class McpClient {
     if (body.isEmpty) {
       throw const McpException('MCP server returned an empty response.');
     }
-    final contentType = response.headers['content-type'] ?? '';
-    if (contentType.contains('text/event-stream') || body.startsWith('data:')) {
+    final contentType = (response.headers['content-type'] ?? '').toLowerCase();
+    final firstLine = body.split('\n').first.trimLeft();
+    if (contentType.contains('text/event-stream') ||
+        firstLine.startsWith('data:')) {
       Map<String, dynamic>? fallback;
-      for (final line in const LineSplitter().convert(body)) {
-        final trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        final data = trimmed.substring(5).trim();
-        if (data.isEmpty || data == '[DONE]') continue;
+      Map<String, dynamic>? matched;
+      final dataLines = <String>[];
+
+      void processEvent() {
+        if (dataLines.isEmpty) return;
+        final data = dataLines.join('\n').trim();
+        dataLines.clear();
+        if (data.isEmpty || data == '[DONE]') return;
         try {
           final decoded = jsonDecode(data);
           if (decoded is Map) {
             final map = Map<String, dynamic>.from(decoded);
             fallback = map;
-            if (map['id'] == id) return map;
+            if (map['id'] == id) matched = map;
           }
         } catch (_) {
           // Ignore keep-alives / non-JSON event data.
         }
       }
-      if (fallback != null) return fallback;
+
+      for (final line in const LineSplitter().convert(body)) {
+        if (line.trim().isEmpty) {
+          processEvent();
+          if (matched != null) return matched!;
+          continue;
+        }
+        final trimmed = line.trimLeft();
+        if (trimmed.startsWith('data:')) {
+          var data = trimmed.substring(5);
+          if (data.startsWith(' ')) data = data.substring(1);
+          dataLines.add(data);
+        }
+      }
+      processEvent();
+      if (matched != null) return matched!;
+      if (fallback != null) return fallback!;
       throw const McpException('MCP server sent no JSON-RPC response.');
     }
-    final decoded = jsonDecode(body);
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(body);
+    } on FormatException {
+      throw const McpException('MCP server returned invalid JSON.');
+    }
     if (decoded is Map) {
-      if (decoded['id'] != id && decoded['id'] != null) {
-        // A server that always answers with a different id is still a valid
-        // JSON-RPC response for a single in-flight request.
-      }
       return Map<String, dynamic>.from(decoded);
     }
     throw const McpException('MCP server returned an unexpected response.');

@@ -233,4 +233,76 @@ void main() {
     expect(result.token, 'custom-access');
     expect(result.oauthClientId, 'my-client');
   });
+
+  test('parses string expires_in during token refresh', () async {
+    final client = MockClient((request) async {
+      expect(request.url.path, '/token');
+      return http.Response(
+        jsonEncode({'access_token': 'new-access', 'expires_in': ' 3600 '}),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    });
+    final oauth = McpOAuthService(client: client);
+    final result = await oauth.refresh(
+      const McpServerConfig(
+        id: 'linear',
+        name: 'Linear',
+        url: 'https://mcp.example/mcp',
+        token: 'old-access',
+        oauthClientId: 'client-1',
+        oauthRefreshToken: 'refresh-1',
+        oauthTokenEndpoint: 'https://auth.example/token',
+      ),
+    );
+    expect(result.token, 'new-access');
+    expect(result.oauthRefreshToken, 'refresh-1');
+    expect(result.oauthExpiresAt, isNotNull);
+  });
+
+  test('rejects a non-http authorization endpoint before opening the browser',
+      () async {
+    final client = MockClient((request) async {
+      if (request.method == 'POST' && request.url.host == 'mcp.example') {
+        return http.Response('unauthorized', 401);
+      }
+      if (request.url.path == '/.well-known/oauth-protected-resource/mcp') {
+        return http.Response(
+          jsonEncode({
+            'resource': 'https://mcp.example/mcp',
+            'authorization_servers': ['https://auth.example'],
+          }),
+          200,
+        );
+      }
+      if (request.url.path == '/.well-known/oauth-authorization-server') {
+        return http.Response(
+          jsonEncode({
+            'authorization_endpoint': 'javascript:alert(1)',
+            'token_endpoint': 'https://auth.example/token',
+          }),
+          200,
+        );
+      }
+      return http.Response('not found', 404);
+    });
+    final oauth = McpOAuthService(
+      client: client,
+      browserAuth: (_) async =>
+          fail('browser must not open for a bad endpoint'),
+    );
+    await expectLater(
+      oauth.connect(
+        server,
+        clientIdOverride: 'my-client',
+      ),
+      throwsA(
+        isA<McpOAuthException>().having(
+          (e) => e.message,
+          'message',
+          contains('invalid authorization endpoint'),
+        ),
+      ),
+    );
+  });
 }

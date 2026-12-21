@@ -197,7 +197,11 @@ class RemoteEngine implements InferenceEngine {
             handleEvent();
           } else if (line.startsWith('data:')) {
             if (eventData.isNotEmpty) eventData.write('\n');
-            eventData.write(line.substring('data:'.length).trimLeft());
+            // SSE removes at most one optional space after the colon; any
+            // further spaces are payload (and significant inside JSON).
+            var data = line.substring('data:'.length);
+            if (data.startsWith(' ')) data = data.substring(1);
+            eventData.write(data);
           }
           // Other SSE fields (event:, id:, retry:) and keep-alive
           // comments (lines starting with ':') carry no content; ignore.

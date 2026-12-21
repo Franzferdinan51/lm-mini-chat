@@ -213,6 +213,19 @@ class ChatDb extends _$ChatDb {
         .write(ConversationsCompanion(title: Value(title)));
   }
 
+  /// Replace the text of an existing message and remove every later message
+  /// atomically (used when editing a sent user message and resending).
+  Future<void> editMessageAndDeleteAfter({
+    required int conversationId,
+    required int messageId,
+    required String content,
+  }) {
+    return transaction(() async {
+      await updateMessageContent(messageId, content);
+      await deleteMessagesAfter(conversationId, messageId);
+    });
+  }
+
   /// Replace the text of an existing message (used when editing a sent
   /// user message and resending).
   Future<void> updateMessageContent(int messageId, String content) async {

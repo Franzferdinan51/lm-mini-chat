@@ -79,10 +79,11 @@ class McpState {
 
 class McpController extends StateNotifier<McpState> {
   McpController(this._ref) : super(const McpState()) {
-    unawaited(_load());
+    _loadFuture = _load();
   }
 
   final Ref _ref;
+  late final Future<void> _loadFuture;
   static const _storage = FlutterSecureStorage();
   static const _key = 'mcp.servers.v1';
   static const _approvedKey = 'mcp.approvedTools.v1';
@@ -146,12 +147,14 @@ class McpController extends StateNotifier<McpState> {
 
   /// Remember "Always allow" for a tool.
   Future<void> approveTool(String serverId, String toolName) async {
+    await _loadFuture;
     final key = McpState.toolKey(serverId, toolName);
     state = state.copyWith(approvedTools: {...state.approvedTools, key});
     await _persistToolPrefs();
   }
 
   Future<void> revokeToolApproval(String serverId, String toolName) async {
+    await _loadFuture;
     final key = McpState.toolKey(serverId, toolName);
     state =
         state.copyWith(approvedTools: {...state.approvedTools}..remove(key));
@@ -164,6 +167,7 @@ class McpController extends StateNotifier<McpState> {
     String toolName,
     bool enabled,
   ) async {
+    await _loadFuture;
     final key = McpState.toolKey(serverId, toolName);
     final next = {...state.disabledTools};
     if (enabled) {
@@ -190,6 +194,7 @@ class McpController extends StateNotifier<McpState> {
     McpServerConfig server, {
     bool refresh = true,
   }) async {
+    await _loadFuture;
     final presetId = server.presetId;
     final id = server.id.isNotEmpty
         ? server.id
@@ -221,6 +226,7 @@ class McpController extends StateNotifier<McpState> {
     McpServerConfig server, {
     bool refresh = true,
   }) async {
+    await _loadFuture;
     state = state.copyWith(
       servers: [
         for (final s in state.servers)
@@ -232,6 +238,7 @@ class McpController extends StateNotifier<McpState> {
   }
 
   Future<void> removeServer(String id) async {
+    await _loadFuture;
     final tools = {...state.tools}..remove(id);
     final errors = {...state.errors}..remove(id);
     final prefix = '$id/';
@@ -251,6 +258,7 @@ class McpController extends StateNotifier<McpState> {
   }
 
   Future<void> toggleServer(String id, bool enabled) async {
+    await _loadFuture;
     McpServerConfig? updated;
     final servers = [
       for (final s in state.servers)
@@ -270,6 +278,7 @@ class McpController extends StateNotifier<McpState> {
   }
 
   Future<void> refreshTools(String id) async {
+    await _loadFuture;
     final initial = state.servers.where((s) => s.id == id).firstOrNull;
     if (initial == null) return;
     state = state.copyWith(
@@ -302,6 +311,7 @@ class McpController extends StateNotifier<McpState> {
     String? clientId,
     String? clientSecret,
   }) async {
+    await _loadFuture;
     final server = state.servers.where((s) => s.id == id).firstOrNull;
     if (server == null) {
       throw const McpOAuthException('That connector is no longer configured.');
@@ -327,6 +337,7 @@ class McpController extends StateNotifier<McpState> {
   }
 
   Future<void> clearOAuth(String id) async {
+    await _loadFuture;
     final server = state.servers.where((s) => s.id == id).firstOrNull;
     if (server == null) return;
     await _replaceServer(
@@ -377,6 +388,7 @@ class McpController extends StateNotifier<McpState> {
     String toolName,
     Map<String, dynamic> arguments,
   ) async {
+    await _loadFuture;
     var server = state.servers.where((s) => s.id == serverId).firstOrNull;
     if (server == null) {
       throw McpException('MCP server "$serverId" is no longer configured.');

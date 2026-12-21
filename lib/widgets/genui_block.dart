@@ -24,9 +24,14 @@ Map<String, dynamic>? parseGenUiSpec(String json) {
   }
 }
 
-String? _stringField(Map<String, dynamic> map, String key) {
-  final dynamic value = map[key];
-  return value is String ? value : null;
+String? _stringField(Map<String, dynamic> map, String key) =>
+    _displayString(map[key]);
+
+String? _displayString(dynamic value) {
+  if (value is String) return value;
+  if (value is num) return _formatNumber(value);
+  if (value is bool) return value ? 'true' : 'false';
+  return null;
 }
 
 num? _numField(Map<String, dynamic> map, String key) {
@@ -66,8 +71,9 @@ List<String> _stringList(dynamic value) {
   final List<String> result = <String>[];
   if (value is List) {
     for (final dynamic item in value) {
-      if (item is String) {
-        result.add(item);
+      final String? text = _displayString(item);
+      if (text != null) {
+        result.add(text);
       }
     }
   }
@@ -75,6 +81,7 @@ List<String> _stringList(dynamic value) {
 }
 
 String _formatNumber(num value) {
+  if (!value.isFinite) return '$value';
   if (value == value.truncate()) {
     return '${value.toInt()}';
   }
@@ -372,9 +379,10 @@ class GenUiBlock extends StatelessWidget {
     final TextTheme textTheme = theme.textTheme;
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
-        final double cardWidth = constraints.maxWidth >= 200
-            ? (constraints.maxWidth - 8) / 2
-            : constraints.maxWidth;
+        final double maxWidth = constraints.maxWidth;
+        final double cardWidth = maxWidth.isFinite
+            ? (maxWidth >= 200 ? (maxWidth - 8) / 2 : maxWidth)
+            : 240;
         return Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -471,7 +479,12 @@ class GenUiBlock extends StatelessWidget {
       final num value = _numField(item, 'value') ?? 0;
       final num max = _numField(item, 'max') ?? 100;
       final String unit = _stringField(item, 'unit') ?? '';
-      double fraction = max > 0 ? value.toDouble() / max.toDouble() : 0;
+      double fraction = max.isFinite && value.isFinite && max > 0
+          ? value.toDouble() / max.toDouble()
+          : 0;
+      if (!fraction.isFinite) {
+        fraction = 0;
+      }
       if (fraction < 0) {
         fraction = 0;
       }

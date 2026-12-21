@@ -445,7 +445,7 @@ class ServerModelsState {
 
 class ServerModelsController extends StateNotifier<ServerModelsState> {
   ServerModelsController(this._ref) : super(const ServerModelsState()) {
-    _restoreActive();
+    _restoreFuture = _restoreActive();
     // The model list belongs to a specific endpoint + key: when either
     // changes, refetch instead of showing the old server's models.
     _settingsSub = _ref.listen(
@@ -454,6 +454,7 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
         // Never leave the previous server's models on screen while the new
         // endpoint is being queried: they belong to a different server and
         // selecting one would send a bogus model id.
+        _settingsEpoch++;
         _selectionMade = false;
         state = const ServerModelsState();
         unawaited(refresh());
@@ -466,10 +467,15 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
   static const _kActiveModel = 'models.activeModelId';
 
   late final ProviderSubscription _settingsSub;
+  late final Future<void> _restoreFuture;
 
   /// Sequence number of the latest refresh; completions from older
   /// refreshes (or from before a settings change) are discarded.
   int _refreshSeq = 0;
+
+  /// Incremented whenever the configured endpoint/key changes so background
+  /// load/unload refreshes from the old server cannot touch the new state.
+  int _settingsEpoch = 0;
 
   /// Set once the user (or a completed refresh) has chosen an active
   /// model, so the async restore of the saved selection cannot overwrite
@@ -507,6 +513,10 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
             apiKey: settings.apiKey,
           );
       if (!mounted || seq != _refreshSeq) return;
+      // Wait for the saved selection read before choosing a fallback, so a
+      // fast local /models response cannot overwrite the user's saved model.
+      await _restoreFuture;
+      if (!mounted || seq != _refreshSeq) return;
       // Keep the saved selection if the server still offers it; otherwise
       // default to the first chat-capable model so chat is usable
       // immediately (embedding models can't chat, so skip ids that look
@@ -527,6 +537,7 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
         models: models,
         isLoading: false,
         activeModelId: active,
+        clearActiveModelId: active == null,
         loadedInstances: loaded,
       );
     } on InferenceException catch (e) {
@@ -557,12 +568,13 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
   /// Re-read which model instances are currently loaded. Safe to call when
   /// the server does not implement the management API (yields an empty map).
   Future<void> refreshLoaded() async {
+    final epoch = _settingsEpoch;
     final settings = _ref.read(settingsProvider);
     final loaded = await _ref.read(modelServiceProvider).fetchLoadedInstances(
           baseUrl: settings.baseUrl,
           apiKey: settings.apiKey,
         );
-    if (!mounted) return;
+    if (!mounted || epoch != _settingsEpoch) return;
     state = state.copyWith(loadedInstances: loaded);
   }
 
@@ -570,6 +582,7 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
   /// Returns true if the server accepted; false means unsupported — the
   /// server will typically JIT-load on the first chat request instead.
   Future<bool> requestLoad(ServerModel model) async {
+    final epoch = _settingsEpoch;
     final settings = _ref.read(settingsProvider);
     state = state.copyWith(
       loadingModelIds: {...state.loadingModelIds, model.id},
@@ -580,10 +593,10 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
             apiKey: settings.apiKey,
             modelId: model.id,
           );
-      if (ok && mounted) await refreshLoaded();
+      if (ok && mounted && epoch == _settingsEpoch) await refreshLoaded();
       return ok;
     } finally {
-      if (mounted) {
+      if (mounted && epoch == _settingsEpoch) {
         state = state.copyWith(
           loadingModelIds: {...state.loadingModelIds}..remove(model.id),
         );
@@ -594,6 +607,7 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
   /// Unload every loaded instance of [model] from server memory. Returns
   /// true when at least one instance was unloaded and none failed.
   Future<bool> unload(ServerModel model) async {
+    final epoch = _settingsEpoch;
     state = state.copyWith(
       unloadingModelIds: {...state.unloadingModelIds, model.id},
     );
@@ -601,6 +615,7 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
       var instances = state.loadedInstances[model.id];
       if (instances == null || instances.isEmpty) {
         await refreshLoaded();
+        if (epoch != _settingsEpoch) return false;
         instances = state.loadedInstances[model.id];
       }
       if (instances == null || instances.isEmpty) return false;
@@ -608,6 +623,7 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
       final settings = _ref.read(settingsProvider);
       var ok = true;
       for (final instanceId in instances) {
+        if (epoch != _settingsEpoch) return false;
         final loaded = await service.unloadModel(
           baseUrl: settings.baseUrl,
           apiKey: settings.apiKey,
@@ -615,7 +631,7 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
         );
         if (!loaded) ok = false;
       }
-      if (mounted) {
+      if (mounted && epoch == _settingsEpoch) {
         final next = Map<String, List<String>>.from(state.loadedInstances)
           ..remove(model.id);
         if (ok) {
@@ -626,7 +642,7 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
       }
       return ok;
     } finally {
-      if (mounted) {
+      if (mounted && epoch == _settingsEpoch) {
         state = state.copyWith(
           unloadingModelIds: {...state.unloadingModelIds}..remove(model.id),
         );

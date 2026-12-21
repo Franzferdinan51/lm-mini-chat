@@ -283,6 +283,12 @@ class ChatController extends StateNotifier<ChatState> {
       final rows = await db.getMessages(id);
       final conversation = await db.getConversation(id);
       if (!mounted || op != _opId) return; // superseded while loading
+      if (conversation == null) {
+        state = state.copyWith(
+          error: 'That conversation no longer exists.',
+        );
+        return;
+      }
       state = ChatState(
         conversationId: id,
         messages: rows
@@ -295,7 +301,7 @@ class ChatController extends StateNotifier<ChatState> {
                   toolCalls: McpToolTrace.listFromJson(r.toolCalls),
                 ))
             .toList(),
-        systemPrompt: conversation?.systemPrompt ?? '',
+        systemPrompt: conversation.systemPrompt ?? '',
       );
       if (abandonedIncognito != null) {
         _discardAttachmentsFor(abandonedIncognito);
@@ -303,7 +309,7 @@ class ChatController extends StateNotifier<ChatState> {
       // Each chat remembers the model it was created with; restore it when
       // opening the conversation if that model is still offered by the
       // server (common in Cherry/Chatbox-style clients).
-      final modelId = conversation?.modelId;
+      final modelId = conversation.modelId;
       if (modelId != null && modelId.isNotEmpty) {
         final models = _ref.read(serverModelsProvider);
         final match = models.models.where((m) => m.id == modelId).toList();
@@ -375,6 +381,7 @@ class ChatController extends StateNotifier<ChatState> {
     // failures are caught here and surfaced, never thrown at the UI.
     final incognito = state.incognito;
     var conversationId = state.conversationId;
+    var createdConversation = false;
     int? userMessageId;
     try {
       if (conversationId == null) {
@@ -393,6 +400,7 @@ class ChatController extends StateNotifier<ChatState> {
                     state.systemPrompt.isEmpty ? null : state.systemPrompt,
                 modelId: active.id,
               );
+        createdConversation = !incognito;
       }
       if (!incognito) {
         userMessageId = await db.insertMessage(
@@ -408,6 +416,15 @@ class ChatController extends StateNotifier<ChatState> {
         await db.touchConversation(conversationId, modelId: active.id);
       }
     } catch (e) {
+      if (createdConversation && conversationId != null) {
+        // Do not leave an empty conversation behind when saving the first
+        // message failed; the caller keeps the draft and may retry.
+        try {
+          await db.deleteConversation(conversationId);
+        } catch (_) {
+          // Best effort cleanup.
+        }
+      }
       if (mounted && op == _opId) {
         state = state.copyWith(
           isGenerating: false,
@@ -591,8 +608,11 @@ class ChatController extends StateNotifier<ChatState> {
     // can never truncate the stored conversation behind the UI's back.
     try {
       final db = _ref.read(chatDbProvider);
-      await db.updateMessageContent(target.id!, text);
-      await db.deleteMessagesAfter(cid, target.id!);
+      await db.editMessageAndDeleteAfter(
+        conversationId: cid,
+        messageId: target.id!,
+        content: text,
+      );
       await db.touchConversation(cid, modelId: active.id);
     } catch (e) {
       if (mounted && op == _opId) {
@@ -1104,8 +1124,8 @@ class ChatController extends StateNotifier<ChatState> {
     // Bail before writing anything if the operation was already superseded
     // (stop / conversation switch), so a stale completion can never append
     // a duplicate reply to history.
-    _toolCallInFlight = false;
     if (!mounted || op != _opId) return;
+    _toolCallInFlight = false;
     var persistError = error;
     // A reasoning model that burns its whole token budget thinking produces
     // reasoning but no answer. Surface it as a real error instead of leaving
@@ -1117,6 +1137,8 @@ class ChatController extends StateNotifier<ChatState> {
       persistError =
           'The model used all of its tokens thinking without writing an '
           'answer. Raise "Max tokens" in Settings or ask a shorter question.';
+    } else if (content.isEmpty && reasoning.isEmpty && persistError == null) {
+      persistError = 'The model returned an empty reply.';
     }
     final pendingToolCalls =
         state.messages.isNotEmpty && state.messages.last.isStreaming
@@ -1142,9 +1164,7 @@ class ChatController extends StateNotifier<ChatState> {
     }
     if (!mounted || op != _opId) return;
     _subscription = null;
-    if (persistError == null || content.isNotEmpty || reasoning.isNotEmpty) {
-      unawaited(_pendingStore.clear());
-    }
+    unawaited(_pendingStore.clear());
     unawaited(endBackgroundTask());
 
     final messages = [...state.messages];
@@ -1207,7 +1227,9 @@ class ChatController extends StateNotifier<ChatState> {
     _toolCallInFlight = false;
     // Invalidate the pending completion handlers first: cancelling the
     // subscription must not let a late onDone/onError finalize twice.
-    _opId++;
+    // If a reply is already being persisted, let that completion reconcile
+    // (and report any save error) instead of orphaning it.
+    if (!finishInFlight) _opId++;
     _subscription?.cancel();
     _subscription = null;
     unawaited(_pendingStore.clear());

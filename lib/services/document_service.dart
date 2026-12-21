@@ -79,10 +79,26 @@ class DocumentService {
     return buffer.toString();
   }
 
-  String _decodeXmlEntities(String input) => input
-      .replaceAll('&amp;', '&')
-      .replaceAll('&lt;', '<')
-      .replaceAll('&gt;', '>')
-      .replaceAll('&quot;', '"')
-      .replaceAll('&apos;', "'");
+  String _decodeXmlEntities(String input) {
+    var out = input
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&apos;', "'");
+    out = out.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
+      final code = int.tryParse(m.group(1)!, radix: 16);
+      if (code == null || !_isValidCodePoint(code)) return m.group(0)!;
+      return String.fromCharCode(code);
+    });
+    out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+      final code = int.tryParse(m.group(1)!);
+      if (code == null || !_isValidCodePoint(code)) return m.group(0)!;
+      return String.fromCharCode(code);
+    });
+    // Ampersands last so "&amp;lt;" becomes the literal "&lt;".
+    return out.replaceAll('&amp;', '&');
+  }
+
+  static bool _isValidCodePoint(int code) =>
+      code >= 0 && code <= 0x10FFFF && !(code >= 0xD800 && code <= 0xDFFF);
 }

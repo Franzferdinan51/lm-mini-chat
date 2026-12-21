@@ -180,4 +180,58 @@ void main() {
     expect(bad, contains('error:'));
     executor.dispose();
   });
+
+  test('current_time local includes an explicit UTC offset', () async {
+    final executor = BuiltinToolExecutor();
+    final local = await executor.execute(
+      name: 'current_time',
+      arguments: const {},
+      searchProvider: WebSearchProvider.off,
+      searxngUrl: '',
+    );
+    expect(local, matches(RegExp(r'[+-]\d{2}:\d{2}')));
+    executor.dispose();
+  });
+
+  test('fetch decodes escaped entities exactly once and ignores bad ones',
+      () async {
+    final stub = StubHttpClient((_) async => streamedResponse(
+          [
+            utf8.encode(
+              '<html><body><p>&amp;lt; &#999999999; &#x110000; ok</p>'
+              '</body></html>',
+            ),
+          ],
+          headers: const {'content-type': 'text/html; charset=utf-8'},
+        ));
+    final executor = BuiltinToolExecutor(client: stub);
+    final text = await executor.execute(
+      name: 'fetch',
+      arguments: const {'url': 'https://example.com/entities'},
+      searchProvider: WebSearchProvider.off,
+      searxngUrl: '',
+    );
+    expect(text, contains('&lt;'));
+    expect(text, isNot(contains('< ok')));
+    expect(text, contains('ok'));
+    executor.dispose();
+  });
+
+  test('fetch caps large response bodies before decoding', () async {
+    final big = '<html><body><p>${'a' * (3 * 1024 * 1024)}</p></body></html>';
+    final stub = StubHttpClient((_) async => streamedResponse(
+          [utf8.encode(big)],
+          headers: const {'content-type': 'text/html; charset=utf-8'},
+        ));
+    final executor = BuiltinToolExecutor(client: stub);
+    final text = await executor.execute(
+      name: 'fetch',
+      arguments: const {'url': 'https://example.com/big'},
+      searchProvider: WebSearchProvider.off,
+      searxngUrl: '',
+    );
+    expect(text.length, lessThan(13000));
+    expect(text, contains('truncated'));
+    executor.dispose();
+  });
 }

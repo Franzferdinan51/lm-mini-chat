@@ -142,6 +142,18 @@ void main() {
     expect(call.arguments['max_chars'], 2500);
   });
 
+  test('atem XML decodes escaped entities once and ignores bad code points',
+      () {
+    final call = parseMcpToolCall(
+      '<|start|>assistant to=builtin<|message|>'
+      '<function_calls><invoke name="builtin.fetch">'
+      '<parameter name="query">&amp;lt; &#999999999;</parameter>'
+      '</invoke></function_calls>',
+    );
+    expect(call, isNotNull);
+    expect(call!.arguments['query'], '&lt; &#999999999;');
+  });
+
   test('parses builtin function-call syntax with quoted query', () {
     final call = parseMcpToolCall(
       'Searching GitHub directly for Splash support, Muse Glimmer 1.5, and '

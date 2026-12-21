@@ -433,25 +433,27 @@ dynamic _parseAtemParameterValue(String raw) {
 }
 
 String _decodeXmlEntities(String input) {
-  const entities = <String, String>{
-    '&amp;': '&',
-    '&lt;': '<',
-    '&gt;': '>',
-    '&quot;': '"',
-    '&apos;': "'",
-  };
-  var out = input;
-  entities.forEach((from, to) => out = out.replaceAll(from, to));
+  var out = input
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&apos;', "'");
   out = out.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
     final code = int.tryParse(m.group(1)!, radix: 16);
-    return code == null ? m.group(0)! : String.fromCharCode(code);
+    if (code == null || !_isValidCodePoint(code)) return m.group(0)!;
+    return String.fromCharCode(code);
   });
   out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
     final code = int.tryParse(m.group(1)!);
-    return code == null ? m.group(0)! : String.fromCharCode(code);
+    if (code == null || !_isValidCodePoint(code)) return m.group(0)!;
+    return String.fromCharCode(code);
   });
-  return out;
+  // Decode ampersands last so "&amp;lt;" becomes the literal "&lt;".
+  return out.replaceAll('&amp;', '&');
 }
+
+bool _isValidCodePoint(int code) =>
+    code >= 0 && code <= 0x10FFFF && !(code >= 0xD800 && code <= 0xDFFF);
 
 McpToolCall? _toolCallFromPayload(
   String raw, {

@@ -362,6 +362,39 @@ void main() {
       expect(s().error, contains('Generation failed'));
     });
 
+    test('empty completion with no error surfaces a visible error', () async {
+      await controller.send('hi');
+      await pumpEventQueue(times: 40);
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(s().isGenerating, isFalse);
+      expect(s().error, contains('empty reply'));
+      expect(s().messages, hasLength(1));
+      expect(
+        (await db.getMessages(s().conversationId!)).map((m) => m.role),
+        ['user'],
+      );
+    });
+
+    test('loading a deleted conversation reports an error and keeps state',
+        () async {
+      await controller.send('hi');
+      await pumpEventQueue(times: 40);
+      engine.emitContent('answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      final cid = s().conversationId!;
+      await db.deleteConversation(cid);
+      await controller.loadConversation(cid);
+      await pumpEventQueue(times: 20);
+
+      expect(s().conversationId, cid);
+      expect(s().error, contains('no longer exists'));
+      expect(s().messages.map((m) => m.content), ['hi', 'answer']);
+    });
+
     test('a synchronous generate throw is surfaced and does not wedge state',
         () async {
       engine.generateError = StateError('sync failure');

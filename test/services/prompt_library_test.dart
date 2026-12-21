@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lm_mini_chat/services/prompt_library.dart';
 
@@ -38,5 +39,15 @@ void main() {
       PromptTemplate.fromJson({'id': 'x', 'title': 't', 'body': 'b'})!.category,
       'General',
     );
+  });
+
+  test('an intentionally emptied saved prompt library stays empty', () async {
+    FlutterSecureStorage.setMockInitialValues({
+      'prompt.library.v1': '[]',
+    });
+    final controller = PromptLibraryController();
+    addTearDown(controller.dispose);
+    await pumpEventQueue();
+    expect(controller.state, isEmpty);
   });
 }

@@ -7,6 +7,16 @@ import 'package:path_provider/path_provider.dart';
 /// suspended, or killed before the stream completes, the marker survives and
 /// the controller can resume the pending answer on the next launch/resume.
 class PendingGenerationStore {
+  /// Serializes marker operations so an unawaited [clear] can never race an
+  /// earlier unawaited [write] and leave a stale pending marker behind.
+  Future<void> _queue = Future<void>.value();
+
+  Future<void> _enqueue(Future<void> Function() action) {
+    final next = _queue.then((_) => action()).catchError((_) {});
+    _queue = next;
+    return next;
+  }
+
   Future<File?> _file() async {
     try {
       final dir = await getApplicationSupportDirectory();
@@ -18,6 +28,7 @@ class PendingGenerationStore {
   }
 
   Future<int?> read() async {
+    await _queue;
     final file = await _file();
     if (file == null) return null;
     try {
@@ -32,26 +43,30 @@ class PendingGenerationStore {
     return null;
   }
 
-  Future<void> write(int conversationId) async {
-    final file = await _file();
-    if (file == null) return;
-    try {
-      await file.writeAsString(
-        jsonEncode({'conversationId': conversationId}),
-        flush: true,
-      );
-    } catch (_) {
-      // Best effort: a missing marker never breaks chatting.
-    }
+  Future<void> write(int conversationId) {
+    return _enqueue(() async {
+      final file = await _file();
+      if (file == null) return;
+      try {
+        await file.writeAsString(
+          jsonEncode({'conversationId': conversationId}),
+          flush: true,
+        );
+      } catch (_) {
+        // Best effort: a missing marker never breaks chatting.
+      }
+    });
   }
 
-  Future<void> clear() async {
-    final file = await _file();
-    if (file == null) return;
-    try {
-      if (await file.exists()) await file.delete();
-    } catch (_) {
-      // Best effort.
-    }
+  Future<void> clear() {
+    return _enqueue(() async {
+      final file = await _file();
+      if (file == null) return;
+      try {
+        if (await file.exists()) await file.delete();
+      } catch (_) {
+        // Best effort.
+      }
+    });
   }
 }

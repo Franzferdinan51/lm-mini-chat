@@ -96,11 +96,12 @@ class PromptLibraryController extends StateNotifier<List<PromptTemplate>> {
   PromptLibraryController([FlutterSecureStorage? storage])
       : _storage = storage ?? const FlutterSecureStorage(),
         super(defaultPromptTemplates) {
-    _load();
+    _loadFuture = _load();
   }
 
   final FlutterSecureStorage _storage;
   static const _key = 'prompt.library.v1';
+  late final Future<void> _loadFuture;
 
   Future<void> _load() async {
     try {
@@ -112,7 +113,7 @@ class PromptLibraryController extends StateNotifier<List<PromptTemplate>> {
           .map(PromptTemplate.fromJson)
           .whereType<PromptTemplate>()
           .toList(growable: false);
-      if (parsed.isNotEmpty && mounted) state = parsed;
+      if (mounted && (decoded.isEmpty || parsed.isNotEmpty)) state = parsed;
     } catch (_) {}
   }
 
@@ -126,16 +127,19 @@ class PromptLibraryController extends StateNotifier<List<PromptTemplate>> {
   }
 
   Future<void> add(PromptTemplate template) async {
+    await _loadFuture;
     state = [...state, template];
     await _persist();
   }
 
   Future<void> remove(String id) async {
+    await _loadFuture;
     state = state.where((p) => p.id != id).toList(growable: false);
     await _persist();
   }
 
   Future<void> reset() async {
+    await _loadFuture;
     state = defaultPromptTemplates;
     await _persist();
   }

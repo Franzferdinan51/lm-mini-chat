@@ -7,9 +7,12 @@ import '../state/providers.dart';
 /// Wraps the app shell. When the user has enabled App Lock, the app shows a
 /// lock screen and asks for biometrics/device credential before revealing it.
 class AppLockGate extends ConsumerStatefulWidget {
-  const AppLockGate({super.key, required this.child});
+  const AppLockGate({super.key, required this.child, this.auth});
 
   final Widget child;
+
+  /// Test seam; production uses the platform [LocalAuthentication].
+  final LocalAuthentication? auth;
 
   @override
   ConsumerState<AppLockGate> createState() => _AppLockGateState();
@@ -17,13 +20,14 @@ class AppLockGate extends ConsumerStatefulWidget {
 
 class _AppLockGateState extends ConsumerState<AppLockGate>
     with WidgetsBindingObserver {
-  final LocalAuthentication _auth = LocalAuthentication();
+  late final LocalAuthentication _auth;
   bool _unlocked = false;
   bool _checking = false;
 
   @override
   void initState() {
     super.initState();
+    _auth = widget.auth ?? LocalAuthentication();
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -60,6 +64,17 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   @override
   Widget build(BuildContext context) {
     final enabled = ref.watch(settingsProvider).appLockEnabled;
+    // Changing the setting must also reset the transient unlocked state:
+    // otherwise disabling and re-enabling lock while the app is open would
+    // leave the shell readable without a fresh authentication.
+    ref.listen<bool>(
+      settingsProvider.select((SettingsState s) => s.appLockEnabled),
+      (bool? previous, bool next) {
+        if (previous != next && _unlocked && mounted) {
+          setState(() => _unlocked = false);
+        }
+      },
+    );
     if (!enabled || _unlocked) return widget.child;
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(

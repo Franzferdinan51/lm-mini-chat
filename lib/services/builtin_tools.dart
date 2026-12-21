@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -135,6 +136,7 @@ class BuiltinToolExecutor {
 
   static const Duration _timeout = Duration(seconds: 20);
   static const int _defaultMaxChars = 12000;
+  static const int _maxFetchBytes = 2 * 1024 * 1024;
 
   Future<String> execute({
     required String name,
@@ -165,9 +167,17 @@ class BuiltinToolExecutor {
   String _currentTime(Map<String, dynamic> arguments) {
     final tz =
         (arguments['timezone'] ?? 'local').toString().trim().toLowerCase();
-    final now = tz == 'utc' ? DateTime.now().toUtc() : DateTime.now();
-    final label = tz == 'utc' ? 'UTC' : 'local';
-    return 'Current $label time: ${now.toIso8601String()}';
+    final now = DateTime.now();
+    if (tz == 'utc') {
+      return 'Current UTC time: ${now.toUtc().toIso8601String()}';
+    }
+    final offset = now.timeZoneOffset;
+    final sign = offset.isNegative ? '-' : '+';
+    final absolute = offset.abs();
+    final hours = absolute.inHours.toString().padLeft(2, '0');
+    final minutes = (absolute.inMinutes % 60).toString().padLeft(2, '0');
+    return 'Current local time: ${now.toIso8601String()}'
+        '$sign$hours:$minutes (${now.timeZoneName})';
   }
 
   String _calculate(Map<String, dynamic> arguments) {
@@ -267,15 +277,14 @@ class BuiltinToolExecutor {
       _ => _defaultMaxChars,
     };
 
-    final http.Response response;
+    http.StreamedResponse response;
     try {
-      response = await _client.get(
-        uri,
-        headers: const {
+      final request = http.Request('GET', uri)
+        ..headers.addAll(const {
           'Accept': 'text/html,application/json,text/plain;q=0.9,*/*;q=0.8',
           'User-Agent': 'LM Mini Chat (Flutter)',
-        },
-      ).timeout(_timeout);
+        });
+      response = await _client.send(request).timeout(_timeout);
     } on TimeoutException {
       throw BuiltinToolException(
           'Fetch timed out after ${_timeout.inSeconds}s.');
@@ -283,19 +292,29 @@ class BuiltinToolExecutor {
       throw BuiltinToolException('Could not fetch $rawUrl: $e');
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      await response.stream.drain<void>().catchError((_) {});
       throw BuiltinToolException(
         'Fetch failed: HTTP ${response.statusCode} for $rawUrl.',
       );
     }
 
+    final List<int> bodyBytes;
+    try {
+      bodyBytes = await _readLimited(response.stream, _maxFetchBytes);
+    } on TimeoutException {
+      throw BuiltinToolException(
+          'Fetch timed out after ${_timeout.inSeconds}s.');
+    } catch (e) {
+      throw BuiltinToolException('Could not read $rawUrl: $e');
+    }
     final contentType = response.headers['content-type'] ?? '';
     final prefix = utf8
-        .decode(response.bodyBytes.take(256).toList(), allowMalformed: true)
+        .decode(bodyBytes.take(256).toList(), allowMalformed: true)
         .toLowerCase();
     final isHtml = contentType.toLowerCase().contains('html') ||
         prefix.contains('<html') ||
         prefix.contains('<!doctype html');
-    var text = utf8.decode(response.bodyBytes, allowMalformed: true);
+    var text = utf8.decode(bodyBytes, allowMalformed: true);
     if (isHtml) text = _htmlToText(text);
     text = text.trim();
     final truncated = text.length > maxChars;
@@ -326,7 +345,6 @@ class BuiltinToolExecutor {
         .replaceAll(RegExp(r'<[^>]+>'), ' ');
     const entities = <String, String>{
       '&nbsp;': ' ',
-      '&amp;': '&',
       '&lt;': '<',
       '&gt;': '>',
       '&quot;': '"',
@@ -338,13 +356,35 @@ class BuiltinToolExecutor {
     entities.forEach((from, to) => text = text.replaceAll(from, to));
     text = text.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
       final code = int.tryParse(m.group(1)!, radix: 16);
-      return code == null ? m.group(0)! : String.fromCharCode(code);
+      if (code == null || !_isValidCodePoint(code)) return m.group(0)!;
+      return String.fromCharCode(code);
     });
     text = text.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
       final code = int.tryParse(m.group(1)!);
-      return code == null ? m.group(0)! : String.fromCharCode(code);
+      if (code == null || !_isValidCodePoint(code)) return m.group(0)!;
+      return String.fromCharCode(code);
     });
+    // Decode ampersands last so "&amp;lt;" becomes "&lt;" rather than "<".
+    text = text.replaceAll('&amp;', '&');
     return text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  static bool _isValidCodePoint(int code) =>
+      code >= 0 && code <= 0x10FFFF && !(code >= 0xD800 && code <= 0xDFFF);
+
+  Future<List<int>> _readLimited(Stream<List<int>> stream, int limit) async {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in stream.timeout(_timeout)) {
+      final remaining = limit - builder.length;
+      if (remaining <= 0) break;
+      if (chunk.length <= remaining) {
+        builder.add(chunk);
+      } else {
+        builder.add(chunk.sublist(0, remaining));
+        break;
+      }
+    }
+    return builder.takeBytes();
   }
 
   void dispose() {

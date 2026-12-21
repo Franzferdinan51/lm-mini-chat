@@ -41,10 +41,25 @@ List<MessageSegment> splitGenUiSegments(String markdown) {
 
   final fenceOpen = RegExp(r'^\s{0,3}(`{3,}|~{3,})\s*([\w+-]*)\s*$');
   final lines = markdown.split('\n');
+  String? activeFenceChar;
+  var activeFenceLength = 0;
   var i = 0;
   while (i < lines.length) {
     final line = lines[i];
-    final match = fenceOpen.firstMatch(line.trimRight());
+    final trimmed = line.trimRight();
+    if (activeFenceChar != null) {
+      final closing = RegExp(
+        '^\\s{0,3}${RegExp.escape(activeFenceChar)}{$activeFenceLength,}\\s*\$',
+      );
+      if (closing.hasMatch(trimmed)) {
+        activeFenceChar = null;
+        activeFenceLength = 0;
+      }
+      buffer.writeln(line);
+      i++;
+      continue;
+    }
+    final match = fenceOpen.firstMatch(trimmed);
     if (match != null) {
       final fence = match.group(1)!;
       final info = (match.group(2) ?? '').toLowerCase();
@@ -65,6 +80,11 @@ List<MessageSegment> splitGenUiSegments(String markdown) {
           i = end + 1;
           continue;
         }
+      } else {
+        // Track ordinary fenced code blocks so a ```genui line inside one is
+        // rendered as example code instead of being extracted as a widget.
+        activeFenceChar = fence[0];
+        activeFenceLength = fence.length;
       }
     }
     buffer.writeln(line);

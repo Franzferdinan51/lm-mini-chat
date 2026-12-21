@@ -16,7 +16,17 @@ void main() {
   testWidgets('renders all sections with defaults', (tester) async {
     final container = await pumpSettingsScreen(tester);
     expect(find.text('Server'), findsWidgets);
+    await tester.scrollUntilVisible(
+      find.text('Generation'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('Generation'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Appearance'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('Appearance'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Privacy by design'),
@@ -24,10 +34,15 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.text('Privacy by design'), findsOneWidget);
-    expect(find.text('Test connection'), findsOneWidget);
     final settings = container.read(settingsProvider);
     expect(settings.baseUrl, kDefaultBaseUrl);
     expect(find.byType(Slider), findsNWidgets(4));
+    await tester.scrollUntilVisible(
+      find.text('Test connection'),
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Test connection'), findsOneWidget);
   });
 
   testWidgets('invalid URL shows validation error and is not saved',
@@ -134,6 +149,12 @@ void main() {
 
   testWidgets('theme segmented button switches theme mode', (tester) async {
     final container = await pumpSettingsScreen(tester);
+    await tester.scrollUntilVisible(
+      find.text('Appearance'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Dark'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Dark'));
@@ -282,6 +303,25 @@ void main() {
       await tester.tap(find.text('Time tool'));
       await tester.pump();
       expect(container.read(settingsProvider).timeToolEnabled, isFalse);
+    });
+
+    testWidgets('tool call limit defaults to 10 and supports Unlimited',
+        (tester) async {
+      final container = await pumpSettingsScreen(tester);
+      await tester.scrollUntilVisible(
+        find.text('Tool call limit'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(container.read(settingsProvider).toolCallLimit, 10);
+
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Unlimited'));
+      await tester.pump();
+      expect(container.read(settingsProvider).toolCallLimit, 0);
+
+      await tester.tap(find.widgetWithText(ChoiceChip, '25'));
+      await tester.pump();
+      expect(container.read(settingsProvider).toolCallLimit, 25);
     });
 
     testWidgets('settings screen fits portrait and landscape without overflow',

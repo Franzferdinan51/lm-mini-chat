@@ -42,9 +42,12 @@ String buildMcpToolsPrompt(List<McpTool> tools) {
   buffer.writeln('```');
   buffer.writeln(
     'Do not invent tool results. The app will execute the tool and send you '
-    'the result, then you must answer the user. Call at most one tool per '
-    'reply and never repeat the exact same call. Only use a tool if it is '
-    'listed above. Do not mention this internal block format to the user.',
+    'the result, then you must answer the user. Put every tool argument '
+    'inside "arguments", and use exactly the server id and tool name listed '
+    'above. Call at most one tool per reply and never repeat the exact same '
+    'call. If a tool fails, explain the failure or try a different tool. '
+    'Only use a tool if it is listed above. Do not mention this internal '
+    'block format to the user.',
   );
   return buffer.toString().trim();
 }
@@ -66,20 +69,50 @@ String buildMcpToolsPrompt(List<McpTool> tools) {
 /// Returns null when [content] is a normal assistant reply, or when the
 /// attempted call is malformed (the caller can keep displaying the text).
 McpToolCall? parseMcpToolCall(String content) {
-  final fenced = RegExp(r'```mcp\s*([\s\S]*?)```', caseSensitive: false)
-      .firstMatch(content);
-  if (fenced != null) {
-    return _toolCallFromPayload(fenced.group(1)!.trim());
+  // 1. Fenced blocks. Models sometimes label the block json/tool instead of
+  // mcp; accept those only when the payload actually looks like a tool call.
+  final fencedBlocks = RegExp(
+    r'```([A-Za-z0-9_-]*)\s*([\s\S]*?)```',
+    caseSensitive: false,
+  ).allMatches(content);
+  for (final match in fencedBlocks) {
+    final language = (match.group(1) ?? '').toLowerCase();
+    final raw = (match.group(2) ?? '').trim();
+    if (language == 'genui' || language == 'genui-json') continue;
+    if (language != 'mcp' && !_looksLikeToolPayload(raw)) continue;
+    final call = _toolCallFromPayload(raw);
+    if (call != null) return call;
   }
 
-  // Native syntax with an arbitrary target (`mcp`, `builtin`, or a server id).
-  // Some templates omit the start token or add whitespace around `to=`.
+  // 2. Tagged tool-call payloads: <tool_call>{...}</tool_call>,
+  // <|tool_call|>{...}<|/tool_call|> or <|tool_call_end|>.
+  final taggedPatterns = <RegExp>[
+    RegExp(r'<tool_call>\s*([\s\S]*?)\s*</tool_call>', caseSensitive: false),
+    RegExp(
+      r'<\|tool_call\|>\s*([\s\S]*?)\s*(?:<\|/tool_call\|>|<\|tool_call_end\|>)',
+      caseSensitive: false,
+    ),
+  ];
+  for (final pattern in taggedPatterns) {
+    final match = pattern.firstMatch(content);
+    if (match == null) continue;
+    final call = _toolCallFromPayload(match.group(1)!.trim());
+    if (call != null) return call;
+  }
+
+  // 3. Native syntax with an arbitrary target (`mcp`, `builtin`, `functions`,
+  // or a server id). Some templates omit the start token or add whitespace.
   final native = RegExp(
     r'(?:<\|start\|>\s*)?assistant\s+to\s*=\s*([A-Za-z0-9_.-]+)\s*(?:<\|message\|>)?',
     caseSensitive: false,
   ).firstMatch(content);
   if (native == null) return null;
-  final target = native.group(1)!.trim();
+  final rawTarget = native.group(1)!.trim();
+  final targetDot = rawTarget.lastIndexOf('.');
+  final targetServer =
+      targetDot > 0 ? rawTarget.substring(0, targetDot) : rawTarget;
+  final targetTool = targetDot > 0 ? rawTarget.substring(targetDot + 1) : null;
+  final normalizedTarget = _normalizeServerId(targetServer);
   var cursor = native.end;
   while (cursor < content.length && content[cursor].trim().isEmpty) {
     cursor++;
@@ -90,7 +123,7 @@ McpToolCall? parseMcpToolCall(String content) {
   //   name="builtin.web_search"><atem:parameter name="query">...
   final atem = _parseAtemFunctionCall(
     content.substring(cursor),
-    fallbackServer: target,
+    fallbackServer: normalizedTarget,
   );
   if (atem != null) return atem;
 
@@ -98,7 +131,7 @@ McpToolCall? parseMcpToolCall(String content) {
   // to=builtin<|message|>web_search(query="...")
   final callExpression = _parseCallExpression(
     content.substring(cursor),
-    fallbackServer: target,
+    fallbackServer: normalizedTarget,
   );
   if (callExpression != null) return callExpression;
 
@@ -109,7 +142,8 @@ McpToolCall? parseMcpToolCall(String content) {
     if (jsonEnd < 0) return null;
     return _toolCallFromPayload(
       content.substring(cursor, jsonEnd),
-      fallbackServer: target,
+      fallbackServer: normalizedTarget,
+      fallbackTool: targetTool,
     );
   }
 
@@ -126,8 +160,8 @@ McpToolCall? parseMcpToolCall(String content) {
   if (jsonEnd < 0) return null;
   return _toolCallFromPayload(
     content.substring(jsonStart, jsonEnd),
-    fallbackServer: target,
-    fallbackTool: toolName,
+    fallbackServer: normalizedTarget,
+    fallbackTool: targetTool ?? toolName,
   );
 }
 
@@ -146,14 +180,23 @@ McpToolCall? _parseCallExpression(
   final args = _parseCallArguments(input.substring(open + 1, close));
   if (args == null) return null;
 
-  var serverId = fallbackServer == 'mcp' ? 'builtin' : fallbackServer;
+  var serverId = fallbackServer == 'mcp' || fallbackServer == 'functions'
+      ? 'builtin'
+      : fallbackServer;
   var toolName = rawName;
   final dot = rawName.lastIndexOf('.');
   if (dot > 0 && dot < rawName.length - 1) {
     serverId = rawName.substring(0, dot);
     toolName = rawName.substring(dot + 1);
   }
-  if (serverId == 'mcp') serverId = 'builtin';
+  if (rawName.startsWith('mcp__')) {
+    final parts = rawName.split('__');
+    if (parts.length >= 3) {
+      serverId = parts[1];
+      toolName = parts.sublist(2).join('__');
+    }
+  }
+  serverId = _normalizeServerId(serverId);
   if (serverId.trim().isEmpty || toolName.trim().isEmpty) return null;
   return McpToolCall(
     serverId: serverId.trim(),
@@ -380,14 +423,23 @@ McpToolCall? _parseAtemFunctionCall(
 
   final rawName = invoke.group(1)!.trim();
   if (rawName.isEmpty) return null;
-  var serverId = fallbackServer == 'mcp' ? 'builtin' : fallbackServer;
+  var serverId = fallbackServer == 'mcp' || fallbackServer == 'functions'
+      ? 'builtin'
+      : fallbackServer;
   var toolName = rawName;
   final dot = rawName.lastIndexOf('.');
   if (dot > 0 && dot < rawName.length - 1) {
     serverId = rawName.substring(0, dot);
     toolName = rawName.substring(dot + 1);
   }
-  if (serverId == 'mcp') serverId = 'builtin';
+  if (rawName.startsWith('mcp__')) {
+    final parts = rawName.split('__');
+    if (parts.length >= 3) {
+      serverId = parts[1];
+      toolName = parts.sublist(2).join('__');
+    }
+  }
+  serverId = _normalizeServerId(serverId);
   if (serverId.trim().isEmpty || toolName.trim().isEmpty) return null;
 
   final bodyStart = callBlock.start + invoke.end;
@@ -455,41 +507,150 @@ String _decodeXmlEntities(String input) {
 bool _isValidCodePoint(int code) =>
     code >= 0 && code <= 0x10FFFF && !(code >= 0xD800 && code <= 0xDFFF);
 
+String _normalizeServerId(String? raw) {
+  final server = (raw ?? '').trim();
+  if (server.isEmpty || server == 'mcp' || server == 'functions') {
+    return 'builtin';
+  }
+  if (server.startsWith('mcp.')) return server.substring(4);
+  if (server.startsWith('functions.')) return server.substring(10);
+  return server;
+}
+
+bool _looksLikeToolPayload(String raw) {
+  try {
+    Object? decoded = jsonDecode(raw);
+    if (decoded is List && decoded.isNotEmpty) decoded = decoded.first;
+    if (decoded is! Map) return false;
+    if (decoded.containsKey('server') ||
+        decoded.containsKey('serverId') ||
+        decoded.containsKey('tool') ||
+        decoded.containsKey('arguments') ||
+        decoded.containsKey('args') ||
+        decoded.containsKey('parameters') ||
+        decoded['function'] is Map) {
+      return true;
+    }
+    final name = decoded['name'];
+    return name is String &&
+        const {
+          'web_search',
+          'fetch',
+          'current_time',
+          'calculator',
+          'search_chat_history',
+        }.contains(name);
+  } catch (_) {
+    return false;
+  }
+}
+
 McpToolCall? _toolCallFromPayload(
   String raw, {
   String? fallbackServer,
   String? fallbackTool,
 }) {
   try {
-    final decoded = jsonDecode(raw);
+    Object? decoded = jsonDecode(raw);
+    if (decoded is List && decoded.isNotEmpty) decoded = decoded.first;
     if (decoded is! Map) return null;
 
     // Named-tool form: the tool name came from the syntax before the JSON
     // payload, so the whole object is arguments — even when an argument is
     // itself called `name`, `tool`, or `server`.
     if (fallbackServer != null && fallbackTool != null) {
+      final server = _normalizeServerId(fallbackServer);
+      final tool = fallbackTool.trim();
+      if (server.isEmpty || tool.isEmpty) return null;
       return McpToolCall(
-        serverId: fallbackServer == 'mcp' ? 'builtin' : fallbackServer,
-        toolName: fallbackTool,
+        serverId: server,
+        toolName: tool,
         arguments: Map<String, dynamic>.from(decoded),
       );
     }
 
-    final fallback = fallbackServer == 'mcp' ? 'builtin' : fallbackServer;
-    final server = decoded['server'] ?? decoded['serverId'] ?? fallback;
-    final tool = decoded['tool'] ?? decoded['name'] ?? fallbackTool;
-    if (server is! String || tool is! String) return null;
-    if (server.trim().isEmpty || tool.trim().isEmpty) return null;
-    var arguments = decoded['arguments'] ?? decoded['args'];
-    if (arguments is String) {
-      arguments = jsonDecode(arguments);
+    Map<dynamic, dynamic> payload = decoded;
+    if (payload['function'] is Map) {
+      final fn = payload['function'] as Map;
+      if (fn['name'] is String && (fn['name'] as String).trim().isNotEmpty) {
+        payload = fn;
+      }
+    }
+
+    final hasServerKey =
+        payload.containsKey('server') || payload.containsKey('serverId');
+    String? server;
+    if (hasServerKey) {
+      final rawServer = payload['server'] ?? payload['serverId'];
+      if (rawServer is! String || rawServer.trim().isEmpty) return null;
+      server = rawServer.trim();
+    }
+
+    var tool = payload['tool'] ?? payload['name'] ?? fallbackTool;
+    if (tool is! String || tool.trim().isEmpty) return null;
+    tool = tool.trim();
+    server ??= fallbackServer;
+
+    if (tool.startsWith('mcp__')) {
+      final parts = tool.split('__');
+      if (parts.length >= 3) {
+        server = parts[1];
+        tool = parts.sublist(2).join('__');
+      }
+    } else if (server == null || server.trim().isEmpty) {
+      final dot = tool.lastIndexOf('.');
+      if (dot > 0 && dot < tool.length - 1) {
+        server = tool.substring(0, dot);
+        tool = tool.substring(dot + 1);
+      }
+    } else {
+      final normalized = _normalizeServerId(server);
+      if (tool.startsWith('$normalized.')) {
+        tool = tool.substring(normalized.length + 1);
+      }
+      server = normalized;
+    }
+
+    server = _normalizeServerId(server);
+    if (server.isEmpty || tool.isEmpty) return null;
+
+    Object? rawArguments = payload['arguments'] ??
+        payload['args'] ??
+        payload['parameters'] ??
+        payload['input'];
+    if (rawArguments is String) {
+      rawArguments = jsonDecode(rawArguments);
+    }
+    Map<String, dynamic> arguments;
+    if (rawArguments is Map) {
+      arguments = Map<String, dynamic>.from(rawArguments);
+    } else if (rawArguments == null) {
+      // Some models put the arguments beside server/tool at the top level.
+      const reserved = {
+        'server',
+        'serverId',
+        'tool',
+        'name',
+        'arguments',
+        'args',
+        'parameters',
+        'input',
+        'function',
+        'type',
+        'id',
+      };
+      arguments = {
+        for (final entry in payload.entries)
+          if (!reserved.contains(entry.key.toString()))
+            entry.key.toString(): entry.value,
+      };
+    } else {
+      return null;
     }
     return McpToolCall(
-      serverId: server.trim(),
-      toolName: tool.trim(),
-      arguments: arguments is Map
-          ? Map<String, dynamic>.from(arguments)
-          : <String, dynamic>{},
+      serverId: server,
+      toolName: tool,
+      arguments: arguments,
     );
   } catch (_) {
     return null;

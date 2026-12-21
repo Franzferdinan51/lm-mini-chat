@@ -15,6 +15,7 @@ import 'package:lm_mini_chat/services/attachment_service.dart';
 import 'package:lm_mini_chat/services/inference_engine.dart';
 import 'package:lm_mini_chat/services/web_search_service.dart';
 import 'package:lm_mini_chat/services/model_service.dart';
+import 'package:lm_mini_chat/services/system_profiles.dart';
 import 'package:lm_mini_chat/state/providers.dart';
 
 import '../helpers.dart';
@@ -371,7 +372,7 @@ void main() {
       expect(systemPrompt, contains('Current date and time'));
     });
 
-    testWidgets('Clear empties the system prompt', (tester) async {
+    testWidgets('Reset restores the active profile prompt', (tester) async {
       final engine = FakeEngine();
       final container = await pumpChatScreen(tester, engine: engine);
       await tester.tap(find.byTooltip('System prompt'));
@@ -384,10 +385,49 @@ void main() {
         'temp',
       );
       await tester.pump();
-      await tester.tap(find.text('Clear'));
+      await tester.tap(find.text('Reset to profile'));
       await tester.pump();
-      expect(container.read(chatControllerProvider).systemPrompt, '');
+      expect(
+        container.read(chatControllerProvider).systemPrompt,
+        duckBotSystemPrompt,
+      );
       await tester.pump(const Duration(milliseconds: 400));
+    });
+
+    testWidgets('profiles can be created and selected as the active prompt',
+        (tester) async {
+      final engine = FakeEngine();
+      final container = await pumpChatScreen(tester, engine: engine);
+      await tester.tap(find.byTooltip('System prompt'));
+      await tester.pumpAndSettle();
+      expect(find.text('DuckBot'), findsWidgets);
+
+      await tester.tap(find.text('Manage profiles'));
+      await tester.pumpAndSettle();
+      expect(find.text('Prompt profiles'), findsOneWidget);
+
+      await tester.tap(find.text('New'));
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      final fields = find.descendant(
+        of: dialog,
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(fields.at(0), 'Reviewer');
+      await tester.enterText(fields.at(1), 'Review code for bugs first.');
+      await tester.pump();
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(
+        container.read(systemProfilesProvider).active.name,
+        'Reviewer',
+      );
+      expect(
+        container.read(chatControllerProvider).systemPrompt,
+        'Review code for bugs first.',
+      );
+      expect(find.text('Reviewer'), findsWidgets);
     });
   });
 

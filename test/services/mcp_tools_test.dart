@@ -216,4 +216,109 @@ void main() {
     expect(parseMcpToolCall('Just a normal answer.'), isNull);
     expect(parseMcpToolCall('```mcp\nnot json\n```'), isNull);
   });
+
+  test('parses fenced JSON with name and arguments as builtin', () {
+    final call = parseMcpToolCall(
+      '```json\n'
+      '{"name":"web_search","arguments":{"query":"flutter docs"}}\n'
+      '```',
+    );
+    expect(call, isNotNull);
+    expect(call!.serverId, 'builtin');
+    expect(call.toolName, 'web_search');
+    expect(call.arguments['query'], 'flutter docs');
+
+    final bare = parseMcpToolCall(
+      '```\n'
+      '{"server":"builtin","tool":"fetch","arguments":'
+      '{"url":"https://example.com"}}\n'
+      '```',
+    );
+    expect(bare, isNotNull);
+    expect(bare!.serverId, 'builtin');
+    expect(bare.toolName, 'fetch');
+    expect(bare.arguments['url'], 'https://example.com');
+  });
+
+  test('parses fenced MCP with name only and top-level arguments', () {
+    final named = parseMcpToolCall(
+      '```mcp\n{"name":"current_time","timezone":"utc"}\n```',
+    );
+    expect(named, isNotNull);
+    expect(named!.serverId, 'builtin');
+    expect(named.toolName, 'current_time');
+    expect(named.arguments['timezone'], 'utc');
+
+    final topLevel = parseMcpToolCall(
+      '```mcp\n{"server":"gh","tool":"search_repos","q":"flutter"}\n```',
+    );
+    expect(topLevel, isNotNull);
+    expect(topLevel!.serverId, 'gh');
+    expect(topLevel.toolName, 'search_repos');
+    expect(topLevel.arguments['q'], 'flutter');
+  });
+
+  test('parses tagged tool_call payloads', () {
+    final xml = parseMcpToolCall(
+      '<tool_call>\n'
+      '{"name":"calculator","arguments":{"expression":"2+2"}}\n'
+      '</tool_call>',
+    );
+    expect(xml, isNotNull);
+    expect(xml!.serverId, 'builtin');
+    expect(xml.toolName, 'calculator');
+    expect(xml.arguments['expression'], '2+2');
+
+    final special = parseMcpToolCall(
+      '<|tool_call|>'
+      '{"name":"fetch","arguments":"{\\"url\\":\\"https://example.com\\"}"}'
+      '<|/tool_call|>',
+    );
+    expect(special, isNotNull);
+    expect(special!.toolName, 'fetch');
+    expect(special.arguments['url'], 'https://example.com');
+  });
+
+  test('parses functions and dotted builtin native targets', () {
+    final functions = parseMcpToolCall(
+      '<|start|>assistant to=functions.web_search<|message|>'
+      '{"query":"flutter"}',
+    );
+    expect(functions, isNotNull);
+    expect(functions!.serverId, 'builtin');
+    expect(functions.toolName, 'web_search');
+    expect(functions.arguments['query'], 'flutter');
+
+    final dotted = parseMcpToolCall(
+      '<|start|>assistant to=builtin.fetch<|message|>'
+      '{"url":"https://example.com"}',
+    );
+    expect(dotted, isNotNull);
+    expect(dotted!.serverId, 'builtin');
+    expect(dotted.toolName, 'fetch');
+    expect(dotted.arguments['url'], 'https://example.com');
+  });
+
+  test('parses OpenAI-style function payloads and mcp__ tool names', () {
+    final nested = parseMcpToolCall(
+      '```json\n'
+      '{"type":"function","function":{"name":"web_search",'
+      '"arguments":"{\\"query\\":\\"nested\\"}"}}\n'
+      '```',
+    );
+    expect(nested, isNotNull);
+    expect(nested!.serverId, 'builtin');
+    expect(nested.toolName, 'web_search');
+    expect(nested.arguments['query'], 'nested');
+
+    final prefixed = parseMcpToolCall(
+      '<tool_call>'
+      '{"name":"mcp__github__search_repos","arguments":{"q":"flutter"}}'
+      '</tool_call>',
+    );
+    expect(prefixed, isNotNull);
+    expect(prefixed!.serverId, 'github');
+    expect(prefixed.toolName, 'search_repos');
+    expect(prefixed.arguments['q'], 'flutter');
+  });
 }

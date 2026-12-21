@@ -13,11 +13,13 @@ import '../../services/attachment_service.dart';
 import '../../services/inference_engine.dart';
 import '../../services/mcp_tools.dart';
 import '../../services/prompt_library.dart';
+import '../../services/system_profiles.dart';
 import '../../state/mcp_provider.dart';
 import '../../state/providers.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/time_format.dart';
 import '../../widgets/rich_message.dart';
+import '../../widgets/system_profile_sheets.dart';
 import 'chat_controller.dart';
 
 class ChatScreen extends ConsumerStatefulWidget {
@@ -47,12 +49,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _scroll.addListener(_onScroll);
+    _systemPrompt.text = ref.read(chatControllerProvider).systemPrompt;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ref.read(chatControllerProvider.notifier).toolApprovalHandler =
           _approveToolCall;
       ref.read(chatControllerProvider.notifier).resumePending();
+      unawaited(_syncInitialProfile());
     });
+  }
+
+  /// If a saved profile was active, apply it to the blank chat shown on
+  /// startup once profiles have loaded from secure storage.
+  Future<void> _syncInitialProfile() async {
+    await ref.read(systemProfilesProvider.notifier).ready;
+    if (!mounted) return;
+    final chat = ref.read(chatControllerProvider);
+    final active = ref.read(systemProfilesProvider).active;
+    if (chat.conversationId != null || chat.messages.isNotEmpty) return;
+    if (chat.systemPrompt == duckBotSystemPrompt || chat.systemPrompt.isEmpty) {
+      if (active.prompt != chat.systemPrompt) {
+        ref
+            .read(chatControllerProvider.notifier)
+            .setSystemPrompt(active.prompt);
+      }
+    }
   }
 
   @override
@@ -355,68 +376,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (sheetContext) {
-        return Padding(
-          padding: EdgeInsets.only(
-            left: 20,
-            right: 20,
-            top: 4,
-            bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 20,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('System prompt',
-                  style: Theme.of(sheetContext).textTheme.titleLarge),
-              const SizedBox(height: 6),
-              Text(
-                'Instructions applied to this conversation only. Stored on '
-                'this device and saved automatically.',
-                style: Theme.of(sheetContext).textTheme.bodySmall?.copyWith(
-                      color:
-                          Theme.of(sheetContext).colorScheme.onSurfaceVariant,
-                    ),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: _systemPrompt,
-                autofocus: true,
-                minLines: 3,
-                maxLines: 6,
-                decoration: const InputDecoration(
-                  hintText: 'e.g. You are a concise assistant.',
-                ),
-                onChanged:
-                    ref.read(chatControllerProvider.notifier).setSystemPrompt,
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                alignment: WrapAlignment.end,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  TextButton.icon(
-                    icon: const Icon(Icons.clear_all),
-                    label: const Text('Clear'),
-                    onPressed: () {
-                      _systemPrompt.clear();
-                      ref
-                          .read(chatControllerProvider.notifier)
-                          .setSystemPrompt('');
-                    },
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.of(sheetContext).pop(),
-                    child: const Text('Done'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
-      },
+      showDragHandle: true,
+      builder: (_) => SystemPromptSheet(promptController: _systemPrompt),
     );
   }
 
@@ -461,8 +422,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   void _startNewChat() {
     _clearStagedAttachments();
-    _systemPrompt.clear();
     ref.read(chatControllerProvider.notifier).newConversation();
+    _systemPrompt.text = ref.read(chatControllerProvider).systemPrompt;
   }
 
   /// Drop any attachments staged for the next message and remove their

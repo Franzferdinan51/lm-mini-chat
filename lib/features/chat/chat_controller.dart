@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -10,6 +11,7 @@ import '../../services/mcp_client.dart';
 import '../../services/mcp_tools.dart';
 import '../../services/model_service.dart';
 import '../../services/pending_generation_store.dart';
+import '../../services/system_profiles.dart';
 import '../../services/web_search_service.dart';
 import '../../state/mcp_provider.dart';
 import '../../state/providers.dart';
@@ -69,7 +71,7 @@ class ChatState {
   const ChatState({
     this.conversationId,
     this.messages = const [],
-    this.systemPrompt = '',
+    this.systemPrompt = duckBotSystemPrompt,
     this.isGenerating = false,
     this.isSearching = false,
     this.error,
@@ -111,6 +113,22 @@ class ChatState {
       incognito: incognito ?? this.incognito,
     );
   }
+}
+
+String _toolCallSignature(McpToolCall call) {
+  Object? canonical(Object? value) {
+    if (value is Map) {
+      final keys = value.keys.map((k) => k.toString()).toList()..sort();
+      return {
+        for (final key in keys) key: canonical(value[key]),
+      };
+    }
+    if (value is List) return value.map(canonical).toList();
+    return value;
+  }
+
+  return '${call.serverId}/${call.toolName}/'
+      '${jsonEncode(canonical(call.arguments))}';
 }
 
 /// Drives one open conversation: sends history to the engine, streams the
@@ -260,7 +278,10 @@ class ChatController extends StateNotifier<ChatState> {
   void newConversation() {
     if (state.incognito) _discardAttachmentsFor(state.messages);
     _abandonInFlight();
-    state = ChatState(incognito: state.incognito);
+    state = ChatState(
+      incognito: state.incognito,
+      systemPrompt: _ref.read(systemProfilesProvider).active.prompt,
+    );
   }
 
   /// Turn incognito on/off. Switching always starts a fresh chat so an
@@ -269,7 +290,10 @@ class ChatController extends StateNotifier<ChatState> {
     if (state.isGenerating || state.incognito == value) return;
     if (state.incognito) _discardAttachmentsFor(state.messages);
     _abandonInFlight();
-    state = ChatState(incognito: value);
+    state = ChatState(
+      incognito: value,
+      systemPrompt: _ref.read(systemProfilesProvider).active.prompt,
+    );
   }
 
   /// Open an existing conversation from the DB.
@@ -301,7 +325,8 @@ class ChatController extends StateNotifier<ChatState> {
                   toolCalls: McpToolTrace.listFromJson(r.toolCalls),
                 ))
             .toList(),
-        systemPrompt: conversation.systemPrompt ?? '',
+        systemPrompt: conversation.systemPrompt ??
+            _ref.read(systemProfilesProvider).active.prompt,
       );
       if (abandonedIncognito != null) {
         _discardAttachmentsFor(abandonedIncognito);
@@ -341,7 +366,11 @@ class ChatController extends StateNotifier<ChatState> {
     if (wasCurrent) _abandonInFlight();
     try {
       await _ref.read(chatDbProvider).deleteConversation(id);
-      if (mounted && wasCurrent) state = const ChatState();
+      if (mounted && wasCurrent) {
+        state = ChatState(
+          systemPrompt: _ref.read(systemProfilesProvider).active.prompt,
+        );
+      }
       return true;
     } catch (e) {
       if (mounted) {
@@ -664,7 +693,10 @@ class ChatController extends StateNotifier<ChatState> {
   /// (never the streaming placeholder or empty assistant rows).
   String _effectiveSystemPrompt() {
     final settings = _ref.read(settingsProvider);
-    final custom = state.systemPrompt.trim();
+    final typed = state.systemPrompt.trim();
+    final activeProfile =
+        _ref.read(systemProfilesProvider).active.prompt.trim();
+    final custom = typed.isNotEmpty ? typed : activeProfile;
     final hasGenUiBlock = RegExp(r'```genui\b[\s\S]*?```').hasMatch(custom);
     final parts = <String>[
       if (custom.isNotEmpty) custom,
@@ -752,6 +784,9 @@ class ChatController extends StateNotifier<ChatState> {
       requestHistory = _withMcpTools(requestHistory, mcpTools);
     }
     final toolTraces = <McpToolTrace>[];
+    final seenToolCalls = <String>{};
+    final toolLimit = settings.toolCallLimit;
+    var repeatedToolCalls = 0;
 
     final engine = _ref.read(engineProvider);
     final params = settings.params;
@@ -772,6 +807,7 @@ class ChatController extends StateNotifier<ChatState> {
       GenerationParams params,
       int attempt, {
       int toolDepth = 0,
+      bool allowTools = true,
     }) async {
       if (!mounted || op != _opId) return;
       final contentBuffer = StringBuffer();
@@ -813,10 +849,101 @@ class ChatController extends StateNotifier<ChatState> {
             if (op != _opId) return;
             final content = contentBuffer.toString();
             final reasoning = reasoningBuffer.toString();
-            final toolCall = (mcpTools.isNotEmpty && toolDepth < 3)
-                ? parseMcpToolCall(content)
-                : null;
+            final parsedToolCall =
+                mcpTools.isNotEmpty ? parseMcpToolCall(content) : null;
+            final toolCall =
+                (mcpTools.isNotEmpty && allowTools) ? parsedToolCall : null;
+            if (!allowTools && parsedToolCall != null) {
+              unawaited(_finishGeneration(
+                op,
+                cid,
+                '',
+                '',
+                error: 'The model kept trying to call tools after the tool '
+                    'call limit (${toolLimit == 0 ? 'Unlimited' : toolLimit}) '
+                    'was reached.',
+              ));
+              return;
+            }
             if (toolCall != null) {
+              final signature = _toolCallSignature(toolCall);
+              if (!seenToolCalls.add(signature)) {
+                repeatedToolCalls++;
+                if (repeatedToolCalls >= 2) {
+                  unawaited(_finishGeneration(
+                    op,
+                    cid,
+                    '',
+                    '',
+                    error: 'The model kept repeating the same tool call. '
+                        'Try rephrasing your request or pick a different model.',
+                  ));
+                  return;
+                }
+                unawaited(() async {
+                  requestHistory = [
+                    ...requestHistory,
+                    ChatMessage(role: ChatRole.assistant, content: content),
+                    const ChatMessage(
+                      role: ChatRole.user,
+                      content:
+                          'You already called that exact tool with the same '
+                          'arguments. Do not call it again. Use the result you '
+                          'already received and answer the user now.',
+                    ),
+                  ];
+                  final reset = [...state.messages];
+                  if (reset.isNotEmpty && reset.last.isStreaming) {
+                    reset[reset.length - 1] = UiMessage(
+                      role: ChatRole.assistant,
+                      content: '',
+                      isStreaming: true,
+                      toolCalls: List.of(toolTraces),
+                    );
+                    state = state.copyWith(messages: reset);
+                  }
+                  _toolCallInFlight = false;
+                  await startStream(
+                    params,
+                    0,
+                    toolDepth: toolDepth + 1,
+                    allowTools: allowTools,
+                  );
+                }());
+                return;
+              }
+              if (toolLimit > 0 && toolDepth >= toolLimit) {
+                unawaited(() async {
+                  requestHistory = [
+                    ...requestHistory,
+                    ChatMessage(role: ChatRole.assistant, content: content),
+                    ChatMessage(
+                      role: ChatRole.user,
+                      content: 'The tool call limit of $toolLimit was reached. '
+                          'Answer the user now using the tool results you '
+                          'already have. Do not call another tool.',
+                    ),
+                  ];
+                  final reset = [...state.messages];
+                  if (reset.isNotEmpty && reset.last.isStreaming) {
+                    reset[reset.length - 1] = UiMessage(
+                      role: ChatRole.assistant,
+                      content: '',
+                      isStreaming: true,
+                      toolCalls: List.of(toolTraces),
+                    );
+                    state = state.copyWith(messages: reset);
+                  }
+                  _toolCallInFlight = false;
+                  await startStream(
+                    params,
+                    0,
+                    toolDepth: toolDepth,
+                    allowTools: false,
+                  );
+                }());
+                return;
+              }
               _toolCallInFlight = true;
               unawaited(() async {
                 final executing = [...state.messages];
@@ -939,19 +1066,41 @@ class ChatController extends StateNotifier<ChatState> {
                     BuiltinToolException(:final message) => message,
                     _ => 'Tool failed: $e',
                   };
-                  _toolCallInFlight = false;
                   toolTraces.add(McpToolTrace(
                     serverId: toolCall.serverId,
                     toolName: toolCall.toolName,
                     arguments: toolCall.arguments,
                     error: message,
                   ));
-                  await _finishGeneration(
-                    op,
-                    cid,
-                    '',
-                    '',
-                    error: message,
+                  // Give the model the error so it can explain the failure or
+                  // try another tool instead of abandoning the reply.
+                  requestHistory = [
+                    ...requestHistory,
+                    ChatMessage(role: ChatRole.assistant, content: content),
+                    ChatMessage(
+                      role: ChatRole.user,
+                      content: 'Tool call ${toolCall.serverId}/'
+                          '${toolCall.toolName} failed: $message\n\n'
+                          'Explain the failure to the user, or try a different '
+                          'tool or arguments. Do not repeat the exact same call.',
+                    ),
+                  ];
+                  final reset = [...state.messages];
+                  if (reset.isNotEmpty && reset.last.isStreaming) {
+                    reset[reset.length - 1] = UiMessage(
+                      role: ChatRole.assistant,
+                      content: '',
+                      isStreaming: true,
+                      toolCalls: List.of(toolTraces),
+                    );
+                    state = state.copyWith(messages: reset);
+                  }
+                  _toolCallInFlight = false;
+                  await startStream(
+                    params,
+                    0,
+                    toolDepth: toolDepth + 1,
+                    allowTools: allowTools,
                   );
                 }
               }());

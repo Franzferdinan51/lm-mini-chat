@@ -402,6 +402,32 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     'On by default.',
                   ),
                 ),
+                const SizedBox(height: 8),
+                Text(
+                  'Tool call limit',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'How many tool rounds one reply may run before it must '
+                  'answer. 0 means Unlimited.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final limit in const [3, 10, 25, 0])
+                      ChoiceChip(
+                        label: Text(limit == 0 ? 'Unlimited' : '$limit'),
+                        selected: settings.toolCallLimit == limit,
+                        onSelected: (_) => controller.setToolCallLimit(limit),
+                      ),
+                  ],
+                ),
               ],
             ),
             const SizedBox(height: 16),

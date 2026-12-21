@@ -16,6 +16,7 @@ import 'package:lm_mini_chat/services/inference_engine.dart';
 import 'package:lm_mini_chat/services/mcp_client.dart';
 import 'package:lm_mini_chat/services/model_service.dart';
 import 'package:lm_mini_chat/services/web_search_service.dart';
+import 'package:lm_mini_chat/services/system_profiles.dart';
 import 'package:lm_mini_chat/state/mcp_provider.dart';
 import 'package:lm_mini_chat/state/providers.dart';
 
@@ -1159,6 +1160,107 @@ void main() {
 
       expect(s().isGenerating, isFalse);
       expect(s().messages.last.content, 'Here is your answer');
+    });
+  });
+
+  group('tool limits and recovery', () {
+    test('new chats default to the clean DuckBot system prompt', () async {
+      expect(s().systemPrompt, duckBotSystemPrompt);
+      expect(await controller.send('hello'), isTrue);
+      final system = engine.requests.single.messages.first;
+      expect(system.role, ChatRole.system);
+      expect(system.content, startsWith('You are DuckBot'));
+      await engine.finish();
+    });
+
+    test('new chats use the active saved profile prompt', () async {
+      final profile = await container
+          .read(systemProfilesProvider.notifier)
+          .addProfile(name: 'Tutor', prompt: 'Explain step by step.');
+      controller.newConversation();
+      expect(s().systemPrompt, profile.prompt);
+      expect(await controller.send('hi'), isTrue);
+      expect(engine.requests.single.messages.first.content,
+          startsWith('Explain step by step.'));
+      await engine.finish();
+    });
+
+    test('tool calls continue past three rounds when set to unlimited',
+        () async {
+      await container.read(settingsProvider.notifier).setToolCallLimit(0);
+      expect(await controller.send('calculate'), isTrue);
+      for (var i = 1; i <= 5; i++) {
+        expect(engine.requests, hasLength(i));
+        engine.emitContent(
+          '```mcp\n{"name":"calculator","arguments":'
+          '{"expression":"1+$i"}}\n```',
+        );
+        await engine.finish();
+        await pumpEventQueue(times: 30);
+      }
+      // Five calls ran and the model was asked again.
+      expect(engine.requests, hasLength(6));
+      engine.emitContent('Final answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(s().isGenerating, isFalse);
+      expect(s().messages.last.content, 'Final answer');
+      expect(s().messages.last.toolCalls, hasLength(5));
+    });
+
+    test('a finite tool limit forces a final answer instead of raw syntax',
+        () async {
+      await container.read(settingsProvider.notifier).setToolCallLimit(2);
+      expect(await controller.send('calculate'), isTrue);
+      for (var i = 1; i <= 2; i++) {
+        expect(engine.requests, hasLength(i));
+        engine.emitContent(
+          '```mcp\n{"name":"calculator","arguments":'
+          '{"expression":"1+$i"}}\n```',
+        );
+        await engine.finish();
+        await pumpEventQueue(times: 30);
+      }
+      expect(engine.requests, hasLength(3));
+      engine.emitContent(
+        '```mcp\n{"name":"calculator","arguments":'
+        '{"expression":"1+3"}}\n```',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 30);
+
+      // A final request without tools is made after the limit is reached.
+      expect(engine.requests, hasLength(4));
+      expect(engine.requests.last.messages.last.content,
+          contains('tool call limit of 2 was reached'));
+      engine.emitContent('Limited answer');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(s().messages.last.content, 'Limited answer');
+      expect(s().messages.last.toolCalls, hasLength(2));
+    });
+
+    test('a failing tool is reported to the model so it can continue',
+        () async {
+      expect(await controller.send('calculate badly'), isTrue);
+      engine.emitContent(
+        '```mcp\n{"name":"calculator","arguments":'
+        '{"expression":"1/"}}\n```',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 30);
+
+      expect(engine.requests, hasLength(2));
+      expect(engine.requests.last.messages.last.content, contains('failed'));
+      engine.emitContent('That expression was not valid.');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(s().error, isNull);
+      expect(s().messages.last.content, 'That expression was not valid.');
+      expect(s().messages.last.toolCalls.single.failed, isTrue);
     });
   });
 }

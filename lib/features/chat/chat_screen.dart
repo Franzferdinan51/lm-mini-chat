@@ -11,6 +11,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../data/chat_db.dart';
 import '../../services/attachment_service.dart';
 import '../../services/document_service.dart';
+import '../../services/embedding_service.dart';
 import '../../services/inference_engine.dart';
 import '../../services/mcp_tools.dart';
 import '../../services/prompt_library.dart';
@@ -2512,6 +2513,13 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
   String _searchTerm = '';
   Future<List<Message>>? _results;
 
+  /// F15: when true, searches rank saved messages by embedding
+  /// similarity instead of literal keyword matches.
+  bool _semantic = false;
+
+  /// Why semantic search fell back to keyword results, when it did.
+  String? _semanticNote;
+
   @override
   void dispose() {
     _debounce?.cancel();
@@ -2526,9 +2534,12 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
       if (!mounted) return;
       setState(() {
         _searchTerm = trimmed;
+        _semanticNote = null;
         _results = trimmed.isEmpty
             ? null
-            : ref.read(chatDbProvider).searchMessages(trimmed);
+            : (_semantic
+                ? _semanticSearch(trimmed)
+                : ref.read(chatDbProvider).searchMessages(trimmed));
       });
     });
     if (trimmed.isEmpty && _searchTerm.isNotEmpty) {
@@ -2537,6 +2548,116 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
         _results = null;
       });
     }
+  }
+
+  /// F15: rank saved messages by meaning. Builds the embedding index on
+  /// demand from the local history (chunked with the F14 chunker),
+  /// embeds the query, and returns the best-matching messages in rank
+  /// order. ANY failure — no embedding model on the server, a refused
+  /// request, an unreadable reply — degrades to the keyword results and
+  /// records why in [_semanticNote]; semantic search never hard-fails.
+  Future<List<Message>> _semanticSearch(String query) async {
+    final db = ref.read(chatDbProvider);
+    try {
+      final settings = ref.read(settingsProvider);
+      final service = ref.read(embeddingServiceProvider);
+      final model = await service.findEmbeddingModel(
+        baseUrl: settings.baseUrl,
+        apiKey: settings.apiKey,
+      );
+      if (model == null) {
+        if (mounted) {
+          setState(() => _semanticNote =
+              'No embedding model on the server - showing keyword results.');
+        }
+        return await db.searchMessages(query);
+      }
+      // Corpus: every saved message, chunked. Capped so a huge history
+      // cannot turn one search into hundreds of embedding calls.
+      final embedded = <EmbeddedText>[];
+      final byKey = <String, Message>{};
+      final conversations = await db.getAllConversations();
+      var capped = false;
+      outer:
+      for (final conversation in conversations) {
+        final rows = await db.getMessages(conversation.id);
+        for (final row in rows) {
+          if (row.content.trim().isEmpty) continue;
+          final chunks =
+              DocumentService.chunkText(row.content, maxChars: 800);
+          for (var i = 0; i < chunks.length; i++) {
+            if (embedded.length >= 400) {
+              capped = true;
+              break outer;
+            }
+            final key = '${row.id}:$i';
+            embedded.add(EmbeddedText(key: key, text: chunks[i], vector: const []));
+            byKey[key] = row;
+          }
+        }
+      }
+      if (embedded.isEmpty) return const [];
+      final vectors = <List<double>>[];
+      for (var start = 0; start < embedded.length; start += 16) {
+        final batch = embedded.sublist(
+          start,
+          start + 16 > embedded.length ? embedded.length : start + 16,
+        );
+        vectors.addAll(await service.embed(
+          baseUrl: settings.baseUrl,
+          apiKey: settings.apiKey,
+          model: model,
+          inputs: [for (final e in batch) e.text],
+        ));
+      }
+      final withVectors = [
+        for (var i = 0; i < embedded.length; i++)
+          EmbeddedText(
+            key: embedded[i].key,
+            text: embedded[i].text,
+            vector: vectors[i],
+          ),
+      ];
+      final queryVector = (await service.embed(
+        baseUrl: settings.baseUrl,
+        apiKey: settings.apiKey,
+        model: model,
+        inputs: [query],
+      ))
+          .single;
+      final hits = rankBySimilarity(queryVector, withVectors, limit: 60);
+      final seen = <int>{};
+      final results = <Message>[];
+      for (final hit in hits) {
+        final row = byKey[hit.item.key];
+        if (row != null && seen.add(row.id)) results.add(row);
+        if (results.length >= 30) break;
+      }
+      if (mounted && capped) {
+        setState(() => _semanticNote =
+            'Semantic index capped at the first 400 chunks of history.');
+      }
+      return results;
+    } catch (e) {
+      if (mounted) {
+        setState(() => _semanticNote =
+            'Semantic search unavailable - showing keyword results.');
+      }
+      return await db.searchMessages(query);
+    }
+  }
+
+  void _setSemantic(bool value) {
+    if (_semantic == value) return;
+    setState(() {
+      _semantic = value;
+      _semanticNote = null;
+      if (_searchTerm.isNotEmpty) {
+        _results = value
+            ? _semanticSearch(_searchTerm)
+            : ref.read(chatDbProvider).searchMessages(_searchTerm);
+      }
+    });
   }
 
   Future<void> _confirmDelete(Conversation c) async {
@@ -2719,6 +2840,35 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
                 hintText: 'Search messages…',
                 prefixIcon: Icon(Icons.search_rounded),
               ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: const Text('Keyword'),
+                  selected: !_semantic,
+                  onSelected: (_) => _setSemantic(false),
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: const Text('Semantic'),
+                  avatar: const Icon(Icons.psychology_outlined, size: 16),
+                  selected: _semantic,
+                  onSelected: (_) => _setSemantic(true),
+                ),
+                if (_semanticNote != null) ...[
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      _semanticNote!,
+                      style: theme.textTheme.labelSmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           Expanded(

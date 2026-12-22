@@ -9,6 +9,7 @@ import '../data/chat_db.dart';
 import '../services/inference_engine.dart';
 import '../services/attachment_service.dart';
 import '../services/document_service.dart';
+import '../services/embedding_service.dart';
 import '../services/builtin_tools.dart';
 import '../services/video_thumbnailer.dart';
 import '../services/model_service.dart';
@@ -572,6 +573,12 @@ final builtinToolExecutorProvider = Provider<BuiltinToolExecutor>((ref) {
 
 final documentServiceProvider = Provider<DocumentService>((ref) {
   return DocumentService();
+});
+
+final embeddingServiceProvider = Provider<EmbeddingService>((ref) {
+  final service = EmbeddingService();
+  ref.onDispose(service.dispose);
+  return service;
 });
 
 final attachmentServiceProvider = Provider<AttachmentService>((ref) {

@@ -128,6 +128,7 @@ class ChatState {
     this.incognito = false,
     this.trimmedMessageCount = 0,
     this.queuedMessages = const [],
+    this.paramsOverride,
   });
 
   final int? conversationId;
@@ -151,6 +152,11 @@ class ChatState {
   /// Messages composed while a reply is streaming (F7), in send order.
   final List<QueuedMessage> queuedMessages;
 
+  /// Per-conversation sampling override (F8). Null means this chat uses
+  /// the global Settings params; when set, it wins for every generation
+  /// in this conversation and is persisted on the conversation row.
+  final GenerationParams? paramsOverride;
+
   ChatState copyWith({
     int? conversationId,
     bool clearConversationId = false,
@@ -163,6 +169,8 @@ class ChatState {
     bool? incognito,
     int? trimmedMessageCount,
     List<QueuedMessage>? queuedMessages,
+    GenerationParams? paramsOverride,
+    bool clearParamsOverride = false,
   }) {
     return ChatState(
       conversationId:
@@ -175,6 +183,9 @@ class ChatState {
       incognito: incognito ?? this.incognito,
       trimmedMessageCount: trimmedMessageCount ?? this.trimmedMessageCount,
       queuedMessages: queuedMessages ?? this.queuedMessages,
+      paramsOverride: clearParamsOverride
+          ? null
+          : (paramsOverride ?? this.paramsOverride),
     );
   }
 }
@@ -276,6 +287,53 @@ class ChatController extends StateNotifier<ChatState> {
     } catch (e) {
       if (mounted && state.conversationId == id) {
         state = state.copyWith(error: 'Could not save the system prompt: $e');
+      }
+    }
+  }
+
+  /// Set or clear (null) this conversation's sampling override (F8).
+  /// Applies immediately to state; persisted on the conversation row when
+  /// one exists and the chat is not incognito. A not-yet-saved chat keeps
+  /// the override in state and writes it when the conversation is created.
+  void setParamsOverride(GenerationParams? value) {
+    if (state.paramsOverride == value) return;
+    state = value == null
+        ? state.copyWith(clearParamsOverride: true)
+        : state.copyWith(paramsOverride: value);
+    final id = state.conversationId;
+    if (id != null && !state.incognito) {
+      unawaited(_persistParamsOverride(id, value));
+    }
+  }
+
+  Future<void> _persistParamsOverride(int id, GenerationParams? value) async {
+    try {
+      await _ref.read(chatDbProvider).setConversationParamsOverride(
+            id,
+            value == null ? null : jsonEncode(value.toJson()),
+          );
+    } catch (e) {
+      if (mounted && state.conversationId == id) {
+        state = state.copyWith(error: 'Could not save chat settings: ' + e.toString());
+      }
+    }
+  }
+
+  /// Delete a single persisted message from the open conversation (F9).
+  /// State and DB are updated together; incognito messages exist only in
+  /// state. Streaming placeholders (no id, still generating) are refused.
+  Future<void> deleteMessage(UiMessage message) async {
+    if (state.isGenerating || message.isStreaming) return;
+    final id = message.id;
+    state = state.copyWith(
+      messages: state.messages.where((m) => m != message).toList(),
+    );
+    if (id == null || state.incognito) return;
+    try {
+      await _ref.read(chatDbProvider).deleteMessage(id);
+    } catch (e) {
+      if (mounted) {
+        state = state.copyWith(error: 'Could not delete the message: ' + e.toString());
       }
     }
   }
@@ -419,7 +477,21 @@ class ChatController extends StateNotifier<ChatState> {
         );
         return;
       }
+      GenerationParams? loadedOverride;
+      final rawOverride = conversation.paramsOverride;
+      if (rawOverride != null && rawOverride.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawOverride);
+          if (decoded is Map) {
+            loadedOverride = GenerationParams.fromJson(
+                Map<String, dynamic>.from(decoded));
+          }
+        } catch (_) {
+          loadedOverride = null; // a corrupt override never blocks opening
+        }
+      }
       state = ChatState(
+        paramsOverride: loadedOverride,
         conversationId: id,
         messages: rows
             .map((r) => UiMessage(
@@ -563,6 +635,9 @@ class ChatController extends StateNotifier<ChatState> {
                 systemPrompt:
                     state.systemPrompt.isEmpty ? null : state.systemPrompt,
                 modelId: active.id,
+                paramsOverride: state.paramsOverride == null
+                    ? null
+                    : jsonEncode(state.paramsOverride!.toJson()),
               );
         createdConversation = !incognito;
       }
@@ -1549,7 +1624,8 @@ Commands run on this device only.''';
     var repeatedToolCalls = 0;
 
     final engine = _ref.read(engineProvider);
-    final params = settings.params;
+    // F8: a per-conversation override wins over the global defaults.
+    final params = state.paramsOverride ?? settings.params;
 
     // F1/F2 bookkeeping for this generation: fresh usage clock, and the
     // trim count computed when the history was built.

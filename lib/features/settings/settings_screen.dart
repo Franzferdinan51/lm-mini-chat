@@ -3,7 +3,10 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:share_plus/share_plus.dart';
+
 import '../../services/assistant_memory.dart';
+import '../../services/chat_backup.dart';
 import '../../services/inference_engine.dart';
 import '../../services/server_profiles.dart';
 import '../../services/web_search_service.dart';
@@ -173,6 +176,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     await _testConnection();
   }
 
+  /// F10: open the whole-history backup sheet (export / import).
+  Future<void> _showBackup() async {
+    _dismissKeyboard();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => const _BackupSheet(),
+    );
+  }
+
   /// F4: open the saved-servers management sheet.
   Future<void> _showServerProfiles() async {
     _dismissKeyboard();
@@ -329,6 +343,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             icon: const Icon(Icons.bookmark_rounded),
             tooltip: 'Saved servers',
             onPressed: _showServerProfiles,
+          ),
+          IconButton(
+            icon: const Icon(Icons.import_export_rounded),
+            tooltip: 'Backup & restore',
+            onPressed: _showBackup,
           ),
           const SizedBox(width: 4),
         ],
@@ -1344,6 +1363,151 @@ class _ServerProfilesSheet extends ConsumerWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Whole-history backup (F10): export every chat as one JSON document via
+/// the share sheet, or import a backup by pasting its JSON. Import always
+/// creates new conversations — existing history is never overwritten.
+class _BackupSheet extends ConsumerStatefulWidget {
+  const _BackupSheet();
+
+  @override
+  ConsumerState<_BackupSheet> createState() => _BackupSheetState();
+}
+
+class _BackupSheetState extends ConsumerState<_BackupSheet> {
+  bool _busy = false;
+  String? _status;
+
+  Future<void> _export() async {
+    setState(() {
+      _busy = true;
+      _status = null;
+    });
+    try {
+      final backup = await buildChatBackup(ref.read(chatDbProvider));
+      await SharePlus.instance.share(
+        ShareParams(
+          text: backup.encode(),
+          subject: 'LM Mini Chat backup',
+        ),
+      );
+      if (!mounted) return;
+      setState(() {
+        _status = 'Exported ' +
+            backup.conversations.length.toString() +
+            ' chats (' +
+            backup.messageCount.toString() +
+            ' messages).';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _status = 'Export failed. Please try again.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _import() async {
+    final controller = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Import backup'),
+        content: TextField(
+          controller: controller,
+          maxLines: 10,
+          minLines: 4,
+          autocorrect: false,
+          decoration: const InputDecoration(
+            hintText: 'Paste the backup JSON here',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(controller.text),
+            child: const Text('Import'),
+          ),
+        ],
+      ),
+    );
+    if (text == null || text.trim().isEmpty || !mounted) return;
+    setState(() {
+      _busy = true;
+      _status = null;
+    });
+    try {
+      final backup = ChatBackup.parse(text);
+      final count =
+          await importChatBackup(ref.read(chatDbProvider), backup);
+      if (!mounted) return;
+      setState(() {
+        _status = 'Imported ' +
+            count.toString() +
+            ' chats (' +
+            backup.messageCount.toString() +
+            ' messages) as new conversations.';
+      });
+    } on FormatException catch (e) {
+      if (!mounted) return;
+      setState(() => _status = e.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _status = 'Import failed. Nothing was changed.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Backup & restore',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Export every conversation as one JSON file, or import a '
+            'backup you exported earlier. Imports are added as new '
+            'conversations — nothing is overwritten. Attachment files '
+            'themselves are not included, only the messages.',
+          ),
+          const SizedBox(height: 16),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.upload_rounded),
+            title: const Text('Export all chats'),
+            subtitle: const Text('Share one JSON backup of all history'),
+            onTap: _busy ? null : _export,
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.download_rounded),
+            title: const Text('Import backup'),
+            subtitle: const Text('Paste a backup JSON to restore it'),
+            onTap: _busy ? null : _import,
+          ),
+          if (_busy) const LinearProgressIndicator(),
+          if (_status != null) ...[
+            const SizedBox(height: 8),
+            Text(_status!),
+          ],
+        ],
       ),
     );
   }

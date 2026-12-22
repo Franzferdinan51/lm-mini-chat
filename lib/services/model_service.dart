@@ -304,6 +304,108 @@ class LoadResult {
   final LoadOptions? appliedConfig;
 }
 
+/// A remote model download job on the server (F11). Started ONLY from
+/// the deliberate user-initiated download flow in the Models screen —
+/// nothing in this app ever starts a download on its own.
+class DownloadStatus {
+  const DownloadStatus({
+    required this.jobId,
+    required this.status,
+    this.fraction,
+    this.downloadedBytes,
+    this.totalBytes,
+    this.bytesPerSecond,
+    this.etaSeconds,
+    this.errorMessage,
+  });
+
+  final String jobId;
+
+  /// Server-reported state, normalized to lowercase ('downloading',
+  /// 'completed', 'failed', ...). Unknown values are passed through.
+  final String status;
+
+  /// 0..1 completion fraction when the server reported one (directly, as
+  /// a percent, or derivable from the byte counts).
+  final double? fraction;
+  final int? downloadedBytes;
+  final int? totalBytes;
+  final double? bytesPerSecond;
+  final int? etaSeconds;
+  final String? errorMessage;
+
+  bool get isComplete =>
+      status == 'completed' || status == 'complete' || status == 'done';
+  bool get isFailed =>
+      status == 'failed' || status == 'error' || status == 'cancelled';
+
+  factory DownloadStatus.fromJson(Map<String, dynamic> json) {
+    int? intOf(List<String> keys) {
+      for (final k in keys) {
+        final v = json[k];
+        if (v is num) return v.toInt();
+      }
+      return null;
+    }
+
+    double? doubleOf(List<String> keys) {
+      for (final k in keys) {
+        final v = json[k];
+        if (v is num) return v.toDouble();
+      }
+      return null;
+    }
+
+    final downloaded = intOf(['downloaded_bytes', 'downloadedBytes', 'bytes_downloaded']);
+    final total = intOf(['total_bytes', 'totalBytes', 'size_bytes']);
+    var fraction = doubleOf(['fraction', 'progress_fraction']);
+    if (fraction == null) {
+      final pct = doubleOf(['progress', 'percent', 'percentage']);
+      if (pct != null) fraction = pct > 1 ? pct / 100 : pct;
+    }
+    if (fraction == null && downloaded != null && total != null && total > 0) {
+      fraction = downloaded / total;
+    }
+    final rawStatus = json['status'] ?? json['state'] ?? 'unknown';
+    return DownloadStatus(
+      jobId: (json['job_id'] ?? json['id'] ?? '').toString(),
+      status: rawStatus.toString().toLowerCase(),
+      fraction: fraction?.clamp(0.0, 1.0),
+      downloadedBytes: downloaded,
+      totalBytes: total,
+      bytesPerSecond: doubleOf(
+          ['bytes_per_second', 'speed_bytes_per_second', 'speed', 'download_speed']),
+      etaSeconds: intOf(['eta_seconds', 'etaSeconds', 'eta']),
+      errorMessage: (json['error'] ?? json['error_message'])?.toString(),
+    );
+  }
+
+  /// Human progress line: bytes, speed and ETA for whichever the server
+  /// reported. Empty when it reported nothing numeric.
+  String describe() {
+    String fmtBytes(num bytes) {
+      if (bytes >= 1073741824) {
+        return (bytes / 1073741824).toStringAsFixed(2) + ' GB';
+      }
+      if (bytes >= 1048576) return (bytes / 1048576).toStringAsFixed(1) + ' MB';
+      if (bytes >= 1024) return (bytes / 1024).toStringAsFixed(0) + ' KB';
+      return bytes.toInt().toString() + ' B';
+    }
+
+    final parts = <String>[
+      if (downloadedBytes != null && totalBytes != null)
+        fmtBytes(downloadedBytes!) + ' of ' + fmtBytes(totalBytes!),
+      if (downloadedBytes != null && totalBytes == null)
+        fmtBytes(downloadedBytes!) + ' downloaded',
+      if (bytesPerSecond != null && bytesPerSecond! > 0)
+        fmtBytes(bytesPerSecond!) + '/s',
+      if (etaSeconds != null && etaSeconds! > 0)
+        'about ' + etaSeconds.toString() + 's left',
+    ];
+    return parts.join(' - ');
+  }
+}
+
 /// Talks to the server's model endpoints. Models live entirely on the
 /// server — this app never downloads model files.
 ///
@@ -591,6 +693,92 @@ class ModelService {
       return response.statusCode >= 200 && response.statusCode < 300;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Start a remote model download on the server (F11):
+  /// `POST {origin}/api/v1/models/download` with the model the user typed
+  /// (an LM Studio model key or a Hugging Face repo/link) and an optional
+  /// quantization choice. Returns the server's job id, or null when the
+  /// server does not support downloads / refused the request. This is
+  /// only ever called from the user's explicit Download action.
+  Future<String?> startDownload({
+    required String baseUrl,
+    String? apiKey,
+    required String model,
+    String? quantization,
+  }) async {
+    try {
+      final uri =
+          Uri.parse(_managementBase(baseUrl) + '/api/v1/models/download');
+      final response = await _client
+          .post(
+            uri,
+            headers: {
+              ..._headers(apiKey),
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'model': model,
+              if (quantization != null && quantization.isNotEmpty)
+                'quantization': quantization,
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        return null;
+      }
+      if (response.body.isEmpty) return '';
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map) {
+        final id = decoded['job_id'] ?? decoded['id'] ?? decoded['download_id'];
+        return id?.toString() ?? '';
+      }
+      return '';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Poll one download job: `GET {origin}/api/v1/models/download/status/{job_id}`.
+  /// Returns null when the status cannot be read (server gone, job
+  /// unknown) — the UI treats repeated nulls as a stalled download.
+  Future<DownloadStatus?> fetchDownloadStatus({
+    required String baseUrl,
+    String? apiKey,
+    required String jobId,
+  }) async {
+    try {
+      final uri = Uri.parse(_managementBase(baseUrl) +
+          '/api/v1/models/download/status/' +
+          Uri.encodeComponent(jobId));
+      final response =
+          await _client.get(uri, headers: _headers(apiKey)).timeout(
+                const Duration(seconds: 10),
+              );
+      if (response.statusCode != 200) return null;
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map) return null;
+      final map = Map<String, dynamic>.from(decoded);
+      // Some servers nest the job object one level down.
+      final nested = map['job'] ?? map['download'];
+      final effective =
+          nested is Map ? Map<String, dynamic>.from(nested) : map;
+      final status = DownloadStatus.fromJson(effective);
+      return status.jobId.isEmpty
+          ? DownloadStatus(
+              jobId: jobId,
+              status: status.status,
+              fraction: status.fraction,
+              downloadedBytes: status.downloadedBytes,
+              totalBytes: status.totalBytes,
+              bytesPerSecond: status.bytesPerSecond,
+              etaSeconds: status.etaSeconds,
+              errorMessage: status.errorMessage,
+            )
+          : status;
+    } catch (_) {
+      return null;
     }
   }
 

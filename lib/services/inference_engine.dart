@@ -85,6 +85,17 @@ class GenerationParams {
     );
   }
 
+  @override
+  bool operator ==(Object other) =>
+      other is GenerationParams &&
+      other.temperature == temperature &&
+      other.topK == topK &&
+      other.topP == topP &&
+      other.maxTokens == maxTokens;
+
+  @override
+  int get hashCode => Object.hash(temperature, topK, topP, maxTokens);
+
   Map<String, dynamic> toJson() => {
         'temperature': temperature,
         'topK': topK,

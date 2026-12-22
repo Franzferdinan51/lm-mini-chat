@@ -17,6 +17,11 @@ class Conversations extends Table {
   /// Server model id this conversation was last used with (informational —
   /// the active model can be switched at any time).
   TextColumn get modelId => text().nullable()();
+
+  /// Per-conversation sampling override (F8), stored as a JSON-encoded
+  /// GenerationParams map. Null means "use the global Settings params".
+  /// Added in schema v6.
+  TextColumn get paramsOverride => text().nullable()();
   BoolColumn get pinned => boolean().withDefault(const Constant(false))();
   TextColumn get folder => text().nullable()();
   TextColumn get tags => text().nullable()();
@@ -65,7 +70,7 @@ class ChatDb extends _$ChatDb {
   ChatDb.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -87,6 +92,10 @@ class ChatDb extends _$ChatDb {
             await m.addColumn(conversations, conversations.folder);
             await m.addColumn(conversations, conversations.tags);
             await m.addColumn(messages, messages.toolCalls);
+          }
+          if (from < 6) {
+            // v6: conversations gain a per-chat sampling override (F8).
+            await m.addColumn(conversations, conversations.paramsOverride);
           }
           if (from < 5) {
             // v5: messages gain real per-reply usage stats (F1).
@@ -140,6 +149,23 @@ class ChatDb extends _$ChatDb {
         .getSingleOrNull();
   }
 
+  /// Store (or clear, with null) a conversation's sampling override (F8).
+  Future<void> setConversationParamsOverride(int id, String? json) {
+    return (update(conversations)..where((t) => t.id.equals(id))).write(
+      ConversationsCompanion(paramsOverride: Value(json)),
+    );
+  }
+
+  /// Every conversation, oldest first — used by the whole-history backup
+  /// export (F10), which must not be capped by the chat-list limit.
+  Future<List<Conversation>> getAllConversations() {
+    return (select(conversations)
+          ..orderBy([
+            (t) => OrderingTerm.asc(t.id),
+          ]))
+        .get();
+  }
+
   Future<void> setConversationSystemPrompt(int id, String? systemPrompt) {
     return (update(conversations)..where((t) => t.id.equals(id))).write(
       ConversationsCompanion(systemPrompt: Value(systemPrompt)),
@@ -150,6 +176,7 @@ class ChatDb extends _$ChatDb {
     required String title,
     String? systemPrompt,
     String? modelId,
+    String? paramsOverride,
   }) {
     final now = DateTime.now();
     return into(conversations).insert(
@@ -157,6 +184,7 @@ class ChatDb extends _$ChatDb {
         title: title,
         systemPrompt: Value(systemPrompt),
         modelId: Value(modelId),
+        paramsOverride: Value(paramsOverride),
         createdAt: now,
         updatedAt: now,
       ),

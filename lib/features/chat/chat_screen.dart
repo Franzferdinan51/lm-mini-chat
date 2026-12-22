@@ -385,6 +385,39 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     await ref.read(attachmentServiceProvider).deleteFile(attachment);
   }
 
+  Future<void> _openChatParamsSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const _ChatParamsSheet(),
+    );
+  }
+
+  Future<void> _confirmDeleteMessage(UiMessage message) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete this message?'),
+        content: const Text(
+          'Only this one message is removed. Later messages stay.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await ref.read(chatControllerProvider.notifier).deleteMessage(message);
+  }
+
   Future<void> _openSystemPromptSheet() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -550,6 +583,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     ),
                     IconButton(
                       icon: Badge(
+                        isLabelVisible: state.paramsOverride != null,
+                        smallSize: 8,
+                        child: const Icon(Icons.thermostat_rounded),
+                      ),
+                      tooltip: state.paramsOverride != null
+                          ? 'Chat settings — custom sampling on'
+                          : 'Chat settings',
+                      onPressed: _openChatParamsSheet,
+                    ),
+                    IconButton(
+                      icon: Badge(
                         isLabelVisible: state.systemPrompt.trim().isNotEmpty,
                         smallSize: 8,
                         child: const Icon(Icons.tune_rounded),
@@ -706,6 +750,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 ? () => ref
                                     .read(chatControllerProvider.notifier)
                                     .regenerateFrom(i)
+                                : null,
+                            onDelete: !state.isGenerating &&
+                                    !message.isStreaming &&
+                                    (message.id != null || state.incognito)
+                                ? () => _confirmDeleteMessage(message)
                                 : null,
                           );
                         },
@@ -1590,6 +1639,7 @@ class _MessageBubble extends StatelessWidget {
     this.onRegenerate,
     this.onEdit,
     this.onRegenerateFrom,
+    this.onDelete,
   });
 
   final UiMessage message;
@@ -1597,6 +1647,7 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback? onRegenerate;
   final VoidCallback? onEdit;
   final VoidCallback? onRegenerateFrom;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -1605,22 +1656,25 @@ class _MessageBubble extends StatelessWidget {
             message: message,
             onEdit: onEdit,
             onRegenerateFrom: onRegenerateFrom,
+            onDelete: onDelete,
           )
         : _AssistantBubble(
             message: message,
             onGenUiAction: onGenUiAction,
             onRegenerate: onRegenerate,
+            onDelete: onDelete,
           );
   }
 }
 
 class _UserBubble extends StatelessWidget {
   const _UserBubble(
-      {required this.message, this.onEdit, this.onRegenerateFrom});
+      {required this.message, this.onEdit, this.onRegenerateFrom, this.onDelete});
 
   final UiMessage message;
   final VoidCallback? onEdit;
   final VoidCallback? onRegenerateFrom;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -1634,7 +1688,7 @@ class _UserBubble extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            if (onRegenerateFrom != null || onEdit != null)
+            if (onRegenerateFrom != null || onEdit != null || onDelete != null)
               Padding(
                 padding: const EdgeInsets.only(right: 4, bottom: 4),
                 child: Row(
@@ -1653,6 +1707,14 @@ class _UserBubble extends StatelessWidget {
                         tooltip: 'Edit message',
                         visualDensity: VisualDensity.compact,
                         onPressed: onEdit,
+                      ),
+                    if (onDelete != null)
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline_rounded,
+                            size: 18),
+                        tooltip: 'Delete message',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onDelete,
                       ),
                   ],
                 ),
@@ -1733,11 +1795,13 @@ class _AssistantBubble extends StatelessWidget {
     required this.message,
     this.onGenUiAction,
     this.onRegenerate,
+    this.onDelete,
   });
 
   final UiMessage message;
   final ValueChanged<String>? onGenUiAction;
   final VoidCallback? onRegenerate;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -1854,6 +1918,12 @@ class _AssistantBubble extends StatelessWidget {
                             icon: Icons.refresh_rounded,
                             tooltip: 'Regenerate reply',
                             onPressed: onRegenerate!,
+                          ),
+                        if (onDelete != null)
+                          _MiniAction(
+                            icon: Icons.delete_outline_rounded,
+                            tooltip: 'Delete message',
+                            onPressed: onDelete!,
                           ),
                         const SizedBox(width: 4),
                         Text(
@@ -3086,6 +3156,171 @@ class _ConversationMetaDialogState extends State<_ConversationMetaDialog> {
                 folder: _folder.text.trim(), tags: _tags.text.trim()),
           ),
           child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Per-conversation sampling overrides (F8). When the switch is off the
+/// chat uses the global Settings params; when on, the sliders below are
+/// stored on the conversation and win for every generation in it.
+class _ChatParamsSheet extends ConsumerStatefulWidget {
+  const _ChatParamsSheet();
+
+  @override
+  ConsumerState<_ChatParamsSheet> createState() => _ChatParamsSheetState();
+}
+
+class _ChatParamsSheetState extends ConsumerState<_ChatParamsSheet> {
+  late bool _enabled;
+  late GenerationParams _draft;
+
+  @override
+  void initState() {
+    super.initState();
+    final chat = ref.read(chatControllerProvider);
+    _enabled = chat.paramsOverride != null;
+    _draft = chat.paramsOverride ?? ref.read(settingsProvider).params;
+  }
+
+  void _apply() {
+    ref
+        .read(chatControllerProvider.notifier)
+        .setParamsOverride(_enabled ? _draft : null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        4,
+        20,
+        20 + MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Chat settings',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Sampling for this conversation only. Off = the global '
+            'defaults from Settings.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Custom sampling for this chat'),
+            value: _enabled,
+            onChanged: (v) {
+              setState(() => _enabled = v);
+              _apply();
+            },
+          ),
+          _SheetParamSlider(
+            label: 'Temperature',
+            value: _draft.temperature,
+            min: 0,
+            max: 2,
+            divisions: 40,
+            display: _draft.temperature.toStringAsFixed(2),
+            enabled: _enabled,
+            onChanged: (v) {
+              setState(() => _draft = _draft.copyWith(temperature: v));
+              _apply();
+            },
+          ),
+          _SheetParamSlider(
+            label: 'Top P',
+            value: _draft.topP,
+            min: 0,
+            max: 1,
+            divisions: 20,
+            display: _draft.topP.toStringAsFixed(2),
+            enabled: _enabled,
+            onChanged: (v) {
+              setState(() => _draft = _draft.copyWith(topP: v));
+              _apply();
+            },
+          ),
+          _SheetParamSlider(
+            label: 'Top K',
+            value: _draft.topK.toDouble(),
+            min: 0,
+            max: 100,
+            divisions: 100,
+            display: _draft.topK.toString(),
+            enabled: _enabled,
+            onChanged: (v) {
+              setState(() => _draft = _draft.copyWith(topK: v.round()));
+              _apply();
+            },
+          ),
+          _SheetParamSlider(
+            label: 'Max tokens',
+            value: _draft.maxTokens.toDouble(),
+            min: 128,
+            max: 8192,
+            divisions: 63,
+            display: _draft.maxTokens.toString(),
+            enabled: _enabled,
+            onChanged: (v) {
+              setState(() => _draft = _draft.copyWith(maxTokens: v.round()));
+              _apply();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SheetParamSlider extends StatelessWidget {
+  const _SheetParamSlider({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.display,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final String display;
+  final bool enabled;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        SizedBox(width: 96, child: Text(label)),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            divisions: divisions,
+            onChanged: enabled ? onChanged : null,
+          ),
+        ),
+        SizedBox(
+          width: 52,
+          child: Text(display, textAlign: TextAlign.end),
         ),
       ],
     );

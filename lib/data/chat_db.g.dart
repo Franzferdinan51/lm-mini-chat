@@ -57,6 +57,17 @@ class $ConversationsTable extends Conversations
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _paramsOverrideMeta = const VerificationMeta(
+    'paramsOverride',
+  );
+  @override
+  late final GeneratedColumn<String> paramsOverride = GeneratedColumn<String>(
+    'params_override',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _pinnedMeta = const VerificationMeta('pinned');
   @override
   late final GeneratedColumn<bool> pinned = GeneratedColumn<bool>(
@@ -116,6 +127,7 @@ class $ConversationsTable extends Conversations
     title,
     systemPrompt,
     modelId,
+    paramsOverride,
     pinned,
     folder,
     tags,
@@ -158,6 +170,15 @@ class $ConversationsTable extends Conversations
       context.handle(
         _modelIdMeta,
         modelId.isAcceptableOrUnknown(data['model_id']!, _modelIdMeta),
+      );
+    }
+    if (data.containsKey('params_override')) {
+      context.handle(
+        _paramsOverrideMeta,
+        paramsOverride.isAcceptableOrUnknown(
+          data['params_override']!,
+          _paramsOverrideMeta,
+        ),
       );
     }
     if (data.containsKey('pinned')) {
@@ -219,6 +240,10 @@ class $ConversationsTable extends Conversations
         DriftSqlType.string,
         data['${effectivePrefix}model_id'],
       ),
+      paramsOverride: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}params_override'],
+      ),
       pinned: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}pinned'],
@@ -256,6 +281,11 @@ class Conversation extends DataClass implements Insertable<Conversation> {
   /// Server model id this conversation was last used with (informational —
   /// the active model can be switched at any time).
   final String? modelId;
+
+  /// Per-conversation sampling override (F8), stored as a JSON-encoded
+  /// GenerationParams map. Null means "use the global Settings params".
+  /// Added in schema v6.
+  final String? paramsOverride;
   final bool pinned;
   final String? folder;
   final String? tags;
@@ -266,6 +296,7 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     required this.title,
     this.systemPrompt,
     this.modelId,
+    this.paramsOverride,
     required this.pinned,
     this.folder,
     this.tags,
@@ -282,6 +313,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     }
     if (!nullToAbsent || modelId != null) {
       map['model_id'] = Variable<String>(modelId);
+    }
+    if (!nullToAbsent || paramsOverride != null) {
+      map['params_override'] = Variable<String>(paramsOverride);
     }
     map['pinned'] = Variable<bool>(pinned);
     if (!nullToAbsent || folder != null) {
@@ -305,6 +339,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
       modelId: modelId == null && nullToAbsent
           ? const Value.absent()
           : Value(modelId),
+      paramsOverride: paramsOverride == null && nullToAbsent
+          ? const Value.absent()
+          : Value(paramsOverride),
       pinned: Value(pinned),
       folder: folder == null && nullToAbsent
           ? const Value.absent()
@@ -325,6 +362,7 @@ class Conversation extends DataClass implements Insertable<Conversation> {
       title: serializer.fromJson<String>(json['title']),
       systemPrompt: serializer.fromJson<String?>(json['systemPrompt']),
       modelId: serializer.fromJson<String?>(json['modelId']),
+      paramsOverride: serializer.fromJson<String?>(json['paramsOverride']),
       pinned: serializer.fromJson<bool>(json['pinned']),
       folder: serializer.fromJson<String?>(json['folder']),
       tags: serializer.fromJson<String?>(json['tags']),
@@ -340,6 +378,7 @@ class Conversation extends DataClass implements Insertable<Conversation> {
       'title': serializer.toJson<String>(title),
       'systemPrompt': serializer.toJson<String?>(systemPrompt),
       'modelId': serializer.toJson<String?>(modelId),
+      'paramsOverride': serializer.toJson<String?>(paramsOverride),
       'pinned': serializer.toJson<bool>(pinned),
       'folder': serializer.toJson<String?>(folder),
       'tags': serializer.toJson<String?>(tags),
@@ -353,6 +392,7 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     String? title,
     Value<String?> systemPrompt = const Value.absent(),
     Value<String?> modelId = const Value.absent(),
+    Value<String?> paramsOverride = const Value.absent(),
     bool? pinned,
     Value<String?> folder = const Value.absent(),
     Value<String?> tags = const Value.absent(),
@@ -363,6 +403,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     title: title ?? this.title,
     systemPrompt: systemPrompt.present ? systemPrompt.value : this.systemPrompt,
     modelId: modelId.present ? modelId.value : this.modelId,
+    paramsOverride: paramsOverride.present
+        ? paramsOverride.value
+        : this.paramsOverride,
     pinned: pinned ?? this.pinned,
     folder: folder.present ? folder.value : this.folder,
     tags: tags.present ? tags.value : this.tags,
@@ -377,6 +420,9 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           ? data.systemPrompt.value
           : this.systemPrompt,
       modelId: data.modelId.present ? data.modelId.value : this.modelId,
+      paramsOverride: data.paramsOverride.present
+          ? data.paramsOverride.value
+          : this.paramsOverride,
       pinned: data.pinned.present ? data.pinned.value : this.pinned,
       folder: data.folder.present ? data.folder.value : this.folder,
       tags: data.tags.present ? data.tags.value : this.tags,
@@ -392,6 +438,7 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           ..write('title: $title, ')
           ..write('systemPrompt: $systemPrompt, ')
           ..write('modelId: $modelId, ')
+          ..write('paramsOverride: $paramsOverride, ')
           ..write('pinned: $pinned, ')
           ..write('folder: $folder, ')
           ..write('tags: $tags, ')
@@ -407,6 +454,7 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     title,
     systemPrompt,
     modelId,
+    paramsOverride,
     pinned,
     folder,
     tags,
@@ -421,6 +469,7 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           other.title == this.title &&
           other.systemPrompt == this.systemPrompt &&
           other.modelId == this.modelId &&
+          other.paramsOverride == this.paramsOverride &&
           other.pinned == this.pinned &&
           other.folder == this.folder &&
           other.tags == this.tags &&
@@ -433,6 +482,7 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
   final Value<String> title;
   final Value<String?> systemPrompt;
   final Value<String?> modelId;
+  final Value<String?> paramsOverride;
   final Value<bool> pinned;
   final Value<String?> folder;
   final Value<String?> tags;
@@ -443,6 +493,7 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     this.title = const Value.absent(),
     this.systemPrompt = const Value.absent(),
     this.modelId = const Value.absent(),
+    this.paramsOverride = const Value.absent(),
     this.pinned = const Value.absent(),
     this.folder = const Value.absent(),
     this.tags = const Value.absent(),
@@ -454,6 +505,7 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     required String title,
     this.systemPrompt = const Value.absent(),
     this.modelId = const Value.absent(),
+    this.paramsOverride = const Value.absent(),
     this.pinned = const Value.absent(),
     this.folder = const Value.absent(),
     this.tags = const Value.absent(),
@@ -467,6 +519,7 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     Expression<String>? title,
     Expression<String>? systemPrompt,
     Expression<String>? modelId,
+    Expression<String>? paramsOverride,
     Expression<bool>? pinned,
     Expression<String>? folder,
     Expression<String>? tags,
@@ -478,6 +531,7 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
       if (title != null) 'title': title,
       if (systemPrompt != null) 'system_prompt': systemPrompt,
       if (modelId != null) 'model_id': modelId,
+      if (paramsOverride != null) 'params_override': paramsOverride,
       if (pinned != null) 'pinned': pinned,
       if (folder != null) 'folder': folder,
       if (tags != null) 'tags': tags,
@@ -491,6 +545,7 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     Value<String>? title,
     Value<String?>? systemPrompt,
     Value<String?>? modelId,
+    Value<String?>? paramsOverride,
     Value<bool>? pinned,
     Value<String?>? folder,
     Value<String?>? tags,
@@ -502,6 +557,7 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
       title: title ?? this.title,
       systemPrompt: systemPrompt ?? this.systemPrompt,
       modelId: modelId ?? this.modelId,
+      paramsOverride: paramsOverride ?? this.paramsOverride,
       pinned: pinned ?? this.pinned,
       folder: folder ?? this.folder,
       tags: tags ?? this.tags,
@@ -524,6 +580,9 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     }
     if (modelId.present) {
       map['model_id'] = Variable<String>(modelId.value);
+    }
+    if (paramsOverride.present) {
+      map['params_override'] = Variable<String>(paramsOverride.value);
     }
     if (pinned.present) {
       map['pinned'] = Variable<bool>(pinned.value);
@@ -550,6 +609,7 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
           ..write('title: $title, ')
           ..write('systemPrompt: $systemPrompt, ')
           ..write('modelId: $modelId, ')
+          ..write('paramsOverride: $paramsOverride, ')
           ..write('pinned: $pinned, ')
           ..write('folder: $folder, ')
           ..write('tags: $tags, ')
@@ -1276,6 +1336,7 @@ typedef $$ConversationsTableCreateCompanionBuilder =
       required String title,
       Value<String?> systemPrompt,
       Value<String?> modelId,
+      Value<String?> paramsOverride,
       Value<bool> pinned,
       Value<String?> folder,
       Value<String?> tags,
@@ -1288,6 +1349,7 @@ typedef $$ConversationsTableUpdateCompanionBuilder =
       Value<String> title,
       Value<String?> systemPrompt,
       Value<String?> modelId,
+      Value<String?> paramsOverride,
       Value<bool> pinned,
       Value<String?> folder,
       Value<String?> tags,
@@ -1349,6 +1411,11 @@ class $$ConversationsTableFilterComposer
 
   ColumnFilters<String> get modelId => $composableBuilder(
     column: $table.modelId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get paramsOverride => $composableBuilder(
+    column: $table.paramsOverride,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -1432,6 +1499,11 @@ class $$ConversationsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get paramsOverride => $composableBuilder(
+    column: $table.paramsOverride,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<bool> get pinned => $composableBuilder(
     column: $table.pinned,
     builder: (column) => ColumnOrderings(column),
@@ -1480,6 +1552,11 @@ class $$ConversationsTableAnnotationComposer
 
   GeneratedColumn<String> get modelId =>
       $composableBuilder(column: $table.modelId, builder: (column) => column);
+
+  GeneratedColumn<String> get paramsOverride => $composableBuilder(
+    column: $table.paramsOverride,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<bool> get pinned =>
       $composableBuilder(column: $table.pinned, builder: (column) => column);
@@ -1554,6 +1631,7 @@ class $$ConversationsTableTableManager
                 Value<String> title = const Value.absent(),
                 Value<String?> systemPrompt = const Value.absent(),
                 Value<String?> modelId = const Value.absent(),
+                Value<String?> paramsOverride = const Value.absent(),
                 Value<bool> pinned = const Value.absent(),
                 Value<String?> folder = const Value.absent(),
                 Value<String?> tags = const Value.absent(),
@@ -1564,6 +1642,7 @@ class $$ConversationsTableTableManager
                 title: title,
                 systemPrompt: systemPrompt,
                 modelId: modelId,
+                paramsOverride: paramsOverride,
                 pinned: pinned,
                 folder: folder,
                 tags: tags,
@@ -1576,6 +1655,7 @@ class $$ConversationsTableTableManager
                 required String title,
                 Value<String?> systemPrompt = const Value.absent(),
                 Value<String?> modelId = const Value.absent(),
+                Value<String?> paramsOverride = const Value.absent(),
                 Value<bool> pinned = const Value.absent(),
                 Value<String?> folder = const Value.absent(),
                 Value<String?> tags = const Value.absent(),
@@ -1586,6 +1666,7 @@ class $$ConversationsTableTableManager
                 title: title,
                 systemPrompt: systemPrompt,
                 modelId: modelId,
+                paramsOverride: paramsOverride,
                 pinned: pinned,
                 folder: folder,
                 tags: tags,

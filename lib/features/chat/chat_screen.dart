@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../data/chat_db.dart';
 import '../../services/attachment_service.dart';
+import '../../services/document_service.dart';
 import '../../services/inference_engine.dart';
 import '../../services/mcp_tools.dart';
 import '../../services/prompt_library.dart';
@@ -37,6 +38,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   /// Attachments staged for the next outgoing message.
   final List<ChatAttachment> _attachments = [];
+
+  /// Document staged for the next outgoing message (F14): its extracted
+  /// text, pre-chunked. Shown as a "document context" chip above the
+  /// composer until the next send carries it (or it is removed).
+  ExtractedDocument? _pendingDocument;
+  List<String> _pendingChunks = const [];
 
   /// Follow new tokens only while the user is sitting at the bottom of the
   /// list — scrolling up to re-read earlier messages must not be yanked
@@ -195,7 +202,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Future<void> _send() async {
     final text = _composer.text;
     final staged = List<ChatAttachment>.from(_attachments);
-    if (text.trim().isEmpty && staged.isEmpty) return;
+    final pendingDoc = _pendingDocument;
+    final pendingChunks = _pendingChunks;
+    if (text.trim().isEmpty && staged.isEmpty && pendingDoc == null) return;
+    // F14: a staged document rides at the head of the outgoing message as
+    // a structured, chunked context block.
+    var outgoing = text;
+    if (pendingDoc != null) {
+      final context = DocumentService.formatDocumentContext(
+        pendingDoc.name,
+        pendingChunks,
+      );
+      outgoing = text.trim().isEmpty
+          ? '$context\n\nSummarize this document.'
+          : '$context\n\n$text';
+      setState(() {
+        _pendingDocument = null;
+        _pendingChunks = const [];
+      });
+    }
     _stickToBottom = true;
     // Detach in-flight attachments from the staged list BEFORE calling send:
     // creating a new conversation changes conversationId, which triggers
@@ -210,13 +235,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     final accepted = await ref
         .read(chatControllerProvider.notifier)
-        .send(text, attachments: staged);
+        .send(outgoing, attachments: staged);
     if (!mounted) return;
     if (accepted) {
       // Only clear the draft once accepted, and only if the user has not
       // already typed/changed something new in the meantime.
       if (_composer.text == text) _composer.clear();
-    } else if (staged.isNotEmpty) {
+    } else if (staged.isNotEmpty || pendingDoc != null) {
       // Send was rejected (e.g. no model selected): put the picks back so
       // the user can retry without re-picking them.
       setState(() {
@@ -224,6 +249,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           if (!_attachments.any((a) => a.path == attachment.path)) {
             _attachments.add(attachment);
           }
+        }
+        if (pendingDoc != null && _pendingDocument == null) {
+          _pendingDocument = pendingDoc;
+          _pendingChunks = pendingChunks;
         }
       });
     }
@@ -346,13 +375,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _showAttachmentMessage('No readable text found in ${doc.name}.');
         return;
       }
-      final existing = _composer.text.trim();
-      final addition = '[Document: ${doc.name}]\n${doc.text.trim()}';
-      final next = existing.isEmpty ? addition : '$existing\n\n$addition';
-      _composer.text = next;
-      _composer.selection = TextSelection.collapsed(offset: next.length);
-      setState(() {});
-      _showAttachmentMessage('Added text from ${doc.name}');
+      final chunks = DocumentService.chunkText(doc.text);
+      if (chunks.isEmpty) {
+        _showAttachmentMessage('No readable text found in ${doc.name}.');
+        return;
+      }
+      setState(() {
+        _pendingDocument = doc;
+        _pendingChunks = chunks;
+      });
+      _showAttachmentMessage(
+        'Attached ${doc.name} (${chunks.length} chunk(s)) - '
+        'it will be sent with your next message',
+      );
     } catch (e) {
       if (mounted) _showAttachmentMessage('Could not read the document: $e');
     }
@@ -476,6 +511,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// app-private copies. Called when switching conversations so a draft
   /// picked in one chat can never leak into another.
   void _clearStagedAttachments() {
+    if (_pendingDocument != null) {
+      _pendingDocument = null;
+      _pendingChunks = const [];
+      if (mounted) setState(() {});
+    }
     if (_attachments.isEmpty) return;
     final staged = List<ChatAttachment>.from(_attachments);
     _attachments.clear();
@@ -819,6 +859,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       label: const Text('Suggest follow-ups'),
                     ),
                   ),
+                ),
+              if (_pendingDocument != null)
+                _DocumentContextChip(
+                  name: _pendingDocument!.name,
+                  chunkCount: _pendingChunks.length,
+                  charCount:
+                      _pendingChunks.fold<int>(0, (sum, c) => sum + c.length),
+                  onRemove: () => setState(() {
+                    _pendingDocument = null;
+                    _pendingChunks = const [];
+                  }),
                 ),
               _Composer(
                 controller: _composer,
@@ -3436,6 +3487,52 @@ class _FollowUpChips extends StatelessWidget {
             tooltip: 'Dismiss suggestions',
             icon: const Icon(Icons.close_rounded, size: 18),
             onPressed: onDismiss,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Document context chip (F14)
+// ---------------------------------------------------------------------------
+
+class _DocumentContextChip extends StatelessWidget {
+  const _DocumentContextChip({
+    required this.name,
+    required this.chunkCount,
+    required this.charCount,
+    required this.onRemove,
+  });
+
+  final String name;
+  final int chunkCount;
+  final int charCount;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+      child: Row(
+        children: [
+          Icon(Icons.description_outlined, size: 18, color: scheme.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Document context: $name - $chunkCount chunk(s), '
+              '$charCount characters',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Remove document',
+            icon: const Icon(Icons.close_rounded, size: 18),
+            onPressed: onRemove,
           ),
         ],
       ),

@@ -22,7 +22,13 @@ class DocumentService {
   /// extensions. Supplying all three keeps the picker usable on both.
   static const XTypeGroup documentTypeGroup = XTypeGroup(
     label: 'Documents',
-    extensions: ['pdf', 'docx', 'txt', 'md', 'csv', 'json', 'log'],
+    extensions: [
+      'pdf', 'docx', 'txt', 'md', 'csv', 'json', 'log',
+      // Code files (F14): read as plain text, chunked like any document.
+      'dart', 'py', 'js', 'ts', 'jsx', 'tsx', 'swift', 'kt', 'java', 'c',
+      'h', 'cpp', 'cc', 'rs', 'go', 'rb', 'php', 'sh', 'yaml', 'yml',
+      'toml', 'xml', 'html', 'css', 'sql',
+    ],
     mimeTypes: [
       'application/pdf',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -50,7 +56,12 @@ class DocumentService {
     if (path.trim().isEmpty) return null;
     final ext = p.extension(picked.name).toLowerCase();
     final String text;
-    if (const {'.txt', '.md', '.csv', '.json', '.log'}.contains(ext)) {
+    if (const {
+      '.txt', '.md', '.csv', '.json', '.log',
+      '.dart', '.py', '.js', '.ts', '.jsx', '.tsx', '.swift', '.kt',
+      '.java', '.c', '.h', '.cpp', '.cc', '.rs', '.go', '.rb', '.php',
+      '.sh', '.yaml', '.yml', '.toml', '.xml', '.html', '.css', '.sql',
+    }.contains(ext)) {
       text = await File(path).readAsString();
     } else if (ext == '.pdf') {
       text = await ReadPdfText.getPDFtext(path);
@@ -101,4 +112,78 @@ class DocumentService {
 
   static bool _isValidCodePoint(int code) =>
       code >= 0 && code <= 0x10FFFF && !(code >= 0xD800 && code <= 0xDFFF);
+
+  /// F14: split extracted document text into chunks of at most [maxChars]
+  /// characters, preferring paragraph boundaries. A single paragraph
+  /// longer than [maxChars] is hard-split at the last space before the
+  /// limit (or exactly at the limit when there is no space). Chunking
+  /// keeps the context block structured (see [formatDocumentContext])
+  /// and lets a future retrieval pass address parts of a document.
+  static List<String> chunkText(String text, {int maxChars = 1500}) {
+    final normalized = text.trim();
+    if (normalized.isEmpty) return const [];
+    final chunks = <String>[];
+    var current = StringBuffer();
+    void flush() {
+      final value = current.toString().trim();
+      if (value.isNotEmpty) chunks.add(value);
+      current = StringBuffer();
+    }
+
+    for (final paragraph in normalized.split(RegExp(r'\n\s*\n'))) {
+      final para = paragraph.trim();
+      if (para.isEmpty) continue;
+      if (para.length > maxChars) {
+        flush();
+        var rest = para;
+        while (rest.length > maxChars) {
+          var cut = rest.lastIndexOf(' ', maxChars);
+          if (cut < maxChars ~/ 2) cut = maxChars;
+          chunks.add(rest.substring(0, cut).trim());
+          rest = rest.substring(cut).trim();
+        }
+        if (rest.isNotEmpty) current.write(rest);
+        continue;
+      }
+      if (current.length > 0 && current.length + para.length + 2 > maxChars) {
+        flush();
+      }
+      if (current.length > 0) current.write('\n\n');
+      current.write(para);
+    }
+    flush();
+    return chunks;
+  }
+
+  /// F14: render a chunked document as the context block prepended to
+  /// the outgoing message. Chunks are included in order until
+  /// [maxTotalChars] would be exceeded; when that happens the block says
+  /// so explicitly — a truncated document is never presented as whole.
+  static String formatDocumentContext(
+    String name,
+    List<String> chunks, {
+    int maxTotalChars = 12000,
+  }) {
+    final buffer = StringBuffer()
+      ..writeln('[Document: $name - ${chunks.length} chunk(s)]');
+    var used = buffer.length;
+    var included = 0;
+    for (var i = 0; i < chunks.length; i++) {
+      final header = '--- chunk ${i + 1}/${chunks.length} ---\n';
+      final cost = header.length + chunks[i].length + 1;
+      if (included > 0 && used + cost > maxTotalChars) break;
+      buffer
+        ..write(header)
+        ..writeln(chunks[i]);
+      used += cost;
+      included++;
+    }
+    if (included < chunks.length) {
+      buffer.writeln(
+        '[Document truncated: $included of ${chunks.length} chunks '
+        'included to fit the context budget.]',
+      );
+    }
+    return buffer.toString().trim();
+  }
 }

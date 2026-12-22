@@ -1544,11 +1544,25 @@ class _AssistantBubble extends StatelessWidget {
                         color: scheme.outlineVariant.withValues(alpha: 0.6),
                       ),
                     ),
-                    child: RichMessageContent(
-                      content: message.content,
-                      onAction: onGenUiAction,
-                      styleSheet: AppTheme.markdownStyleSheet(context),
-                    ),
+                    // While streaming, render plain text: re-parsing the
+                    // whole accumulated reply as markdown on every token is
+                    // O(n^2) and janks long replies. The rich render swaps
+                    // in when the message finalizes (isStreaming flips off).
+                    // The style mirrors the markdown sheet's paragraph
+                    // style so the swap does not shift the text.
+                    child: message.isStreaming
+                        ? SelectableText(
+                            message.content,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.copyWith(height: 1.55),
+                          )
+                        : RichMessageContent(
+                            content: message.content,
+                            onAction: onGenUiAction,
+                            styleSheet: AppTheme.markdownStyleSheet(context),
+                          ),
                   )
                 else if (message.isStreaming && message.reasoning.isEmpty)
                   const Padding(

@@ -1117,9 +1117,78 @@ Commands run on this device only.''';
     return parts.join('\n\n');
   }
 
+  /// Token budget for the history sent with each request, in estimated
+  /// tokens (see [estimateMessageTokens]). The app never learns the loaded
+  /// model context length — ModelInfo carries only id/name and the server
+  /// chooses the load context — so this is a fixed default: large enough
+  /// for the big-context local loads this app is used with, small enough
+  /// that an ever-growing chat can no longer run into the server context
+  /// wall and fail with a raw HTTP 400. If a real context length ever
+  /// becomes available, derive the budget from it here.
+  static const int historyTokenBudget = 16384;
+
+  /// Flat per-attachment token allowance used when estimating history
+  /// size. The chars/4 heuristic cannot see image tokens at all; without
+  /// an allowance an image-heavy chat would never trim.
+  static const int attachmentTokenEstimate = 512;
+
+  /// Estimated token cost of one history message: content at ~4
+  /// characters per token (the same heuristic /usage reports), plus a
+  /// flat allowance per attachment.
+  static int estimateMessageTokens(ChatMessage message) =>
+      (message.content.length / 4).ceil() +
+      message.attachments.length * attachmentTokenEstimate;
+
+  /// Trim [history] (system message first, when present) to
+  /// [budgetTokens] estimated tokens by dropping the oldest non-system
+  /// turns. The system prompt and the newest message are always kept —
+  /// the newest is the turn being answered, and dropping it would break
+  /// the request outright. If trimming would leave an assistant reply
+  /// first (its user turn was dropped), that orphan is dropped too.
+  /// Only the request payload is trimmed; the visible conversation and
+  /// the DB keep the full history.
+  static List<ChatMessage> trimHistoryToBudget(
+    List<ChatMessage> history, {
+    int budgetTokens = historyTokenBudget,
+  }) {
+    var total = 0;
+    for (final message in history) {
+      total += estimateMessageTokens(message);
+    }
+    if (total <= budgetTokens) return history;
+
+    final system =
+        history.isNotEmpty && history.first.role == ChatRole.system
+            ? history.first
+            : null;
+    final rest = system == null ? history : history.sublist(1);
+    var restBudget =
+        budgetTokens - (system == null ? 0 : estimateMessageTokens(system));
+    if (restBudget < 0) restBudget = 0;
+
+    final keptReversed = <ChatMessage>[];
+    var used = 0;
+    for (var i = rest.length - 1; i >= 0; i--) {
+      final cost = estimateMessageTokens(rest[i]);
+      // The newest message is kept even if it alone exceeds the budget.
+      if (keptReversed.isNotEmpty && used + cost > restBudget) break;
+      keptReversed.add(rest[i]);
+      used += cost;
+    }
+    final kept = keptReversed.reversed.toList();
+    // Drop a leading assistant reply whose user turn was trimmed away.
+    while (kept.length > 1 && kept.first.role == ChatRole.assistant) {
+      kept.removeAt(0);
+    }
+    return <ChatMessage>[
+      if (system != null) system,
+      ...kept,
+    ];
+  }
+
   List<ChatMessage> _historyFrom(List<UiMessage> messages) {
     final system = _effectiveSystemPrompt();
-    return <ChatMessage>[
+    return trimHistoryToBudget(<ChatMessage>[
       if (system.isNotEmpty)
         ChatMessage(role: ChatRole.system, content: system),
       ...messages
@@ -1131,7 +1200,7 @@ Commands run on this device only.''';
                 content: m.content,
                 attachments: m.attachments,
               )),
-    ];
+    ]);
   }
 
   /// Run optional web search, then stream the model's reply into the

@@ -146,7 +146,9 @@ void main() {
       expect(engine.requests, hasLength(1));
       expect(find.text('Hello there'), findsOneWidget);
       expect(find.byTooltip('Stop generating'), findsOneWidget);
-      expect(find.text('Generating — tap stop to keep the partial reply'),
+      expect(
+          find.text('Generating — new messages queue and send next; '
+              'tap stop to keep the partial reply'),
           findsOneWidget);
 
       engine.emitContent('Hi!');

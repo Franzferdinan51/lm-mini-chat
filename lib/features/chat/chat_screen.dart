@@ -273,6 +273,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ),
     );
     if (source == null || !mounted) return;
+    // F6: when the active model is KNOWN to lack vision, say so plainly
+    // instead of letting the server reject the image later. Unknown
+    // capability never blocks (older servers report nothing).
+    if (source != _AttachSource.document) {
+      final active = ref.read(serverModelsProvider).activeModel;
+      if (active != null && active.visionKnownUnsupported) {
+        _showAttachmentMessage(
+          '${active.id} can\'t receive images or video — it is not a '
+          'vision model. Switch to a vision model to attach pictures.',
+        );
+        return;
+      }
+    }
     try {
       final service = ref.read(attachmentServiceProvider);
       List<ChatAttachment> picked = const [];
@@ -698,6 +711,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         },
                       ),
               ),
+              if (state.queuedMessages.isNotEmpty)
+                _QueueStrip(
+                  queued: state.queuedMessages,
+                  onRemove: (id) => ref
+                      .read(chatControllerProvider.notifier)
+                      .removeQueuedMessage(id),
+                  onSendNow: (id) => ref
+                      .read(chatControllerProvider.notifier)
+                      .sendQueuedNow(id),
+                  onEdit: (queued) {
+                    // Load the text back into the composer for editing and
+                    // drop it from the queue (F7).
+                    _composer.text = queued.text;
+                    _composer.selection = TextSelection.collapsed(
+                        offset: queued.text.length);
+                    ref
+                        .read(chatControllerProvider.notifier)
+                        .removeQueuedMessage(queued.id);
+                  },
+                ),
               _Composer(
                 controller: _composer,
                 isGenerating: state.isGenerating,
@@ -713,7 +746,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   child: Text(
                     state.isSearching
                         ? 'Searching the web…'
-                        : 'Generating — tap stop to keep the partial reply',
+                        : 'Generating — new messages queue and send next; '
+                            'tap stop to keep the partial reply',
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
@@ -1106,6 +1140,83 @@ class _EmptyState extends ConsumerWidget {
 
 enum _AttachSource { images, camera, video, document }
 
+/// F7: queued messages waiting for the in-flight reply to finish. Tap a
+/// row to pull it back into the composer for editing; the bolt interrupts
+/// the current reply and sends it now; the X drops it.
+class _QueueStrip extends StatelessWidget {
+  const _QueueStrip({
+    required this.queued,
+    required this.onRemove,
+    required this.onSendNow,
+    required this.onEdit,
+  });
+
+  final List<QueuedMessage> queued;
+  final ValueChanged<int> onRemove;
+  final ValueChanged<int> onSendNow;
+  final ValueChanged<QueuedMessage> onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 2),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final message in queued)
+            Container(
+              margin: const EdgeInsets.only(bottom: 4),
+              decoration: BoxDecoration(
+                color: scheme.secondaryContainer.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                children: [
+                  const SizedBox(width: 10),
+                  Icon(Icons.schedule_rounded,
+                      size: 16, color: scheme.onSecondaryContainer),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: InkWell(
+                      onTap: () => onEdit(message),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text(
+                          message.text.isEmpty
+                              ? '(attachment)'
+                              : message.text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.bolt_rounded, size: 18),
+                    tooltip: 'Send now (interrupt)',
+                    color: scheme.onSecondaryContainer,
+                    onPressed: () => onSendNow(message.id),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    tooltip: 'Remove from queue',
+                    color: scheme.onSecondaryContainer,
+                    onPressed: () => onRemove(message.id),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _Composer extends StatelessWidget {
   const _Composer({
     required this.controller,
@@ -1176,7 +1287,9 @@ class _Composer extends StatelessWidget {
                   IconButton(
                     icon: const Icon(Icons.add_photo_alternate_outlined),
                     tooltip: 'Attach image or video',
-                    onPressed: isGenerating ? null : onAttach,
+                    // F7: attaching stays available while generating —
+                    // the message (with its attachments) queues.
+                    onPressed: onAttach,
                   ),
                   Expanded(
                     child: TextField(
@@ -1197,7 +1310,7 @@ class _Composer extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 4),
-                  if (isGenerating)
+                  if (isGenerating) ...[
                     IconButton.filled(
                       icon: const Icon(Icons.stop_rounded),
                       tooltip: 'Stop generating',
@@ -1206,8 +1319,23 @@ class _Composer extends StatelessWidget {
                         foregroundColor: scheme.onErrorContainer,
                       ),
                       onPressed: onStop,
-                    )
-                  else
+                    ),
+                    const SizedBox(width: 4),
+                    // F7: the composer stays live while streaming — Send
+                    // queues the message to fire when the reply completes.
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: controller,
+                      builder: (context, value, _) {
+                        final canSend = value.text.trim().isNotEmpty ||
+                            attachments.isNotEmpty;
+                        return IconButton.filled(
+                          icon: const Icon(Icons.arrow_upward_rounded),
+                          tooltip: 'Queue message',
+                          onPressed: canSend ? onSend : null,
+                        );
+                      },
+                    ),
+                  ] else
                     ValueListenableBuilder<TextEditingValue>(
                       valueListenable: controller,
                       builder: (context, value, _) {

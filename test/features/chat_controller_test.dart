@@ -110,9 +110,13 @@ void main() {
       expect(engine.requests, isEmpty);
     });
 
-    test('rejects a overlapping send while generating', () async {
+    test('queues an overlapping send while generating (F7)', () async {
       expect(await controller.send('first'), isTrue);
-      expect(await controller.send('second'), isFalse);
+      // F7 supersedes the old reject contract: a second send while a
+      // reply streams is accepted into the queue, not rejected — it is
+      // not sent to the engine (or persisted) until the reply completes.
+      expect(await controller.send('second'), isTrue);
+      expect(s().queuedMessages.map((q) => q.text), ['second']);
       expect(engine.requests, hasLength(1));
       await pumpEventQueue();
       final rows = await db.getMessages(s().conversationId!);

@@ -95,6 +95,28 @@ class UiMessage {
       );
 }
 
+/// A message the user composed while a reply was still streaming (F7).
+/// Queued messages fire in order when the in-flight reply completes;
+/// the user can edit, delete, or interrupt-send them meanwhile.
+class QueuedMessage {
+  const QueuedMessage({
+    required this.id,
+    required this.text,
+    this.attachments = const [],
+  });
+
+  /// Controller-local sequence id (stable for the queue's lifetime).
+  final int id;
+  final String text;
+  final List<ChatAttachment> attachments;
+
+  QueuedMessage copyWith({String? text}) => QueuedMessage(
+        id: id,
+        text: text ?? this.text,
+        attachments: attachments,
+      );
+}
+
 class ChatState {
   const ChatState({
     this.conversationId,
@@ -105,6 +127,7 @@ class ChatState {
     this.error,
     this.incognito = false,
     this.trimmedMessageCount = 0,
+    this.queuedMessages = const [],
   });
 
   final int? conversationId;
@@ -125,6 +148,9 @@ class ChatState {
   /// UI so trimming never happens silently.
   final int trimmedMessageCount;
 
+  /// Messages composed while a reply is streaming (F7), in send order.
+  final List<QueuedMessage> queuedMessages;
+
   ChatState copyWith({
     int? conversationId,
     bool clearConversationId = false,
@@ -136,6 +162,7 @@ class ChatState {
     bool clearError = false,
     bool? incognito,
     int? trimmedMessageCount,
+    List<QueuedMessage>? queuedMessages,
   }) {
     return ChatState(
       conversationId:
@@ -147,6 +174,7 @@ class ChatState {
       error: error ?? (clearError ? null : this.error),
       incognito: incognito ?? this.incognito,
       trimmedMessageCount: trimmedMessageCount ?? this.trimmedMessageCount,
+      queuedMessages: queuedMessages ?? this.queuedMessages,
     );
   }
 }
@@ -468,13 +496,34 @@ class ChatController extends StateNotifier<ChatState> {
   /// Send [rawText]. Returns true when the message was accepted (persisted
   /// and generation started), false when it was rejected up front (empty,
   /// already generating, no model) so callers can keep the user's draft.
+  int _nextQueuedId = 1;
+
   Future<bool> send(
     String rawText, {
     List<ChatAttachment> attachments = const [],
   }) async {
     final text = rawText.trim();
-    if ((text.isEmpty && attachments.isEmpty) || state.isGenerating) {
+    if (text.isEmpty && attachments.isEmpty) {
       return false;
+    }
+
+    // F7: while a reply is streaming, plain messages join the queue and
+    // fire in order when the reply completes. Slash commands are NOT
+    // queued — they act on the current conversation, so they are
+    // rejected while generating and the caller keeps the draft.
+    if (state.isGenerating) {
+      if (attachments.isEmpty && text.startsWith('/')) return false;
+      state = state.copyWith(
+        queuedMessages: [
+          ...state.queuedMessages,
+          QueuedMessage(
+            id: _nextQueuedId++,
+            text: text,
+            attachments: attachments,
+          ),
+        ],
+      );
+      return true;
     }
 
     // Slash commands run locally and never reach the model or the HTTP API.
@@ -597,6 +646,56 @@ class ChatController extends StateNotifier<ChatState> {
 
     await _runGeneration(op: op, cid: cid, history: history, query: text);
     return true;
+  }
+
+  /// Remove a queued message without sending it (F7).
+  void removeQueuedMessage(int id) {
+    if (!state.queuedMessages.any((q) => q.id == id)) return;
+    state = state.copyWith(
+      queuedMessages:
+          state.queuedMessages.where((q) => q.id != id).toList(),
+    );
+  }
+
+  /// Replace a queued message's text in place (F7).
+  void updateQueuedMessage(int id, String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      removeQueuedMessage(id);
+      return;
+    }
+    state = state.copyWith(
+      queuedMessages: [
+        for (final q in state.queuedMessages)
+          q.id == id ? q.copyWith(text: trimmed) : q,
+      ],
+    );
+  }
+
+  /// Interrupt the in-flight reply and send a queued message now (F7):
+  /// the partial reply is kept (normal stop semantics), the queued
+  /// message leaves the queue and sends immediately.
+  Future<void> sendQueuedNow(int id) async {
+    final queued = state.queuedMessages.where((q) => q.id == id).toList();
+    if (queued.isEmpty) return;
+    final message = queued.first;
+    removeQueuedMessage(id);
+    if (state.isGenerating) stop();
+    await send(message.text, attachments: message.attachments);
+  }
+
+  /// Fire the next queued message, if any (F7). Called when a generation
+  /// finishes cleanly; a failed or stopped generation leaves the queue
+  /// untouched so nothing fires into a broken state unnoticed.
+  void _drainQueue() {
+    if (!mounted || state.isGenerating || state.queuedMessages.isEmpty) {
+      return;
+    }
+    final next = state.queuedMessages.first;
+    state = state.copyWith(
+      queuedMessages: state.queuedMessages.skip(1).toList(),
+    );
+    unawaited(send(next.text, attachments: next.attachments));
   }
 
   /// Regenerate the most recent assistant reply (optionally re-running web
@@ -2069,6 +2168,8 @@ Commands run on this device only.''';
       error: persistError,
       clearError: persistError == null,
     );
+    // F7: a cleanly finished reply releases the next queued message.
+    if (persistError == null) _drainQueue();
   }
 
   /// Persist an assistant reply. Returns false (instead of throwing) when

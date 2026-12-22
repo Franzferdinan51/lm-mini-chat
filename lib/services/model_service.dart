@@ -35,8 +35,28 @@ bool isUtilityModelId(String id) {
 }
 
 /// One model as reported by the server's `GET /v1/models`.
+///
+/// The OpenAI-compatible list only carries [id] and [ownedBy]. The richer
+/// capability fields (F6) come from LM Studio's native
+/// `GET /api/v1/models` and are merged in via [withDetails] /
+/// [ServerModel.fromNativeJson]; every one of them stays null/false when
+/// the server does not expose the native API, and the UI degrades to the
+/// plain id-only presentation in that case.
 class ServerModel {
-  const ServerModel({required this.id, this.ownedBy});
+  const ServerModel({
+    required this.id,
+    this.ownedBy,
+    this.type,
+    this.format,
+    this.quantName,
+    this.paramsLabel,
+    this.sizeBytes,
+    this.maxContextLength,
+    this.loadedContextLength,
+    this.vision,
+    this.trainedForToolUse,
+    this.reasoning,
+  });
 
   /// The model identifier sent as `model` in chat requests.
   final String id;
@@ -44,7 +64,100 @@ class ServerModel {
   /// `owned_by` from the server payload, when present (e.g. 'organization-owner').
   final String? ownedBy;
 
+  /// Native model type: 'llm', 'embedding', or 'vlm' (LM Studio). Null when
+  /// the server never reported it.
+  final String? type;
+
+  /// On-disk format, e.g. 'gguf' or 'mlx' (native API).
+  final String? format;
+
+  /// Quantization label, e.g. 'Q4_K_M' or 'MLX 4bit' (native API).
+  final String? quantName;
+
+  /// Parameter-count label as the server reports it, e.g. '7B' (native API).
+  final String? paramsLabel;
+
+  /// On-disk size in bytes (native API), when reported.
+  final int? sizeBytes;
+
+  /// The model's real maximum context length (native API), when reported.
+  final int? maxContextLength;
+
+  /// Context length of the currently loaded instance, when one is loaded
+  /// and the server reported its config. Null when not loaded / unknown.
+  final int? loadedContextLength;
+
+  /// True/false when the server reported vision capability; null = unknown.
+  final bool? vision;
+
+  /// True/false when the server reported tool-use training; null = unknown.
+  final bool? trainedForToolUse;
+
+  /// True/false when the server reported reasoning support; null = unknown.
+  final bool? reasoning;
+
+  /// Embedding models cannot hold a chat conversation. Known from the
+  /// native type when available, otherwise from the id heuristic the app
+  /// has always used.
+  bool get isEmbedding =>
+      type == 'embedding' || id.toLowerCase().contains('embed');
+
+  /// Vision is only *known* false when the server explicitly reported it;
+  /// an unknown capability must never disable attachments.
+  bool get visionKnownUnsupported => vision == false;
+
   ModelInfo toModelInfo() => ModelInfo(id: id, name: id);
+
+  ServerModel copyWith({
+    String? type,
+    String? format,
+    String? quantName,
+    String? paramsLabel,
+    int? sizeBytes,
+    int? maxContextLength,
+    int? loadedContextLength,
+    bool clearLoadedContextLength = false,
+    bool? vision,
+    bool? trainedForToolUse,
+    bool? reasoning,
+  }) {
+    return ServerModel(
+      id: id,
+      ownedBy: ownedBy,
+      type: type ?? this.type,
+      format: format ?? this.format,
+      quantName: quantName ?? this.quantName,
+      paramsLabel: paramsLabel ?? this.paramsLabel,
+      sizeBytes: sizeBytes ?? this.sizeBytes,
+      maxContextLength: maxContextLength ?? this.maxContextLength,
+      loadedContextLength: clearLoadedContextLength
+          ? null
+          : (loadedContextLength ?? this.loadedContextLength),
+      vision: vision ?? this.vision,
+      trainedForToolUse: trainedForToolUse ?? this.trainedForToolUse,
+      reasoning: reasoning ?? this.reasoning,
+    );
+  }
+
+  /// Merge the rich native-API fields of [details] into this model,
+  /// keeping this model's id/ownedBy (the OpenAI list is authoritative
+  /// for what can be sent in chat requests).
+  ServerModel withDetails(ServerModel details) {
+    return ServerModel(
+      id: id,
+      ownedBy: ownedBy,
+      type: details.type ?? type,
+      format: details.format ?? format,
+      quantName: details.quantName ?? quantName,
+      paramsLabel: details.paramsLabel ?? paramsLabel,
+      sizeBytes: details.sizeBytes ?? sizeBytes,
+      maxContextLength: details.maxContextLength ?? maxContextLength,
+      loadedContextLength: details.loadedContextLength ?? loadedContextLength,
+      vision: details.vision ?? vision,
+      trainedForToolUse: details.trainedForToolUse ?? trainedForToolUse,
+      reasoning: details.reasoning ?? reasoning,
+    );
+  }
 
   factory ServerModel.fromJson(Map<String, dynamic> json) {
     return ServerModel(
@@ -52,6 +165,143 @@ class ServerModel {
       ownedBy: json['owned_by'] as String?,
     );
   }
+
+  /// Parse one entry of LM Studio's native `GET /api/v1/models` reply
+  /// (`models[]`, keyed by `key`). Tolerant by design: any field the
+  /// server omits or types unexpectedly simply stays unknown.
+  factory ServerModel.fromNativeJson(Map<String, dynamic> json) {
+    String? str(Object? v) => v is String && v.isNotEmpty ? v : null;
+    int? intOf(Object? v) => v is num ? v.toInt() : null;
+    bool? boolOf(Object? v) => v is bool ? v : null;
+
+    String? quant;
+    final q = json['quantization'];
+    if (q is Map) {
+      quant = str(q['name']);
+      if (quant == null && q['bits'] is num) quant = '${q['bits']}bit';
+    }
+    String? params;
+    final p = json['params'];
+    if (p is String && p.isNotEmpty) {
+      params = p;
+    } else if (p is num) {
+      params = p >= 1000000000
+          ? '${(p / 1000000000).toStringAsFixed(1)}B'
+          : '${(p / 1000000).toStringAsFixed(0)}M';
+    }
+    bool? vision;
+    bool? tools;
+    bool? reasoning;
+    final caps = json['capabilities'];
+    if (caps is Map) {
+      vision = boolOf(caps['vision']);
+      tools = boolOf(caps['trained_for_tool_use']);
+      reasoning = boolOf(caps['reasoning']);
+    }
+    // A VLM is vision-capable by definition even when the capabilities
+    // object is absent.
+    if (vision == null && json['type'] == 'vlm') vision = true;
+    int? loadedCtx;
+    final instances = json['loaded_instances'];
+    if (instances is List) {
+      for (final inst in instances) {
+        if (inst is! Map) continue;
+        final config = inst['config'];
+        if (config is Map) {
+          loadedCtx = intOf(config['context_length']) ?? loadedCtx;
+        }
+      }
+    }
+    return ServerModel(
+      id: (json['key'] ?? json['id'] ?? '') as String,
+      type: str(json['type']),
+      format: str(json['format']),
+      quantName: quant,
+      paramsLabel: params,
+      sizeBytes: intOf(json['size_bytes']),
+      maxContextLength: intOf(json['max_context_length']),
+      loadedContextLength: loadedCtx,
+      vision: vision,
+      trainedForToolUse: tools,
+      reasoning: reasoning,
+    );
+  }
+}
+
+/// User-chosen options for a server-side model load (F5), sent as the
+/// `load_config` object of `POST /api/v1/models/load`. Every field is
+/// optional; null fields are omitted so the server default applies.
+/// There is deliberately NO ttl field — the REST load endpoint has none.
+class LoadOptions {
+  const LoadOptions({
+    this.contextLength,
+    this.flashAttention,
+    this.evalBatchSize,
+    this.numExperts,
+    this.offloadKvCacheToGpu,
+  });
+
+  final int? contextLength;
+  final bool? flashAttention;
+  final int? evalBatchSize;
+  final int? numExperts;
+  final bool? offloadKvCacheToGpu;
+
+  bool get isEmpty =>
+      contextLength == null &&
+      flashAttention == null &&
+      evalBatchSize == null &&
+      numExperts == null &&
+      offloadKvCacheToGpu == null;
+
+  Map<String, dynamic> toLoadConfigJson() => {
+        if (contextLength != null) 'context_length': contextLength,
+        if (flashAttention != null) 'flash_attention': flashAttention,
+        if (evalBatchSize != null) 'eval_batch_size': evalBatchSize,
+        if (numExperts != null) 'num_experts': numExperts,
+        if (offloadKvCacheToGpu != null)
+          'offload_kv_cache_to_gpu': offloadKvCacheToGpu,
+      };
+
+  /// Parse an applied-config object echoed back by the server (same keys
+  /// as [toLoadConfigJson]).
+  factory LoadOptions.fromLoadConfigJson(Map<String, dynamic> json) {
+    int? intOf(String k) => json[k] is num ? (json[k] as num).toInt() : null;
+    bool? boolOf(String k) => json[k] is bool ? json[k] as bool : null;
+    return LoadOptions(
+      contextLength: intOf('context_length'),
+      flashAttention: boolOf('flash_attention'),
+      evalBatchSize: intOf('eval_batch_size'),
+      numExperts: intOf('num_experts'),
+      offloadKvCacheToGpu: boolOf('offload_kv_cache_to_gpu'),
+    );
+  }
+
+  /// Short human summary of the set/applied options, for snackbars.
+  String describe() {
+    final parts = <String>[
+      if (contextLength != null) 'context $contextLength',
+      if (flashAttention != null)
+        'flash attention ${flashAttention! ? 'on' : 'off'}',
+      if (evalBatchSize != null) 'eval batch $evalBatchSize',
+      if (numExperts != null) 'experts $numExperts',
+      if (offloadKvCacheToGpu != null)
+        'KV offload ${offloadKvCacheToGpu! ? 'on' : 'off'}',
+    ];
+    return parts.join(' · ');
+  }
+}
+
+/// Outcome of a load request with options (F5).
+class LoadResult {
+  const LoadResult({required this.accepted, this.appliedConfig});
+
+  /// True when the server accepted the load (HTTP 2xx).
+  final bool accepted;
+
+  /// The config the server says it applied (its echo of `load_config`),
+  /// when the response carried one.
+  final LoadOptions? appliedConfig;
 }
 
 /// Talks to the server's model endpoints. Models live entirely on the
@@ -182,6 +432,25 @@ class ModelService {
     String? apiKey,
     required String modelId,
   }) async {
+    final result = await requestLoadWithOptions(
+      baseUrl: baseUrl,
+      apiKey: apiKey,
+      modelId: modelId,
+    );
+    return result.accepted;
+  }
+
+  /// Load [modelId] with explicit [options] (F5). The request body is
+  /// `{"model": ..., "load_config": {...}}` when options are set. The
+  /// result carries the server's echoed applied config when the response
+  /// includes one (`load_config` / `echo_load_config`, top-level or on
+  /// the created instance), so the UI can show what actually applied.
+  Future<LoadResult> requestLoadWithOptions({
+    required String baseUrl,
+    String? apiKey,
+    required String modelId,
+    LoadOptions options = const LoadOptions(),
+  }) async {
     try {
       final uri = Uri.parse('${_managementBase(baseUrl)}/api/v1/models/load');
       final response = await _client
@@ -191,12 +460,72 @@ class ModelService {
               ..._headers(apiKey),
               'Content-Type': 'application/json',
             },
-            body: jsonEncode({'model': modelId}),
+            body: jsonEncode({
+              'model': modelId,
+              if (!options.isEmpty) 'load_config': options.toLoadConfigJson(),
+            }),
           )
           .timeout(const Duration(seconds: 120));
-      return response.statusCode >= 200 && response.statusCode < 300;
+      final accepted = response.statusCode >= 200 && response.statusCode < 300;
+      LoadOptions? applied;
+      if (accepted && response.body.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map) {
+            final direct = decoded['load_config'] ?? decoded['echo_load_config'];
+            if (direct is Map) {
+              applied = LoadOptions.fromLoadConfigJson(
+                  Map<String, dynamic>.from(direct));
+            } else {
+              // Some replies nest the config on the instance object.
+              for (final key in ['instance', 'model_instance']) {
+                final inst = decoded[key];
+                if (inst is Map && inst['config'] is Map) {
+                  applied = LoadOptions.fromLoadConfigJson(
+                      Map<String, dynamic>.from(inst['config'] as Map));
+                }
+              }
+            }
+          }
+        } catch (_) {
+          // An unreadable echo never fails the load itself.
+        }
+      }
+      return LoadResult(accepted: accepted, appliedConfig: applied);
     } catch (_) {
-      return false;
+      return const LoadResult(accepted: false);
+    }
+  }
+
+  /// Rich per-model details from LM Studio's native
+  /// `GET {origin}/api/v1/models` (F6), keyed by model key. Returns an
+  /// empty map when the endpoint is unavailable or unreadable — callers
+  /// then keep the plain OpenAI-list fields.
+  Future<Map<String, ServerModel>> fetchModelDetails({
+    required String baseUrl,
+    String? apiKey,
+  }) async {
+    try {
+      final uri = Uri.parse('${_managementBase(baseUrl)}/api/v1/models');
+      final response =
+          await _client.get(uri, headers: _headers(apiKey)).timeout(
+                const Duration(seconds: 5),
+              );
+      if (response.statusCode != 200) return const {};
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map) return const {};
+      final list = decoded['models'];
+      if (list is! List) return const {};
+      final details = <String, ServerModel>{};
+      for (final entry in list) {
+        if (entry is! Map) continue;
+        final model =
+            ServerModel.fromNativeJson(Map<String, dynamic>.from(entry));
+        if (model.id.isNotEmpty) details[model.id] = model;
+      }
+      return details;
+    } catch (_) {
+      return const {};
     }
   }
 

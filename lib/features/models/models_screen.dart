@@ -34,15 +34,33 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
   }
 
   Future<void> _requestLoad(ServerModel model) async {
-    final ok = await ref.read(serverModelsProvider.notifier).requestLoad(model);
-    if (!mounted) return;
+    // F5: the load button opens the load-options sheet; the actual load
+    // fires from the sheet's Load button with the chosen options.
+    final result = await showModalBottomSheet<LoadResult>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => _LoadOptionsSheet(
+        model: model,
+        onLoad: (options) =>
+            ref.read(serverModelsProvider.notifier).requestLoadWithOptions(
+                  model,
+                  options,
+                ),
+      ),
+    );
+    if (!mounted || result == null) return;
+    final applied = result.appliedConfig;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           content: Text(
-            ok
-                ? 'Server is loading ${model.id}.'
+            result.accepted
+                ? (applied != null && !applied.isEmpty
+                    ? 'Server is loading ${model.id} — applied: '
+                        '${applied.describe()}.'
+                    : 'Server is loading ${model.id}.')
                 : 'This server does not support remote load requests — '
                     'it will load the model on your first message instead.',
           ),
@@ -278,26 +296,61 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                   ?.copyWith(color: scheme.onSurfaceVariant),
             ),
           )
-        else
-          for (final model in visible)
+        else ...[
+          // F6: embedding models are visually separated — they cannot
+          // hold a chat conversation.
+          for (final model in visible.where((m) => !m.isEmbedding))
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: _ModelCard(
-                model: model,
-                isActive: model.id == state.activeModelId,
-                isLoading: state.isLoadingModel(model.id),
-                isLoaded: state.isModelLoaded(model.id),
-                isUnloading: state.isUnloadingModel(model.id),
-                isFavorite: favorites.contains(model.id),
-                onToggleFavorite: () => ref
-                    .read(settingsProvider.notifier)
-                    .toggleFavoriteModel(model.id),
-                onTap: () => _select(model),
-                onLoad: () => _requestLoad(model),
-                onUnload: () => _unload(model),
+              child: _modelCard(context, state, favorites, model),
+            ),
+          if (visible.any((m) => m.isEmbedding)) ...[
+            const SizedBox(height: 12),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Text(
+                'Embedding models',
+                style: theme.textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
               ),
             ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 2, 4, 8),
+              child: Text(
+                'These produce embeddings for search and cannot chat.',
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+            for (final model in visible.where((m) => m.isEmbedding))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _modelCard(context, state, favorites, model),
+              ),
+          ],
+        ],
       ],
+    );
+  }
+
+  Widget _modelCard(
+    BuildContext context,
+    ServerModelsState state,
+    Set<String> favorites,
+    ServerModel model,
+  ) {
+    return _ModelCard(
+      model: model,
+      isActive: model.id == state.activeModelId,
+      isLoading: state.isLoadingModel(model.id),
+      isLoaded: state.isModelLoaded(model.id),
+      isUnloading: state.isUnloadingModel(model.id),
+      isFavorite: favorites.contains(model.id),
+      onToggleFavorite: () =>
+          ref.read(settingsProvider.notifier).toggleFavoriteModel(model.id),
+      onTap: () => _select(model),
+      onLoad: () => _requestLoad(model),
+      onUnload: () => _unload(model),
     );
   }
 }
@@ -431,7 +484,7 @@ class _ModelCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final isEmbedding = model.id.toLowerCase().contains('embed');
+    final isEmbedding = model.isEmbedding;
 
     return Card(
       color: isActive ? scheme.primaryContainer.withValues(alpha: 0.45) : null,
@@ -517,6 +570,62 @@ class _ModelCard extends StatelessWidget {
                             background: scheme.secondaryContainer,
                             foreground: scheme.onSecondaryContainer,
                           ),
+                        // F6 capability + spec badges, shown only when the
+                        // server reported the underlying field.
+                        if (model.vision == true)
+                          _Tag(
+                            label: 'vision',
+                            background: scheme.tertiaryContainer,
+                            foreground: scheme.onTertiaryContainer,
+                          ),
+                        if (model.trainedForToolUse == true)
+                          _Tag(
+                            label: 'tools',
+                            background: scheme.tertiaryContainer,
+                            foreground: scheme.onTertiaryContainer,
+                          ),
+                        if (model.reasoning == true)
+                          _Tag(
+                            label: 'reasoning',
+                            background: scheme.tertiaryContainer,
+                            foreground: scheme.onTertiaryContainer,
+                          ),
+                        if (model.paramsLabel != null)
+                          _Tag(
+                            label: model.paramsLabel!,
+                            background: scheme.surfaceContainerHighest,
+                            foreground: scheme.onSurfaceVariant,
+                          ),
+                        if (model.quantName != null)
+                          _Tag(
+                            label: model.quantName!,
+                            background: scheme.surfaceContainerHighest,
+                            foreground: scheme.onSurfaceVariant,
+                          ),
+                        if (model.format != null)
+                          _Tag(
+                            label: model.format!,
+                            background: scheme.surfaceContainerHighest,
+                            foreground: scheme.onSurfaceVariant,
+                          ),
+                        if (model.sizeBytes != null)
+                          _Tag(
+                            label: formatBytes(model.sizeBytes!),
+                            background: scheme.surfaceContainerHighest,
+                            foreground: scheme.onSurfaceVariant,
+                          ),
+                        if (model.loadedContextLength != null && isLoaded)
+                          _Tag(
+                            label: 'ctx ${model.loadedContextLength}',
+                            background: scheme.secondaryContainer,
+                            foreground: scheme.onSecondaryContainer,
+                          )
+                        else if (model.maxContextLength != null)
+                          _Tag(
+                            label: 'ctx up to ${model.maxContextLength}',
+                            background: scheme.surfaceContainerHighest,
+                            foreground: scheme.onSurfaceVariant,
+                          ),
                         if (model.ownedBy != null && model.ownedBy!.isNotEmpty)
                           _Tag(
                             label: model.ownedBy!,
@@ -564,6 +673,251 @@ class _ModelCard extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Human-readable byte size for the model cards and load sheet (F5/F6).
+String formatBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  var value = bytes / 1024;
+  var unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return '${value.toStringAsFixed(value >= 100 ? 0 : 1)} ${units[unit]}';
+}
+
+/// F5: options offered before a server-side load. Only options the user
+/// actually sets are sent; everything else keeps the server default.
+/// There is deliberately no TTL control — the REST load endpoint has
+/// no ttl field.
+class _LoadOptionsSheet extends StatefulWidget {
+  const _LoadOptionsSheet({required this.model, required this.onLoad});
+
+  final ServerModel model;
+  final Future<LoadResult> Function(LoadOptions options) onLoad;
+
+  @override
+  State<_LoadOptionsSheet> createState() => _LoadOptionsSheetState();
+}
+
+class _LoadOptionsSheetState extends State<_LoadOptionsSheet> {
+  bool _setContext = false;
+  double _context = 0;
+  bool? _flashAttention;
+  bool? _kvOffload;
+  int? _evalBatch;
+  int? _numExperts;
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final max = widget.model.maxContextLength;
+    if (max != null) _context = max.toDouble();
+  }
+
+  LoadOptions _options() => LoadOptions(
+        contextLength: _setContext ? _context.round() : null,
+        flashAttention: _flashAttention,
+        evalBatchSize: _evalBatch,
+        numExperts: _numExperts,
+        offloadKvCacheToGpu: _kvOffload,
+      );
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    final result = await widget.onLoad(_options());
+    if (!mounted) return;
+    Navigator.of(context).pop(result);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final model = widget.model;
+    final maxCtx = model.maxContextLength;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        4,
+        20,
+        20 + MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Load ${model.id}', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              [
+                if (model.sizeBytes != null)
+                  'On disk: ${formatBytes(model.sizeBytes!)}',
+                if (maxCtx != null) 'Max context: $maxCtx tokens',
+                if (model.paramsLabel != null) model.paramsLabel!,
+                if (model.quantName != null) model.quantName!,
+              ].join(' · '),
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 12),
+            if (maxCtx != null) ...[
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Set context length'),
+                subtitle: Text(_setContext
+                    ? '${_context.round()} tokens'
+                    : 'Server default'),
+                value: _setContext,
+                onChanged: _loading
+                    ? null
+                    : (v) => setState(() => _setContext = v),
+              ),
+              if (_setContext)
+                Slider(
+                  value: _context.clamp(1024, maxCtx.toDouble()),
+                  min: 1024,
+                  max: maxCtx.toDouble(),
+                  divisions: 48,
+                  label: '${_context.round()}',
+                  onChanged: _loading
+                      ? null
+                      : (v) => setState(() => _context = v),
+                ),
+            ],
+            _TriStateRow(
+              label: 'Flash attention',
+              value: _flashAttention,
+              onChanged:
+                  _loading ? null : (v) => setState(() => _flashAttention = v),
+            ),
+            _TriStateRow(
+              label: 'Offload KV cache to GPU',
+              value: _kvOffload,
+              onChanged:
+                  _loading ? null : (v) => setState(() => _kvOffload = v),
+            ),
+            _PresetRow<int>(
+              label: 'Eval batch size',
+              value: _evalBatch,
+              presets: const [512, 1024, 2048, 4096],
+              onChanged:
+                  _loading ? null : (v) => setState(() => _evalBatch = v),
+            ),
+            _PresetRow<int>(
+              label: 'Experts (MoE)',
+              value: _numExperts,
+              presets: const [1, 2, 4, 8],
+              onChanged:
+                  _loading ? null : (v) => setState(() => _numExperts = v),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _loading ? null : _load,
+                icon: _loading
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.download_for_offline_outlined),
+                label: const Text('Load model'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TriStateRow extends StatelessWidget {
+  const _TriStateRow({
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String label;
+  final bool? value;
+  final ValueChanged<bool?>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(child: Text(label)),
+          SegmentedButton<bool?>(
+            segments: const [
+              ButtonSegment(value: null, label: Text('Default')),
+              ButtonSegment(value: true, label: Text('On')),
+              ButtonSegment(value: false, label: Text('Off')),
+            ],
+            selected: {value},
+            onSelectionChanged: onChanged == null
+                ? null
+                : (s) => onChanged!(s.first),
+            showSelectedIcon: false,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PresetRow<T> extends StatelessWidget {
+  const _PresetRow({
+    required this.label,
+    required this.value,
+    required this.presets,
+    required this.onChanged,
+  });
+
+  final String label;
+  final T? value;
+  final List<T> presets;
+  final ValueChanged<T?>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            children: [
+              ChoiceChip(
+                label: const Text('Default'),
+                selected: value == null,
+                onSelected:
+                    onChanged == null ? null : (_) => onChanged!(null),
+              ),
+              for (final preset in presets)
+                ChoiceChip(
+                  label: Text('$preset'),
+                  selected: value == preset,
+                  onSelected: onChanged == null
+                      ? null
+                      : (sel) => onChanged!(sel ? preset : null),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }

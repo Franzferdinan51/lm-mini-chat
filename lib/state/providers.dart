@@ -14,6 +14,7 @@ import '../services/video_thumbnailer.dart';
 import '../services/model_service.dart';
 import '../services/remote_engine.dart';
 import '../services/server_discovery.dart';
+import '../services/server_profiles.dart';
 import '../services/web_search_service.dart';
 
 /// Placeholder default — the user's own LM Studio address on a dev machine.
@@ -44,6 +45,7 @@ class SettingsState {
     this.appLockEnabled = false,
     this.onboardingComplete = false,
     this.loaded = false,
+    this.serverProfiles = const [],
   });
 
   final String baseUrl;
@@ -89,6 +91,19 @@ class SettingsState {
   /// The app waits for this before deciding whether to show onboarding.
   final bool loaded;
 
+  /// Saved server endpoint profiles (F4). Seeded with the fleet presets
+  /// on first load; the active profile is whichever one matches the
+  /// current baseUrl/apiKey (see [activeServerProfile]).
+  final List<ServerProfile> serverProfiles;
+
+  /// The profile matching the current endpoint, if any.
+  ServerProfile? get activeServerProfile {
+    for (final p in serverProfiles) {
+      if (p.matches(baseUrl: baseUrl, apiKey: apiKey)) return p;
+    }
+    return null;
+  }
+
   SettingsState copyWith({
     String? baseUrl,
     String? apiKey,
@@ -110,6 +125,7 @@ class SettingsState {
     bool? appLockEnabled,
     bool? onboardingComplete,
     bool? loaded,
+    List<ServerProfile>? serverProfiles,
   }) {
     return SettingsState(
       baseUrl: baseUrl ?? this.baseUrl,
@@ -130,6 +146,7 @@ class SettingsState {
       appLockEnabled: appLockEnabled ?? this.appLockEnabled,
       onboardingComplete: onboardingComplete ?? this.onboardingComplete,
       loaded: loaded ?? this.loaded,
+      serverProfiles: serverProfiles ?? this.serverProfiles,
     );
   }
 }
@@ -161,6 +178,7 @@ class SettingsController extends StateNotifier<SettingsState> {
   static const _kFavorites = 'settings.favoriteModels.v1';
   static const _kAppLock = 'settings.appLock.v1';
   static const _kOnboarding = 'settings.onboardingComplete.v1';
+  static const _kServerProfiles = 'settings.serverProfiles.v1';
 
   Future<void> _load() async {
     // Snapshot the state at load start: any field the user edits while the
@@ -183,6 +201,7 @@ class SettingsController extends StateNotifier<SettingsState> {
       final favoritesStored = await _storage.read(key: _kFavorites);
       final appLockStored = await _storage.read(key: _kAppLock);
       final onboardingStored = await _storage.read(key: _kOnboarding);
+      final profilesStored = await _storage.read(key: _kServerProfiles);
       final savedActiveModel = await _storage.read(key: 'models.activeModelId');
       // Existing installs (anything already saved) skip the first-run wizard.
       final hasPriorSettings = [
@@ -260,12 +279,19 @@ class SettingsController extends StateNotifier<SettingsState> {
       final toolCallLimit = cur.toolCallLimit != start.toolCallLimit
           ? cur.toolCallLimit
           : (parsedLimit == null || parsedLimit < 0 ? 10 : parsedLimit);
+      // F4: stored profiles win; a fresh install (nothing stored) is
+      // seeded with the fleet presets so the switcher is useful at once.
+      final loadedProfiles = profilesStored == null
+          ? defaultServerProfiles(kDefaultBaseUrl)
+          : decodeServerProfiles(profilesStored);
       state = state.copyWith(
         genUiEnabled: genUi,
         timeToolEnabled: timeTool,
         memoryEnabled: memory,
         toolCallLimit: toolCallLimit,
         webSearchAsTool: webSearchAsTool,
+        serverProfiles:
+            cur.serverProfiles.isNotEmpty ? cur.serverProfiles : loadedProfiles,
         favoriteModels:
             cur.favoriteModels.isEmpty ? loadedFavorites : cur.favoriteModels,
         appLockEnabled: cur.appLockEnabled != start.appLockEnabled
@@ -322,6 +348,56 @@ class SettingsController extends StateNotifier<SettingsState> {
     } else {
       await _storage.delete(key: _kApiKey);
     }
+  }
+
+  Future<void> _persistProfiles() async {
+    try {
+      await _storage.write(
+        key: _kServerProfiles,
+        value: encodeServerProfiles(state.serverProfiles),
+      );
+    } catch (_) {
+      // Keep the in-memory list even if secure storage is unavailable.
+    }
+  }
+
+  /// Switch to a saved profile (F4): applies its URL + key atomically via
+  /// [setServerConfig], so the engine reconfigures once, in place.
+  Future<void> applyServerProfile(ServerProfile profile) async {
+    await setServerConfig(baseUrl: profile.baseUrl, apiKey: profile.apiKey);
+  }
+
+  /// Insert or replace a profile (matched by id) and persist the list.
+  Future<void> upsertServerProfile(ServerProfile profile) async {
+    final next = [...state.serverProfiles];
+    final idx = next.indexWhere((p) => p.id == profile.id);
+    if (idx >= 0) {
+      next[idx] = profile;
+    } else {
+      next.add(profile);
+    }
+    state = state.copyWith(serverProfiles: next);
+    await _persistProfiles();
+  }
+
+  Future<void> deleteServerProfile(String id) async {
+    state = state.copyWith(
+      serverProfiles:
+          state.serverProfiles.where((p) => p.id != id).toList(),
+    );
+    await _persistProfiles();
+  }
+
+  /// Save the endpoint currently in use as a new named profile.
+  Future<ServerProfile> saveCurrentAsProfile(String name) async {
+    final profile = ServerProfile(
+      id: newServerProfileId(),
+      name: name.trim().isEmpty ? 'Server' : name.trim(),
+      baseUrl: state.baseUrl,
+      apiKey: state.apiKey,
+    );
+    await upsertServerProfile(profile);
+    return profile;
   }
 
   Future<void> setOnboardingComplete(bool complete) async {
@@ -652,6 +728,20 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
             apiKey: settings.apiKey,
           );
       if (!mounted || seq != _refreshSeq) return;
+      // F6: merge the native API's capability details (vision, tool use,
+      // context limits, size…) when the server exposes them. Empty on
+      // servers without the native API — models keep their plain fields.
+      final details = await _ref.read(modelServiceProvider).fetchModelDetails(
+            baseUrl: settings.baseUrl,
+            apiKey: settings.apiKey,
+          );
+      if (!mounted || seq != _refreshSeq) return;
+      final merged = details.isEmpty
+          ? models
+          : [
+              for (final m in models)
+                details[m.id] != null ? m.withDetails(details[m.id]!) : m,
+            ];
       // Wait for the saved selection read before choosing a fallback, so a
       // fast local /models response cannot overwrite the user's saved model.
       await _restoreFuture;
@@ -660,20 +750,20 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
       // default to the first chat-capable model so chat is usable
       // immediately (embedding models can't chat, so skip ids that look
       // like embedders when anything else is available).
-      final fallback = models.isEmpty
+      final fallback = merged.isEmpty
           ? null
-          : models
+          : merged
               .firstWhere(
-                (m) => !m.id.toLowerCase().contains('embed'),
-                orElse: () => models.first,
+                (m) => !m.isEmbedding,
+                orElse: () => merged.first,
               )
               .id;
-      final active = models.any((m) => m.id == state.activeModelId)
+      final active = merged.any((m) => m.id == state.activeModelId)
           ? state.activeModelId
           : fallback;
       if (active != null) _selectionMade = true;
       state = state.copyWith(
-        models: models,
+        models: merged,
         isLoading: false,
         activeModelId: active,
         clearActiveModelId: active == null,
@@ -734,6 +824,38 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
           );
       if (ok && mounted && epoch == _settingsEpoch) await refreshLoaded();
       return ok;
+    } finally {
+      if (mounted && epoch == _settingsEpoch) {
+        state = state.copyWith(
+          loadingModelIds: {...state.loadingModelIds}..remove(model.id),
+        );
+      }
+    }
+  }
+
+  /// Load [model] with explicit [options] (F5). Returns the service
+  /// result so the UI can show the server's echoed applied config.
+  Future<LoadResult> requestLoadWithOptions(
+    ServerModel model,
+    LoadOptions options,
+  ) async {
+    final epoch = _settingsEpoch;
+    final settings = _ref.read(settingsProvider);
+    state = state.copyWith(
+      loadingModelIds: {...state.loadingModelIds, model.id},
+    );
+    try {
+      final result =
+          await _ref.read(modelServiceProvider).requestLoadWithOptions(
+                baseUrl: settings.baseUrl,
+                apiKey: settings.apiKey,
+                modelId: model.id,
+                options: options,
+              );
+      if (result.accepted && mounted && epoch == _settingsEpoch) {
+        await refreshLoaded();
+      }
+      return result;
     } finally {
       if (mounted && epoch == _settingsEpoch) {
         state = state.copyWith(

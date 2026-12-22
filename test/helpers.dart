@@ -105,6 +105,20 @@ class FakeModelsController extends ServerModelsController {
   @override
   Future<bool> requestLoad(ServerModel model) async => loadAccepted;
 
+  LoadOptions? lastLoadOptions;
+
+  @override
+  Future<LoadResult> requestLoadWithOptions(
+    ServerModel model,
+    LoadOptions options,
+  ) async {
+    lastLoadOptions = options;
+    return LoadResult(
+      accepted: loadAccepted,
+      appliedConfig: options.isEmpty ? null : options,
+    );
+  }
+
   int unloadCount = 0;
   bool unloadAccepted = true;
   final List<ServerModel> unloaded = [];

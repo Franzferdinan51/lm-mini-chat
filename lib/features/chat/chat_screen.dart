@@ -780,6 +780,39 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         .removeQueuedMessage(queued.id);
                   },
                 ),
+              if (state.followUpSuggestions.isNotEmpty)
+                _FollowUpChips(
+                  suggestions: state.followUpSuggestions,
+                  onPick: (text) {
+                    _composer.text = text;
+                    _composer.selection =
+                        TextSelection.collapsed(offset: text.length);
+                    ref
+                        .read(chatControllerProvider.notifier)
+                        .clearFollowUpSuggestions();
+                  },
+                  onDismiss: () => ref
+                      .read(chatControllerProvider.notifier)
+                      .clearFollowUpSuggestions(),
+                )
+              else if (!state.isGenerating &&
+                  state.messages.isNotEmpty &&
+                  state.messages.last.role == ChatRole.assistant &&
+                  !state.messages.last.isStreaming &&
+                  state.messages.last.content.trim().isNotEmpty)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 2),
+                    child: TextButton.icon(
+                      onPressed: () => ref
+                          .read(chatControllerProvider.notifier)
+                          .requestFollowUpSuggestions(),
+                      icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+                      label: const Text('Suggest follow-ups'),
+                    ),
+                  ),
+                ),
               _Composer(
                 controller: _composer,
                 isGenerating: state.isGenerating,
@@ -3323,6 +3356,56 @@ class _SheetParamSlider extends StatelessWidget {
           child: Text(display, textAlign: TextAlign.end),
         ),
       ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Follow-up suggestion chips (F13)
+// ---------------------------------------------------------------------------
+
+class _FollowUpChips extends StatelessWidget {
+  const _FollowUpChips({
+    required this.suggestions,
+    required this.onPick,
+    required this.onDismiss,
+  });
+
+  final List<String> suggestions;
+  final ValueChanged<String> onPick;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 0, 4, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final suggestion in suggestions)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ActionChip(
+                        avatar: const Icon(Icons.reply_rounded, size: 16),
+                        label: Text(suggestion),
+                        onPressed: () => onPick(suggestion),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Dismiss suggestions',
+            icon: const Icon(Icons.close_rounded, size: 18),
+            onPressed: onDismiss,
+          ),
+        ],
+      ),
     );
   }
 }

@@ -7,6 +7,7 @@ import '../../services/assistant_memory.dart';
 import '../../services/attachment_service.dart';
 import '../../services/background_task.dart';
 import '../../services/builtin_tools.dart';
+import '../../services/follow_up_suggestions.dart';
 import '../../services/inference_engine.dart';
 import '../../services/mcp_client.dart';
 import '../../services/mcp_tools.dart';
@@ -129,6 +130,7 @@ class ChatState {
     this.trimmedMessageCount = 0,
     this.queuedMessages = const [],
     this.paramsOverride,
+    this.followUpSuggestions = const [],
   });
 
   final int? conversationId;
@@ -157,6 +159,11 @@ class ChatState {
   /// in this conversation and is persisted on the conversation row.
   final GenerationParams? paramsOverride;
 
+  /// Follow-up suggestion chips for the latest reply (F13), produced by
+  /// [ChatController.requestFollowUpSuggestions]. Empty until requested;
+  /// cleared whenever a new send starts or the conversation changes.
+  final List<String> followUpSuggestions;
+
   ChatState copyWith({
     int? conversationId,
     bool clearConversationId = false,
@@ -171,6 +178,7 @@ class ChatState {
     List<QueuedMessage>? queuedMessages,
     GenerationParams? paramsOverride,
     bool clearParamsOverride = false,
+    List<String>? followUpSuggestions,
   }) {
     return ChatState(
       conversationId:
@@ -186,6 +194,7 @@ class ChatState {
       paramsOverride: clearParamsOverride
           ? null
           : (paramsOverride ?? this.paramsOverride),
+      followUpSuggestions: followUpSuggestions ?? this.followUpSuggestions,
     );
   }
 }
@@ -347,6 +356,62 @@ class ChatController extends StateNotifier<ChatState> {
   void clearTrimmedNotice() {
     if (state.trimmedMessageCount == 0) return;
     state = state.copyWith(trimmedMessageCount: 0);
+  }
+
+  bool _suggestingFollowUps = false;
+
+  /// F13: run the cheap second pass that produces follow-up suggestion
+  /// chips for the latest reply. User-initiated (it costs a generation):
+  /// the chat screen offers it after a reply completes. Failures are
+  /// silent — suggestions are a nicety, never an error banner.
+  Future<void> requestFollowUpSuggestions() async {
+    if (_suggestingFollowUps || state.isGenerating) return;
+    final messages = state.messages;
+    if (messages.isEmpty) return;
+    final last = messages.last;
+    if (last.role != ChatRole.assistant ||
+        last.isStreaming ||
+        last.content.trim().isEmpty) {
+      return;
+    }
+    if (_ref.read(serverModelsProvider).activeModel == null) return;
+    _suggestingFollowUps = true;
+    final cid = state.conversationId;
+    final lastContent = last.content;
+    try {
+      final engine = _ref.read(engineProvider);
+      final buffer = StringBuffer();
+      final history = messages
+          .map((m) => ChatMessage(role: m.role, content: m.content))
+          .toList();
+      await for (final event in engine.generate(
+        ChatRequest(
+          messages: buildFollowUpMessages(history),
+          params: const GenerationParams(temperature: 0.5, maxTokens: 160),
+        ),
+      )) {
+        if (event is ContentEvent) buffer.write(event.text);
+      }
+      if (!mounted ||
+          state.conversationId != cid ||
+          state.messages.isEmpty ||
+          state.messages.last.content != lastContent) {
+        return; // the conversation moved on while we were asking
+      }
+      state = state.copyWith(
+        followUpSuggestions: parseFollowUpSuggestions(buffer.toString()),
+      );
+    } catch (_) {
+      // Silent by design.
+    } finally {
+      _suggestingFollowUps = false;
+    }
+  }
+
+  /// Drop the current follow-up suggestion chips (F13).
+  void clearFollowUpSuggestions() {
+    if (state.followUpSuggestions.isEmpty) return;
+    state = state.copyWith(followUpSuggestions: const []);
   }
 
   /// Elapsed milliseconds for the in-flight generation, or null when no
@@ -609,7 +674,11 @@ class ChatController extends StateNotifier<ChatState> {
     // Claim the generation slot synchronously, before the first await, so
     // a second send in the same frame cannot start an overlapping request.
     final op = ++_opId;
-    state = state.copyWith(isGenerating: true, clearError: true);
+    state = state.copyWith(
+      isGenerating: true,
+      clearError: true,
+      followUpSuggestions: const [],
+    );
 
     final db = _ref.read(chatDbProvider);
 

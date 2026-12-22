@@ -524,7 +524,7 @@ class ChatController extends StateNotifier<ChatState> {
   /// and replaced by a fresh streamed response, without duplicating the
   /// user's message.
   Future<bool> regenerate() async {
-    if (state.isGenerating || state.incognito) return false;
+    if (state.isGenerating) return false;
     final active = _requireActiveModel();
     if (active == null) return false;
     final cid = state.conversationId;
@@ -566,13 +566,16 @@ class ChatController extends StateNotifier<ChatState> {
 
     // Only remove the old reply from the DB once the model is ready, so a
     // failed selection can never leave the UI and DB out of sync.
-    try {
-      final db = _ref.read(chatDbProvider);
-      if (hasAssistantReply) await db.deleteLastAssistantMessage(cid);
-      await db.touchConversation(cid, modelId: active.id);
-    } catch (_) {
-      // Non-fatal: the visible conversation still regenerates; the old row
-      // may linger in history if the DB delete failed.
+    // Incognito conversations live only in memory (cid -1): nothing to delete.
+    if (!state.incognito) {
+      try {
+        final db = _ref.read(chatDbProvider);
+        if (hasAssistantReply) await db.deleteLastAssistantMessage(cid);
+        await db.touchConversation(cid, modelId: active.id);
+      } catch (_) {
+        // Non-fatal: the visible conversation still regenerates; the old row
+        // may linger in history if the DB delete failed.
+      }
     }
 
     await _ref.read(assistantMemoryProvider.notifier).ready;
@@ -595,7 +598,8 @@ class ChatController extends StateNotifier<ChatState> {
   Future<bool> regenerateFrom(int index) {
     if (index < 0 || index >= state.messages.length) return Future.value(false);
     final target = state.messages[index];
-    if (target.role != ChatRole.user || target.id == null) {
+    if (target.role != ChatRole.user ||
+        (target.id == null && !state.incognito)) {
       return Future.value(false);
     }
     return editAndResend(index, target.content);
@@ -606,11 +610,14 @@ class ChatController extends StateNotifier<ChatState> {
   /// affordance in mainstream chat apps). Works even while the edited
   /// message is not the most recent one.
   Future<bool> editAndResend(int index, String rawText) async {
-    if (state.isGenerating || state.incognito) return false;
+    if (state.isGenerating) return false;
     final text = rawText.trim();
     if (index < 0 || index >= state.messages.length) return false;
     final target = state.messages[index];
-    if (target.role != ChatRole.user || target.id == null) return false;
+    // Persisted messages carry a DB id; incognito messages exist only in
+    // memory (id == null) and are edited purely in state.
+    if (target.role != ChatRole.user) return false;
+    if (target.id == null && !state.incognito) return false;
     if (text.isEmpty && target.attachments.isEmpty) return false;
     final cid = state.conversationId;
     if (cid == null) return false;
@@ -648,26 +655,29 @@ class ChatController extends StateNotifier<ChatState> {
 
     // DB writes happen only after the model is selected, so a load failure
     // can never truncate the stored conversation behind the UI's back.
-    try {
-      final db = _ref.read(chatDbProvider);
-      await db.editMessageAndDeleteAfter(
-        conversationId: cid,
-        messageId: target.id!,
-        content: text,
-      );
-      await db.touchConversation(cid, modelId: active.id);
-    } catch (e) {
-      if (mounted && op == _opId) {
-        state = state.copyWith(
-          messages: previous,
-          isGenerating: false,
-          error: 'Could not save the edited message: $e',
+    // Incognito skips them entirely: the truncation is state-only there.
+    if (!state.incognito) {
+      try {
+        final db = _ref.read(chatDbProvider);
+        await db.editMessageAndDeleteAfter(
+          conversationId: cid,
+          messageId: target.id!,
+          content: text,
         );
+        await db.touchConversation(cid, modelId: active.id);
+      } catch (e) {
+        if (mounted && op == _opId) {
+          state = state.copyWith(
+            messages: previous,
+            isGenerating: false,
+            error: 'Could not save the edited message: $e',
+          );
+        }
+        return false;
       }
-      return false;
     }
-    // Messages after the edited one were removed from the DB above; drop
-    // their app-private attachment copies too instead of leaking them.
+    // Messages after the edited one were removed above; drop their
+    // app-private attachment copies too instead of leaking them.
     _discardAttachmentsFor(previous.skip(index + 1));
     if (!mounted || op != _opId) return true;
 
@@ -729,12 +739,6 @@ Commands run on this device only.''';
         newConversation();
         return true;
       case 'retry':
-        if (state.incognito) {
-          return _replyLocally(
-            text,
-            'Retry is not available in incognito chats.',
-          );
-        }
         if (state.conversationId == null || state.messages.isEmpty) {
           return _replyLocally(text, 'Nothing to retry yet.');
         }

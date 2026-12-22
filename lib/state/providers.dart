@@ -450,12 +450,22 @@ final settingsProvider =
 // Engine + model service
 // ---------------------------------------------------------------------------
 
-/// The one engine instance, kept configured from Settings. Only rebuilds
-/// when the endpoint or API key changes (not on param/theme edits).
+/// The one engine instance, kept configured from Settings. Created once
+/// and reconfigured in place when the endpoint or API key changes:
+/// rebuilding the provider would dispose the old engine, and dispose()
+/// closes the per-generation HTTP clients — which killed any in-flight
+/// reply (its partial was persisted with a generic failure) when the user
+/// edited server settings mid-generation. RemoteEngine.configure only
+/// swaps the fields the NEXT request reads, so an in-flight stream
+/// finishes against the server it started with.
 final engineProvider = Provider<InferenceEngine>((ref) {
-  final (baseUrl, apiKey) =
-      ref.watch(settingsProvider.select((s) => (s.baseUrl, s.apiKey)));
-  final engine = RemoteEngine(baseUrl: baseUrl, apiKey: apiKey);
+  final settings = ref.read(settingsProvider);
+  final engine =
+      RemoteEngine(baseUrl: settings.baseUrl, apiKey: settings.apiKey);
+  ref.listen(
+    settingsProvider.select((s) => (s.baseUrl, s.apiKey)),
+    (_, next) => engine.configure(baseUrl: next.$1, apiKey: next.$2),
+  );
   ref.onDispose(engine.dispose);
   return engine;
 });

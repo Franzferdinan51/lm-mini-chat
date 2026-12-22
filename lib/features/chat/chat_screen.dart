@@ -477,6 +477,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       builder: (context, outerConstraints) {
         final tightLandscape = outerConstraints.maxHeight < 240 &&
             media.size.width > media.size.height;
+        // F2: estimated context fill for this chat (same chars/4 heuristic
+        // the send budget uses), shown as a slim meter under the app bar.
+        final contextTokens = state.messages
+                .where((m) => !m.isStreaming)
+                .fold<int>(
+                  0,
+                  (sum, m) =>
+                      sum +
+                      _estimateTokens(m.content) +
+                      _estimateTokens(m.reasoning),
+                ) +
+            _estimateTokens(state.systemPrompt);
+        final contextFraction =
+            (contextTokens / ChatController.historyTokenBudget)
+                .clamp(0.0, 1.0);
 
         return Scaffold(
           floatingActionButton: _showJumpToBottom && state.messages.isNotEmpty
@@ -573,6 +588,47 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     ],
                   ),
                 ),
+              if (state.messages.isNotEmpty && !tightLandscape)
+                _ContextMeter(
+                  tokens: contextTokens,
+                  fraction: contextFraction,
+                ),
+              if (state.trimmedMessageCount > 0)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                  padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+                  decoration: BoxDecoration(
+                    color: scheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.content_cut_rounded,
+                          size: 16, color: scheme.onSecondaryContainer),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Older messages were trimmed to fit the context '
+                          'budget — the full history is still saved here.',
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelSmall
+                              ?.copyWith(color: scheme.onSecondaryContainer),
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.close_rounded,
+                            size: 16, color: scheme.onSecondaryContainer),
+                        tooltip: 'Dismiss',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => ref
+                            .read(chatControllerProvider.notifier)
+                            .clearTrimmedNotice(),
+                      ),
+                    ],
+                  ),
+                ),
               if (state.error != null)
                 _ErrorBanner(
                   message: state.error!,
@@ -584,6 +640,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       : () => ref
                           .read(chatControllerProvider.notifier)
                           .regenerate(),
+                  onContinue: state.isGenerating ||
+                          state.messages.isEmpty ||
+                          state.messages.last.role != ChatRole.assistant ||
+                          state.messages.last.content.isEmpty
+                      ? null
+                      : () => ref
+                          .read(chatControllerProvider.notifier)
+                          .continueFromPartial(),
                 ),
               Expanded(
                 child: state.messages.isEmpty
@@ -720,16 +784,58 @@ class _ModelChip extends ConsumerWidget {
 // Error banner
 // ---------------------------------------------------------------------------
 
+/// Slim context-fill meter (F2): estimated tokens vs the send budget.
+class _ContextMeter extends StatelessWidget {
+  const _ContextMeter({required this.tokens, required this.fraction});
+
+  final int tokens;
+  final double fraction;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: fraction,
+                minHeight: 4,
+                backgroundColor: scheme.surfaceContainerHighest,
+                color: fraction > 0.9 ? scheme.error : scheme.primary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '~$tokens / ${ChatController.historyTokenBudget} tokens',
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ErrorBanner extends StatelessWidget {
   const _ErrorBanner({
     required this.message,
     required this.onDismiss,
     this.onRetry,
+    this.onContinue,
   });
 
   final String message;
   final VoidCallback onDismiss;
   final VoidCallback? onRetry;
+
+  /// F3: continue from the partial reply instead of regenerating.
+  final VoidCallback? onContinue;
 
   @override
   Widget build(BuildContext context) {
@@ -756,6 +862,15 @@ class _ErrorBanner extends StatelessWidget {
                   ),
             ),
           ),
+          if (onContinue != null)
+            TextButton(
+              onPressed: onContinue,
+              style: TextButton.styleFrom(
+                foregroundColor: scheme.onErrorContainer,
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const Text('Continue'),
+            ),
           if (onRetry != null)
             TextButton(
               onPressed: onRetry,
@@ -1314,6 +1429,25 @@ int _estimateTokens(String text) {
   return (trimmed.length / 4).ceil();
 }
 
+/// Stats line under a finished assistant reply (F1): real server-reported
+/// numbers when the server sent usage, otherwise the character estimate.
+String _statsLabel(UiMessage message) {
+  final completion = message.completionTokens;
+  if (completion == null) {
+    return '~${_estimateTokens(message.content)} tokens';
+  }
+  final parts = <String>['$completion tokens'];
+  final prompt = message.promptTokens;
+  if (prompt != null) parts.add('$prompt in');
+  final tps = message.tokensPerSecond;
+  if (tps != null) parts.add('${tps.toStringAsFixed(1)} tok/s');
+  final ms = message.elapsedMs;
+  if (ms != null && ms >= 1000) {
+    parts.add('${(ms / 1000).toStringAsFixed(1)}s');
+  }
+  return parts.join(' · ');
+}
+
 void _copyText(BuildContext context, String text) {
   Clipboard.setData(ClipboardData(text: text));
   ScaffoldMessenger.of(context)
@@ -1595,7 +1729,7 @@ class _AssistantBubble extends StatelessWidget {
                           ),
                         const SizedBox(width: 4),
                         Text(
-                          '~${_estimateTokens(message.content)} tokens',
+                          _statsLabel(message),
                           style:
                               Theme.of(context).textTheme.labelSmall?.copyWith(
                                     color: Theme.of(context)

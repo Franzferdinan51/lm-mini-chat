@@ -51,6 +51,13 @@ class FakeEngine implements InferenceEngine {
 
   void emitContent(String text) => _controller?.add(ContentEvent(text));
 
+  void emitUsage({int? promptTokens, int? completionTokens, int? totalTokens}) =>
+      _controller?.add(UsageEvent(
+        promptTokens: promptTokens,
+        completionTokens: completionTokens,
+        totalTokens: totalTokens,
+      ));
+
   void emitReasoning(String text) => _controller?.add(ReasoningEvent(text));
 
   void emitError(Object error) => _controller?.addError(error);

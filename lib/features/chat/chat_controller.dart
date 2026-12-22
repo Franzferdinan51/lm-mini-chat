@@ -29,6 +29,9 @@ class UiMessage {
     this.attachments = const [],
     this.toolCalls = const [],
     this.id,
+    this.promptTokens,
+    this.completionTokens,
+    this.elapsedMs,
   });
 
   /// Database row id for persisted messages (null for the streaming
@@ -49,6 +52,24 @@ class UiMessage {
   final String reasoning;
   final bool isStreaming;
 
+  /// Real server-reported usage for this reply (F1), when the server sent
+  /// a `usage` object. Null for user messages and for servers that never
+  /// report usage — the UI falls back to its character estimate then.
+  final int? promptTokens;
+  final int? completionTokens;
+
+  /// Wall-clock time the generation took, in milliseconds (F1).
+  final int? elapsedMs;
+
+  /// Completion speed in tokens per second, when both real completion
+  /// tokens and a positive elapsed time are known.
+  double? get tokensPerSecond {
+    final tokens = completionTokens;
+    final ms = elapsedMs;
+    if (tokens == null || ms == null || ms <= 0) return null;
+    return tokens / (ms / 1000);
+  }
+
   UiMessage copyWith({
     int? id,
     String? content,
@@ -56,6 +77,9 @@ class UiMessage {
     bool? isStreaming,
     List<ChatAttachment>? attachments,
     List<McpToolTrace>? toolCalls,
+    int? promptTokens,
+    int? completionTokens,
+    int? elapsedMs,
   }) =>
       UiMessage(
         id: id ?? this.id,
@@ -65,6 +89,9 @@ class UiMessage {
         isStreaming: isStreaming ?? this.isStreaming,
         attachments: attachments ?? this.attachments,
         toolCalls: toolCalls ?? this.toolCalls,
+        promptTokens: promptTokens ?? this.promptTokens,
+        completionTokens: completionTokens ?? this.completionTokens,
+        elapsedMs: elapsedMs ?? this.elapsedMs,
       );
 }
 
@@ -77,6 +104,7 @@ class ChatState {
     this.isSearching = false,
     this.error,
     this.incognito = false,
+    this.trimmedMessageCount = 0,
   });
 
   final int? conversationId;
@@ -92,6 +120,11 @@ class ChatState {
   /// When true, new messages stay in memory and are never written to the DB.
   final bool incognito;
 
+  /// How many older messages the most recent request dropped to fit the
+  /// context budget (F2). Zero when nothing was trimmed. Surfaced in the
+  /// UI so trimming never happens silently.
+  final int trimmedMessageCount;
+
   ChatState copyWith({
     int? conversationId,
     bool clearConversationId = false,
@@ -102,6 +135,7 @@ class ChatState {
     String? error,
     bool clearError = false,
     bool? incognito,
+    int? trimmedMessageCount,
   }) {
     return ChatState(
       conversationId:
@@ -112,6 +146,7 @@ class ChatState {
       isSearching: isSearching ?? this.isSearching,
       error: error ?? (clearError ? null : this.error),
       incognito: incognito ?? this.incognito,
+      trimmedMessageCount: trimmedMessageCount ?? this.trimmedMessageCount,
     );
   }
 }
@@ -157,6 +192,16 @@ class ChatController extends StateNotifier<ChatState> {
   bool _toolCallInFlight = false;
 
   Timer? _promptDebounce;
+
+  /// Real usage reported by the server for the in-flight generation (F1),
+  /// plus when that generation started (for elapsed / tok/s). Reset at the
+  /// start of every [_runGeneration].
+  UsageEvent? _activeUsage;
+  DateTime? _activeStartedAt;
+
+  /// Messages dropped by the most recent history trim (F2), computed by
+  /// [_historyFrom] and published into state by [_runGeneration].
+  int _lastTrimmedCount = 0;
 
   /// Remembers the conversation currently waiting on a reply so a reply can
   /// resume after the app is backgrounded or killed.
@@ -209,6 +254,38 @@ class ChatController extends StateNotifier<ChatState> {
 
   void clearError() {
     state = state.copyWith(clearError: true);
+  }
+
+  /// Dismiss the "older messages trimmed" notice (F2) without touching the
+  /// conversation.
+  void clearTrimmedNotice() {
+    if (state.trimmedMessageCount == 0) return;
+    state = state.copyWith(trimmedMessageCount: 0);
+  }
+
+  /// Elapsed milliseconds for the in-flight generation, or null when no
+  /// generation clock is running.
+  int? _activeElapsedMs() {
+    final started = _activeStartedAt;
+    if (started == null) return null;
+    final ms = DateTime.now().difference(started).inMilliseconds;
+    return ms < 0 ? 0 : ms;
+  }
+
+  /// Backoff before the single automatic transient-error retry (F3).
+  static const Duration transientRetryDelay = Duration(milliseconds: 800);
+
+  /// Whether [error] looks like a transient transport failure worth one
+  /// automatic retry (F3): the server could not be reached, timed out, or
+  /// the stream dropped mid-reply. HTTP status errors and local
+  /// configuration errors are not retried — they would fail identically.
+  static bool isTransientGenerationError(Object error) {
+    final message =
+        error is InferenceException ? error.message : error.toString();
+    return message.contains('Could not reach the server') ||
+        message.contains('Timed out waiting for the server') ||
+        message.contains('closed the stream before the reply finished') ||
+        message.contains('stopped responding mid-reply');
   }
 
   /// Delete app-private copies of attachments that no longer belong to any
@@ -324,6 +401,9 @@ class ChatController extends StateNotifier<ChatState> {
                   reasoning: r.reasoning ?? '',
                   attachments: ChatAttachment.listFromJson(r.attachments),
                   toolCalls: McpToolTrace.listFromJson(r.toolCalls),
+                  promptTokens: r.promptTokens,
+                  completionTokens: r.completionTokens,
+                  elapsedMs: r.elapsedMs,
                 ))
             .toList(),
         systemPrompt: conversation.systemPrompt ??
@@ -590,6 +670,94 @@ class ChatController extends StateNotifier<ChatState> {
     );
 
     await _runGeneration(op: op, cid: cid, history: history, query: query);
+    return true;
+  }
+
+  /// Continue from a partial reply left behind by a dropped stream or a
+  /// stop (F3). The partial is sent back as an assistant prefill and the
+  /// new tokens append to it; the combined reply replaces the partial's
+  /// DB row, so history ends up with one whole message, not two halves.
+  Future<bool> continueFromPartial() async {
+    if (state.isGenerating) return false;
+    if (state.messages.isEmpty) return false;
+    final last = state.messages.last;
+    if (last.role != ChatRole.assistant ||
+        last.content.isEmpty ||
+        last.isStreaming) {
+      return false;
+    }
+    final active = _requireActiveModel();
+    if (active == null) return false;
+    final cid = state.conversationId;
+    if (cid == null) return false;
+    final partial = last.content;
+
+    final op = ++_opId;
+    final previous = state.messages;
+    state = state.copyWith(
+      isGenerating: true,
+      isSearching: false,
+      clearError: true,
+    );
+
+    final engine = _ref.read(engineProvider);
+    try {
+      await engine.loadModel(active.toModelInfo());
+    } catch (e) {
+      if (mounted && op == _opId) {
+        state = state.copyWith(
+          messages: previous,
+          isGenerating: false,
+          error: e is InferenceException
+              ? e.message
+              : 'Could not select the model: $e',
+        );
+      }
+      return false;
+    }
+    if (!mounted || op != _opId) return true;
+
+    // Remove the partial's row now; the combined reply is persisted when
+    // the continuation finishes (same pattern as regenerate). Incognito
+    // conversations (cid -1) live only in memory: nothing to delete.
+    if (!state.incognito) {
+      try {
+        final db = _ref.read(chatDbProvider);
+        await db.deleteLastAssistantMessage(cid);
+        await db.touchConversation(cid, modelId: active.id);
+      } catch (_) {
+        // Non-fatal: the continuation still runs; a failed delete may
+        // leave the partial row behind in history.
+      }
+    }
+
+    await _ref.read(assistantMemoryProvider.notifier).ready;
+    if (!mounted || op != _opId) return true;
+    final base = _historyFrom(previous.sublist(0, previous.length - 1));
+    final history = <ChatMessage>[
+      ...base,
+      ChatMessage(role: ChatRole.assistant, content: partial),
+    ];
+    state = state.copyWith(
+      messages: [
+        ...previous.sublist(0, previous.length - 1),
+        UiMessage(
+          role: ChatRole.assistant,
+          content: partial,
+          reasoning: last.reasoning,
+          isStreaming: true,
+          toolCalls: last.toolCalls,
+        ),
+      ],
+    );
+
+    await _runGeneration(
+      op: op,
+      cid: cid,
+      history: history,
+      query: '',
+      prefix: partial,
+    );
     return true;
   }
 
@@ -868,11 +1036,19 @@ Commands run on this device only.''';
     final totalChars = textChars + systemChars;
     final approxTokens = (totalChars / 4).ceil();
     final active = _ref.read(serverModelsProvider).activeModel;
+    final fillPercent =
+        (approxTokens / historyTokenBudget * 100).round().clamp(0, 999);
+    final trimmedNote = state.trimmedMessageCount > 0
+        ? '\n- Older messages trimmed to fit: ${state.trimmedMessageCount} '
+            '(the full history is still saved on this device)'
+        : '';
     return _replyLocally(
       command,
       '- Model: ${active?.id ?? 'none'}\n'
       '- Messages: ${messages.length}\n'
-      '- Approximate context: $totalChars characters (~$approxTokens tokens)\n\n'
+      '- Approximate context: $totalChars characters (~$approxTokens tokens, '
+      '~$fillPercent% of the $historyTokenBudget-token send budget)'
+      '$trimmedNote\n\n'
       'System prompt, photos and attachments are estimated separately by the '
       'server. This is an estimate, not the server tokenizer.',
     );
@@ -1188,7 +1364,7 @@ Commands run on this device only.''';
 
   List<ChatMessage> _historyFrom(List<UiMessage> messages) {
     final system = _effectiveSystemPrompt();
-    return trimHistoryToBudget(<ChatMessage>[
+    final full = <ChatMessage>[
       if (system.isNotEmpty)
         ChatMessage(role: ChatRole.system, content: system),
       ...messages
@@ -1200,7 +1376,13 @@ Commands run on this device only.''';
                 content: m.content,
                 attachments: m.attachments,
               )),
-    ]);
+    ];
+    final trimmed = trimHistoryToBudget(full);
+    // F2: remember how much was dropped so the UI can surface it. The
+    // system message is never dropped, so the difference is user/assistant
+    // turns only.
+    _lastTrimmedCount = full.length - trimmed.length;
+    return trimmed;
   }
 
   /// Run optional web search, then stream the model's reply into the
@@ -1210,6 +1392,7 @@ Commands run on this device only.''';
     required int cid,
     required List<ChatMessage> history,
     required String query,
+    String prefix = '',
   }) async {
     final settings = _ref.read(settingsProvider);
     var requestHistory = history;
@@ -1269,6 +1452,12 @@ Commands run on this device only.''';
     final engine = _ref.read(engineProvider);
     final params = settings.params;
 
+    // F1/F2 bookkeeping for this generation: fresh usage clock, and the
+    // trim count computed when the history was built.
+    _activeUsage = null;
+    _activeStartedAt = DateTime.now();
+    state = state.copyWith(trimmedMessageCount: _lastTrimmedCount);
+
     // Mark this conversation as waiting on a reply before the first token so
     // a background kill can be recovered on the next launch.
     if (cid >= 0) {
@@ -1288,7 +1477,9 @@ Commands run on this device only.''';
       bool allowTools = true,
     }) async {
       if (!mounted || op != _opId) return;
-      final contentBuffer = StringBuffer();
+      // F3: a continuation seeds the buffer with the partial reply so the
+      // new tokens append to it instead of starting a second reply.
+      final contentBuffer = StringBuffer(prefix);
       final reasoningBuffer = StringBuffer();
 
       late final StreamSubscription<EngineEvent> subscription;
@@ -1304,23 +1495,42 @@ Commands run on this device only.''';
               case ReasoningEvent(:final text):
                 reasoningBuffer.write(text);
               case UsageEvent():
-                // F1 slice 1: the engine now parses and emits real
-                // server usage. Capturing it into the placeholder and
-                // persisting it per message (DB + display) is the
-                // next F1 slice; ignoring it here keeps behavior
-                // identical until that lands.
-                break;
+                // F1: capture the real server usage for this generation;
+                // it is persisted with the reply in _finishGeneration and
+                // shown on the bubble instead of the character estimate.
+                _activeUsage = event;
             }
             final messages = [...state.messages];
             if (messages.isNotEmpty && messages.last.isStreaming) {
               messages[messages.length - 1] = messages.last.copyWith(
                 content: contentBuffer.toString(),
                 reasoning: reasoningBuffer.toString(),
+                promptTokens: _activeUsage?.promptTokens,
+                completionTokens: _activeUsage?.completionTokens,
               );
               state = state.copyWith(messages: messages);
             }
           },
           onError: (Object e) {
+            // F3: one automatic retry with backoff on a transient
+            // transport failure — but only when nothing was streamed yet,
+            // so a retry can never duplicate partial text.
+            if (attempt == 0 &&
+                contentBuffer.toString() == prefix &&
+                reasoningBuffer.isEmpty &&
+                isTransientGenerationError(e)) {
+              unawaited(() async {
+                await Future<void>.delayed(transientRetryDelay);
+                if (!mounted || op != _opId) return;
+                await startStream(
+                  params,
+                  1,
+                  toolDepth: toolDepth,
+                  allowTools: allowTools,
+                );
+              }());
+              return;
+            }
             unawaited(_finishGeneration(
               op,
               cid,
@@ -1634,6 +1844,22 @@ Commands run on this device only.''';
           cancelOnError: true,
         );
       } catch (e) {
+        // F3: a synchronous transient failure gets the same one-retry
+        // treatment as a streamed one (see onError above).
+        if (attempt == 0 &&
+            contentBuffer.toString() == prefix &&
+            reasoningBuffer.isEmpty &&
+            isTransientGenerationError(e)) {
+          await Future<void>.delayed(transientRetryDelay);
+          if (!mounted || op != _opId) return;
+          await startStream(
+            params,
+            1,
+            toolDepth: toolDepth,
+            allowTools: allowTools,
+          );
+          return;
+        }
         // A synchronous throw from the engine must not leave the send
         // stuck in generating state.
         await _finishGeneration(
@@ -1790,6 +2016,9 @@ Commands run on this device only.''';
         state.messages.isNotEmpty && state.messages.last.isStreaming
             ? List<McpToolTrace>.of(state.messages.last.toolCalls)
             : const <McpToolTrace>[];
+    // F1: the real usage + elapsed captured for this generation.
+    final usage = _activeUsage;
+    final elapsedMs = _activeElapsedMs();
     if (conversationId < 0) {
       // Incognito: keep the reply only in memory.
     } else if (content.isNotEmpty || reasoning.isNotEmpty) {
@@ -1802,6 +2031,9 @@ Commands run on this device only.''';
         content,
         reasoning,
         toolCalls: pendingToolCalls,
+        promptTokens: usage?.promptTokens,
+        completionTokens: usage?.completionTokens,
+        elapsedMs: elapsedMs,
       );
       if (_persistingOp == op) _persistingOp = null;
       if (!ok && persistError == null) {
@@ -1824,6 +2056,9 @@ Commands run on this device only.''';
           content: content,
           reasoning: reasoning,
           isStreaming: false,
+          promptTokens: usage?.promptTokens,
+          completionTokens: usage?.completionTokens,
+          elapsedMs: elapsedMs,
         );
       }
     }
@@ -1843,6 +2078,9 @@ Commands run on this device only.''';
     String content,
     String reasoning, {
     List<McpToolTrace> toolCalls = const [],
+    int? promptTokens,
+    int? completionTokens,
+    int? elapsedMs,
   }) async {
     if (content.isEmpty && reasoning.isEmpty) return true;
     try {
@@ -1854,6 +2092,9 @@ Commands run on this device only.''';
         reasoning: reasoning.isEmpty ? null : reasoning,
         toolCalls:
             toolCalls.isEmpty ? null : McpToolTrace.encodeList(toolCalls),
+        promptTokens: promptTokens,
+        completionTokens: completionTokens,
+        elapsedMs: elapsedMs,
       );
       await db.touchConversation(conversationId);
       return true;
@@ -1901,8 +2142,12 @@ Commands run on this device only.''';
           messages.removeLast();
           partial = null;
         } else {
-          messages[messages.length - 1] =
-              messages.last.copyWith(isStreaming: false);
+          messages[messages.length - 1] = messages.last.copyWith(
+            isStreaming: false,
+            promptTokens: _activeUsage?.promptTokens,
+            completionTokens: _activeUsage?.completionTokens,
+            elapsedMs: _activeElapsedMs(),
+          );
         }
       }
     }
@@ -1919,6 +2164,9 @@ Commands run on this device only.''';
           partial,
           partialReasoning,
           toolCalls: partialToolCalls,
+          promptTokens: _activeUsage?.promptTokens,
+          completionTokens: _activeUsage?.completionTokens,
+          elapsedMs: _activeElapsedMs(),
         ),
       );
     }
@@ -1929,12 +2177,18 @@ Commands run on this device only.''';
     String content,
     String reasoning, {
     List<McpToolTrace> toolCalls = const [],
+    int? promptTokens,
+    int? completionTokens,
+    int? elapsedMs,
   }) async {
     final ok = await _persistAssistant(
       conversationId,
       content,
       reasoning,
       toolCalls: toolCalls,
+      promptTokens: promptTokens,
+      completionTokens: completionTokens,
+      elapsedMs: elapsedMs,
     );
     if (!ok && mounted && state.conversationId == conversationId) {
       state = state.copyWith(

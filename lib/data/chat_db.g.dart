@@ -12,83 +12,126 @@ class $ConversationsTable extends Conversations
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
-      'id', aliasedName, false,
-      hasAutoIncrement: true,
-      type: DriftSqlType.int,
-      requiredDuringInsert: false,
-      defaultConstraints:
-          GeneratedColumn.constraintIsAlways('PRIMARY KEY AUTOINCREMENT'));
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
   static const VerificationMeta _titleMeta = const VerificationMeta('title');
   @override
   late final GeneratedColumn<String> title = GeneratedColumn<String>(
-      'title', aliasedName, false,
-      additionalChecks:
-          GeneratedColumn.checkTextLength(minTextLength: 1, maxTextLength: 200),
-      type: DriftSqlType.string,
-      requiredDuringInsert: true);
-  static const VerificationMeta _systemPromptMeta =
-      const VerificationMeta('systemPrompt');
+    'title',
+    aliasedName,
+    false,
+    additionalChecks: GeneratedColumn.checkTextLength(
+      minTextLength: 1,
+      maxTextLength: 200,
+    ),
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _systemPromptMeta = const VerificationMeta(
+    'systemPrompt',
+  );
   @override
   late final GeneratedColumn<String> systemPrompt = GeneratedColumn<String>(
-      'system_prompt', aliasedName, true,
-      type: DriftSqlType.string, requiredDuringInsert: false);
-  static const VerificationMeta _modelIdMeta =
-      const VerificationMeta('modelId');
+    'system_prompt',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _modelIdMeta = const VerificationMeta(
+    'modelId',
+  );
   @override
   late final GeneratedColumn<String> modelId = GeneratedColumn<String>(
-      'model_id', aliasedName, true,
-      type: DriftSqlType.string, requiredDuringInsert: false);
+    'model_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _pinnedMeta = const VerificationMeta('pinned');
   @override
   late final GeneratedColumn<bool> pinned = GeneratedColumn<bool>(
-      'pinned', aliasedName, false,
-      type: DriftSqlType.bool,
-      requiredDuringInsert: false,
-      defaultConstraints:
-          GeneratedColumn.constraintIsAlways('CHECK ("pinned" IN (0, 1))'),
-      defaultValue: const Constant(false));
+    'pinned',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("pinned" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
   static const VerificationMeta _folderMeta = const VerificationMeta('folder');
   @override
   late final GeneratedColumn<String> folder = GeneratedColumn<String>(
-      'folder', aliasedName, true,
-      type: DriftSqlType.string, requiredDuringInsert: false);
+    'folder',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _tagsMeta = const VerificationMeta('tags');
   @override
   late final GeneratedColumn<String> tags = GeneratedColumn<String>(
-      'tags', aliasedName, true,
-      type: DriftSqlType.string, requiredDuringInsert: false);
-  static const VerificationMeta _createdAtMeta =
-      const VerificationMeta('createdAt');
+    'tags',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
   @override
   late final GeneratedColumn<DateTime> createdAt = GeneratedColumn<DateTime>(
-      'created_at', aliasedName, false,
-      type: DriftSqlType.dateTime, requiredDuringInsert: true);
-  static const VerificationMeta _updatedAtMeta =
-      const VerificationMeta('updatedAt');
+    'created_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
   @override
   late final GeneratedColumn<DateTime> updatedAt = GeneratedColumn<DateTime>(
-      'updated_at', aliasedName, false,
-      type: DriftSqlType.dateTime, requiredDuringInsert: true);
+    'updated_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
   @override
   List<GeneratedColumn> get $columns => [
-        id,
-        title,
-        systemPrompt,
-        modelId,
-        pinned,
-        folder,
-        tags,
-        createdAt,
-        updatedAt
-      ];
+    id,
+    title,
+    systemPrompt,
+    modelId,
+    pinned,
+    folder,
+    tags,
+    createdAt,
+    updatedAt,
+  ];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
   String get actualTableName => $name;
   static const String $name = 'conversations';
   @override
-  VerificationContext validateIntegrity(Insertable<Conversation> instance,
-      {bool isInserting = false}) {
+  VerificationContext validateIntegrity(
+    Insertable<Conversation> instance, {
+    bool isInserting = false,
+  }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
     if (data.containsKey('id')) {
@@ -96,41 +139,58 @@ class $ConversationsTable extends Conversations
     }
     if (data.containsKey('title')) {
       context.handle(
-          _titleMeta, title.isAcceptableOrUnknown(data['title']!, _titleMeta));
+        _titleMeta,
+        title.isAcceptableOrUnknown(data['title']!, _titleMeta),
+      );
     } else if (isInserting) {
       context.missing(_titleMeta);
     }
     if (data.containsKey('system_prompt')) {
       context.handle(
+        _systemPromptMeta,
+        systemPrompt.isAcceptableOrUnknown(
+          data['system_prompt']!,
           _systemPromptMeta,
-          systemPrompt.isAcceptableOrUnknown(
-              data['system_prompt']!, _systemPromptMeta));
+        ),
+      );
     }
     if (data.containsKey('model_id')) {
-      context.handle(_modelIdMeta,
-          modelId.isAcceptableOrUnknown(data['model_id']!, _modelIdMeta));
+      context.handle(
+        _modelIdMeta,
+        modelId.isAcceptableOrUnknown(data['model_id']!, _modelIdMeta),
+      );
     }
     if (data.containsKey('pinned')) {
-      context.handle(_pinnedMeta,
-          pinned.isAcceptableOrUnknown(data['pinned']!, _pinnedMeta));
+      context.handle(
+        _pinnedMeta,
+        pinned.isAcceptableOrUnknown(data['pinned']!, _pinnedMeta),
+      );
     }
     if (data.containsKey('folder')) {
-      context.handle(_folderMeta,
-          folder.isAcceptableOrUnknown(data['folder']!, _folderMeta));
+      context.handle(
+        _folderMeta,
+        folder.isAcceptableOrUnknown(data['folder']!, _folderMeta),
+      );
     }
     if (data.containsKey('tags')) {
       context.handle(
-          _tagsMeta, tags.isAcceptableOrUnknown(data['tags']!, _tagsMeta));
+        _tagsMeta,
+        tags.isAcceptableOrUnknown(data['tags']!, _tagsMeta),
+      );
     }
     if (data.containsKey('created_at')) {
-      context.handle(_createdAtMeta,
-          createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta));
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
     } else if (isInserting) {
       context.missing(_createdAtMeta);
     }
     if (data.containsKey('updated_at')) {
-      context.handle(_updatedAtMeta,
-          updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta));
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
     } else if (isInserting) {
       context.missing(_updatedAtMeta);
     }
@@ -143,24 +203,42 @@ class $ConversationsTable extends Conversations
   Conversation map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return Conversation(
-      id: attachedDatabase.typeMapping
-          .read(DriftSqlType.int, data['${effectivePrefix}id'])!,
-      title: attachedDatabase.typeMapping
-          .read(DriftSqlType.string, data['${effectivePrefix}title'])!,
-      systemPrompt: attachedDatabase.typeMapping
-          .read(DriftSqlType.string, data['${effectivePrefix}system_prompt']),
-      modelId: attachedDatabase.typeMapping
-          .read(DriftSqlType.string, data['${effectivePrefix}model_id']),
-      pinned: attachedDatabase.typeMapping
-          .read(DriftSqlType.bool, data['${effectivePrefix}pinned'])!,
-      folder: attachedDatabase.typeMapping
-          .read(DriftSqlType.string, data['${effectivePrefix}folder']),
-      tags: attachedDatabase.typeMapping
-          .read(DriftSqlType.string, data['${effectivePrefix}tags']),
-      createdAt: attachedDatabase.typeMapping
-          .read(DriftSqlType.dateTime, data['${effectivePrefix}created_at'])!,
-      updatedAt: attachedDatabase.typeMapping
-          .read(DriftSqlType.dateTime, data['${effectivePrefix}updated_at'])!,
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      title: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title'],
+      )!,
+      systemPrompt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}system_prompt'],
+      ),
+      modelId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}model_id'],
+      ),
+      pinned: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}pinned'],
+      )!,
+      folder: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}folder'],
+      ),
+      tags: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}tags'],
+      ),
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}created_at'],
+      )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}updated_at'],
+      )!,
     );
   }
 
@@ -183,16 +261,17 @@ class Conversation extends DataClass implements Insertable<Conversation> {
   final String? tags;
   final DateTime createdAt;
   final DateTime updatedAt;
-  const Conversation(
-      {required this.id,
-      required this.title,
-      this.systemPrompt,
-      this.modelId,
-      required this.pinned,
-      this.folder,
-      this.tags,
-      required this.createdAt,
-      required this.updatedAt});
+  const Conversation({
+    required this.id,
+    required this.title,
+    this.systemPrompt,
+    this.modelId,
+    required this.pinned,
+    this.folder,
+    this.tags,
+    required this.createdAt,
+    required this.updatedAt,
+  });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -227,16 +306,19 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           ? const Value.absent()
           : Value(modelId),
       pinned: Value(pinned),
-      folder:
-          folder == null && nullToAbsent ? const Value.absent() : Value(folder),
+      folder: folder == null && nullToAbsent
+          ? const Value.absent()
+          : Value(folder),
       tags: tags == null && nullToAbsent ? const Value.absent() : Value(tags),
       createdAt: Value(createdAt),
       updatedAt: Value(updatedAt),
     );
   }
 
-  factory Conversation.fromJson(Map<String, dynamic> json,
-      {ValueSerializer? serializer}) {
+  factory Conversation.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return Conversation(
       id: serializer.fromJson<int>(json['id']),
@@ -266,28 +348,27 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     };
   }
 
-  Conversation copyWith(
-          {int? id,
-          String? title,
-          Value<String?> systemPrompt = const Value.absent(),
-          Value<String?> modelId = const Value.absent(),
-          bool? pinned,
-          Value<String?> folder = const Value.absent(),
-          Value<String?> tags = const Value.absent(),
-          DateTime? createdAt,
-          DateTime? updatedAt}) =>
-      Conversation(
-        id: id ?? this.id,
-        title: title ?? this.title,
-        systemPrompt:
-            systemPrompt.present ? systemPrompt.value : this.systemPrompt,
-        modelId: modelId.present ? modelId.value : this.modelId,
-        pinned: pinned ?? this.pinned,
-        folder: folder.present ? folder.value : this.folder,
-        tags: tags.present ? tags.value : this.tags,
-        createdAt: createdAt ?? this.createdAt,
-        updatedAt: updatedAt ?? this.updatedAt,
-      );
+  Conversation copyWith({
+    int? id,
+    String? title,
+    Value<String?> systemPrompt = const Value.absent(),
+    Value<String?> modelId = const Value.absent(),
+    bool? pinned,
+    Value<String?> folder = const Value.absent(),
+    Value<String?> tags = const Value.absent(),
+    DateTime? createdAt,
+    DateTime? updatedAt,
+  }) => Conversation(
+    id: id ?? this.id,
+    title: title ?? this.title,
+    systemPrompt: systemPrompt.present ? systemPrompt.value : this.systemPrompt,
+    modelId: modelId.present ? modelId.value : this.modelId,
+    pinned: pinned ?? this.pinned,
+    folder: folder.present ? folder.value : this.folder,
+    tags: tags.present ? tags.value : this.tags,
+    createdAt: createdAt ?? this.createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
   Conversation copyWithCompanion(ConversationsCompanion data) {
     return Conversation(
       id: data.id.present ? data.id.value : this.id,
@@ -321,8 +402,17 @@ class Conversation extends DataClass implements Insertable<Conversation> {
   }
 
   @override
-  int get hashCode => Object.hash(id, title, systemPrompt, modelId, pinned,
-      folder, tags, createdAt, updatedAt);
+  int get hashCode => Object.hash(
+    id,
+    title,
+    systemPrompt,
+    modelId,
+    pinned,
+    folder,
+    tags,
+    createdAt,
+    updatedAt,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -369,9 +459,9 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     this.tags = const Value.absent(),
     required DateTime createdAt,
     required DateTime updatedAt,
-  })  : title = Value(title),
-        createdAt = Value(createdAt),
-        updatedAt = Value(updatedAt);
+  }) : title = Value(title),
+       createdAt = Value(createdAt),
+       updatedAt = Value(updatedAt);
   static Insertable<Conversation> custom({
     Expression<int>? id,
     Expression<String>? title,
@@ -396,16 +486,17 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     });
   }
 
-  ConversationsCompanion copyWith(
-      {Value<int>? id,
-      Value<String>? title,
-      Value<String?>? systemPrompt,
-      Value<String?>? modelId,
-      Value<bool>? pinned,
-      Value<String?>? folder,
-      Value<String?>? tags,
-      Value<DateTime>? createdAt,
-      Value<DateTime>? updatedAt}) {
+  ConversationsCompanion copyWith({
+    Value<int>? id,
+    Value<String>? title,
+    Value<String?>? systemPrompt,
+    Value<String?>? modelId,
+    Value<bool>? pinned,
+    Value<String?>? folder,
+    Value<String?>? tags,
+    Value<DateTime>? createdAt,
+    Value<DateTime>? updatedAt,
+  }) {
     return ConversationsCompanion(
       id: id ?? this.id,
       title: title ?? this.title,
@@ -477,75 +568,151 @@ class $MessagesTable extends Messages with TableInfo<$MessagesTable, Message> {
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
-      'id', aliasedName, false,
-      hasAutoIncrement: true,
-      type: DriftSqlType.int,
-      requiredDuringInsert: false,
-      defaultConstraints:
-          GeneratedColumn.constraintIsAlways('PRIMARY KEY AUTOINCREMENT'));
-  static const VerificationMeta _conversationIdMeta =
-      const VerificationMeta('conversationId');
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  static const VerificationMeta _conversationIdMeta = const VerificationMeta(
+    'conversationId',
+  );
   @override
   late final GeneratedColumn<int> conversationId = GeneratedColumn<int>(
-      'conversation_id', aliasedName, false,
-      type: DriftSqlType.int,
-      requiredDuringInsert: true,
-      defaultConstraints: GeneratedColumn.constraintIsAlways(
-          'REFERENCES conversations (id) ON DELETE CASCADE'));
+    'conversation_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES conversations (id) ON DELETE CASCADE',
+    ),
+  );
   static const VerificationMeta _roleMeta = const VerificationMeta('role');
   @override
   late final GeneratedColumn<String> role = GeneratedColumn<String>(
-      'role', aliasedName, false,
-      type: DriftSqlType.string, requiredDuringInsert: true);
-  static const VerificationMeta _contentMeta =
-      const VerificationMeta('content');
+    'role',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _contentMeta = const VerificationMeta(
+    'content',
+  );
   @override
   late final GeneratedColumn<String> content = GeneratedColumn<String>(
-      'content', aliasedName, false,
-      type: DriftSqlType.string, requiredDuringInsert: true);
-  static const VerificationMeta _reasoningMeta =
-      const VerificationMeta('reasoning');
+    'content',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _reasoningMeta = const VerificationMeta(
+    'reasoning',
+  );
   @override
   late final GeneratedColumn<String> reasoning = GeneratedColumn<String>(
-      'reasoning', aliasedName, true,
-      type: DriftSqlType.string, requiredDuringInsert: false);
-  static const VerificationMeta _attachmentsMeta =
-      const VerificationMeta('attachments');
+    'reasoning',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _attachmentsMeta = const VerificationMeta(
+    'attachments',
+  );
   @override
   late final GeneratedColumn<String> attachments = GeneratedColumn<String>(
-      'attachments', aliasedName, true,
-      type: DriftSqlType.string, requiredDuringInsert: false);
-  static const VerificationMeta _toolCallsMeta =
-      const VerificationMeta('toolCalls');
+    'attachments',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _toolCallsMeta = const VerificationMeta(
+    'toolCalls',
+  );
   @override
   late final GeneratedColumn<String> toolCalls = GeneratedColumn<String>(
-      'tool_calls', aliasedName, true,
-      type: DriftSqlType.string, requiredDuringInsert: false);
-  static const VerificationMeta _createdAtMeta =
-      const VerificationMeta('createdAt');
+    'tool_calls',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _promptTokensMeta = const VerificationMeta(
+    'promptTokens',
+  );
+  @override
+  late final GeneratedColumn<int> promptTokens = GeneratedColumn<int>(
+    'prompt_tokens',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _completionTokensMeta = const VerificationMeta(
+    'completionTokens',
+  );
+  @override
+  late final GeneratedColumn<int> completionTokens = GeneratedColumn<int>(
+    'completion_tokens',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _elapsedMsMeta = const VerificationMeta(
+    'elapsedMs',
+  );
+  @override
+  late final GeneratedColumn<int> elapsedMs = GeneratedColumn<int>(
+    'elapsed_ms',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
   @override
   late final GeneratedColumn<DateTime> createdAt = GeneratedColumn<DateTime>(
-      'created_at', aliasedName, false,
-      type: DriftSqlType.dateTime, requiredDuringInsert: true);
+    'created_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
   @override
   List<GeneratedColumn> get $columns => [
-        id,
-        conversationId,
-        role,
-        content,
-        reasoning,
-        attachments,
-        toolCalls,
-        createdAt
-      ];
+    id,
+    conversationId,
+    role,
+    content,
+    reasoning,
+    attachments,
+    toolCalls,
+    promptTokens,
+    completionTokens,
+    elapsedMs,
+    createdAt,
+  ];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
   String get actualTableName => $name;
   static const String $name = 'messages';
   @override
-  VerificationContext validateIntegrity(Insertable<Message> instance,
-      {bool isInserting = false}) {
+  VerificationContext validateIntegrity(
+    Insertable<Message> instance, {
+    bool isInserting = false,
+  }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
     if (data.containsKey('id')) {
@@ -553,41 +720,81 @@ class $MessagesTable extends Messages with TableInfo<$MessagesTable, Message> {
     }
     if (data.containsKey('conversation_id')) {
       context.handle(
+        _conversationIdMeta,
+        conversationId.isAcceptableOrUnknown(
+          data['conversation_id']!,
           _conversationIdMeta,
-          conversationId.isAcceptableOrUnknown(
-              data['conversation_id']!, _conversationIdMeta));
+        ),
+      );
     } else if (isInserting) {
       context.missing(_conversationIdMeta);
     }
     if (data.containsKey('role')) {
       context.handle(
-          _roleMeta, role.isAcceptableOrUnknown(data['role']!, _roleMeta));
+        _roleMeta,
+        role.isAcceptableOrUnknown(data['role']!, _roleMeta),
+      );
     } else if (isInserting) {
       context.missing(_roleMeta);
     }
     if (data.containsKey('content')) {
-      context.handle(_contentMeta,
-          content.isAcceptableOrUnknown(data['content']!, _contentMeta));
+      context.handle(
+        _contentMeta,
+        content.isAcceptableOrUnknown(data['content']!, _contentMeta),
+      );
     } else if (isInserting) {
       context.missing(_contentMeta);
     }
     if (data.containsKey('reasoning')) {
-      context.handle(_reasoningMeta,
-          reasoning.isAcceptableOrUnknown(data['reasoning']!, _reasoningMeta));
+      context.handle(
+        _reasoningMeta,
+        reasoning.isAcceptableOrUnknown(data['reasoning']!, _reasoningMeta),
+      );
     }
     if (data.containsKey('attachments')) {
       context.handle(
+        _attachmentsMeta,
+        attachments.isAcceptableOrUnknown(
+          data['attachments']!,
           _attachmentsMeta,
-          attachments.isAcceptableOrUnknown(
-              data['attachments']!, _attachmentsMeta));
+        ),
+      );
     }
     if (data.containsKey('tool_calls')) {
-      context.handle(_toolCallsMeta,
-          toolCalls.isAcceptableOrUnknown(data['tool_calls']!, _toolCallsMeta));
+      context.handle(
+        _toolCallsMeta,
+        toolCalls.isAcceptableOrUnknown(data['tool_calls']!, _toolCallsMeta),
+      );
+    }
+    if (data.containsKey('prompt_tokens')) {
+      context.handle(
+        _promptTokensMeta,
+        promptTokens.isAcceptableOrUnknown(
+          data['prompt_tokens']!,
+          _promptTokensMeta,
+        ),
+      );
+    }
+    if (data.containsKey('completion_tokens')) {
+      context.handle(
+        _completionTokensMeta,
+        completionTokens.isAcceptableOrUnknown(
+          data['completion_tokens']!,
+          _completionTokensMeta,
+        ),
+      );
+    }
+    if (data.containsKey('elapsed_ms')) {
+      context.handle(
+        _elapsedMsMeta,
+        elapsedMs.isAcceptableOrUnknown(data['elapsed_ms']!, _elapsedMsMeta),
+      );
     }
     if (data.containsKey('created_at')) {
-      context.handle(_createdAtMeta,
-          createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta));
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
     } else if (isInserting) {
       context.missing(_createdAtMeta);
     }
@@ -600,22 +807,50 @@ class $MessagesTable extends Messages with TableInfo<$MessagesTable, Message> {
   Message map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return Message(
-      id: attachedDatabase.typeMapping
-          .read(DriftSqlType.int, data['${effectivePrefix}id'])!,
-      conversationId: attachedDatabase.typeMapping
-          .read(DriftSqlType.int, data['${effectivePrefix}conversation_id'])!,
-      role: attachedDatabase.typeMapping
-          .read(DriftSqlType.string, data['${effectivePrefix}role'])!,
-      content: attachedDatabase.typeMapping
-          .read(DriftSqlType.string, data['${effectivePrefix}content'])!,
-      reasoning: attachedDatabase.typeMapping
-          .read(DriftSqlType.string, data['${effectivePrefix}reasoning']),
-      attachments: attachedDatabase.typeMapping
-          .read(DriftSqlType.string, data['${effectivePrefix}attachments']),
-      toolCalls: attachedDatabase.typeMapping
-          .read(DriftSqlType.string, data['${effectivePrefix}tool_calls']),
-      createdAt: attachedDatabase.typeMapping
-          .read(DriftSqlType.dateTime, data['${effectivePrefix}created_at'])!,
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      conversationId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}conversation_id'],
+      )!,
+      role: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}role'],
+      )!,
+      content: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}content'],
+      )!,
+      reasoning: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}reasoning'],
+      ),
+      attachments: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}attachments'],
+      ),
+      toolCalls: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}tool_calls'],
+      ),
+      promptTokens: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}prompt_tokens'],
+      ),
+      completionTokens: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}completion_tokens'],
+      ),
+      elapsedMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}elapsed_ms'],
+      ),
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}created_at'],
+      )!,
     );
   }
 
@@ -642,16 +877,28 @@ class Message extends DataClass implements Insertable<Message> {
 
   /// JSON array of MCP tool traces attached to an assistant reply (schema v4).
   final String? toolCalls;
+
+  /// Real server-reported token usage for an assistant reply (schema v5,
+  /// F1): prompt/completion token counts from the server's `usage` object,
+  /// plus the wall-clock generation time in milliseconds. All null for
+  /// user/system messages and for servers that never report usage.
+  final int? promptTokens;
+  final int? completionTokens;
+  final int? elapsedMs;
   final DateTime createdAt;
-  const Message(
-      {required this.id,
-      required this.conversationId,
-      required this.role,
-      required this.content,
-      this.reasoning,
-      this.attachments,
-      this.toolCalls,
-      required this.createdAt});
+  const Message({
+    required this.id,
+    required this.conversationId,
+    required this.role,
+    required this.content,
+    this.reasoning,
+    this.attachments,
+    this.toolCalls,
+    this.promptTokens,
+    this.completionTokens,
+    this.elapsedMs,
+    required this.createdAt,
+  });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -667,6 +914,15 @@ class Message extends DataClass implements Insertable<Message> {
     }
     if (!nullToAbsent || toolCalls != null) {
       map['tool_calls'] = Variable<String>(toolCalls);
+    }
+    if (!nullToAbsent || promptTokens != null) {
+      map['prompt_tokens'] = Variable<int>(promptTokens);
+    }
+    if (!nullToAbsent || completionTokens != null) {
+      map['completion_tokens'] = Variable<int>(completionTokens);
+    }
+    if (!nullToAbsent || elapsedMs != null) {
+      map['elapsed_ms'] = Variable<int>(elapsedMs);
     }
     map['created_at'] = Variable<DateTime>(createdAt);
     return map;
@@ -687,12 +943,23 @@ class Message extends DataClass implements Insertable<Message> {
       toolCalls: toolCalls == null && nullToAbsent
           ? const Value.absent()
           : Value(toolCalls),
+      promptTokens: promptTokens == null && nullToAbsent
+          ? const Value.absent()
+          : Value(promptTokens),
+      completionTokens: completionTokens == null && nullToAbsent
+          ? const Value.absent()
+          : Value(completionTokens),
+      elapsedMs: elapsedMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(elapsedMs),
       createdAt: Value(createdAt),
     );
   }
 
-  factory Message.fromJson(Map<String, dynamic> json,
-      {ValueSerializer? serializer}) {
+  factory Message.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return Message(
       id: serializer.fromJson<int>(json['id']),
@@ -702,6 +969,9 @@ class Message extends DataClass implements Insertable<Message> {
       reasoning: serializer.fromJson<String?>(json['reasoning']),
       attachments: serializer.fromJson<String?>(json['attachments']),
       toolCalls: serializer.fromJson<String?>(json['toolCalls']),
+      promptTokens: serializer.fromJson<int?>(json['promptTokens']),
+      completionTokens: serializer.fromJson<int?>(json['completionTokens']),
+      elapsedMs: serializer.fromJson<int?>(json['elapsedMs']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
     );
   }
@@ -716,29 +986,40 @@ class Message extends DataClass implements Insertable<Message> {
       'reasoning': serializer.toJson<String?>(reasoning),
       'attachments': serializer.toJson<String?>(attachments),
       'toolCalls': serializer.toJson<String?>(toolCalls),
+      'promptTokens': serializer.toJson<int?>(promptTokens),
+      'completionTokens': serializer.toJson<int?>(completionTokens),
+      'elapsedMs': serializer.toJson<int?>(elapsedMs),
       'createdAt': serializer.toJson<DateTime>(createdAt),
     };
   }
 
-  Message copyWith(
-          {int? id,
-          int? conversationId,
-          String? role,
-          String? content,
-          Value<String?> reasoning = const Value.absent(),
-          Value<String?> attachments = const Value.absent(),
-          Value<String?> toolCalls = const Value.absent(),
-          DateTime? createdAt}) =>
-      Message(
-        id: id ?? this.id,
-        conversationId: conversationId ?? this.conversationId,
-        role: role ?? this.role,
-        content: content ?? this.content,
-        reasoning: reasoning.present ? reasoning.value : this.reasoning,
-        attachments: attachments.present ? attachments.value : this.attachments,
-        toolCalls: toolCalls.present ? toolCalls.value : this.toolCalls,
-        createdAt: createdAt ?? this.createdAt,
-      );
+  Message copyWith({
+    int? id,
+    int? conversationId,
+    String? role,
+    String? content,
+    Value<String?> reasoning = const Value.absent(),
+    Value<String?> attachments = const Value.absent(),
+    Value<String?> toolCalls = const Value.absent(),
+    Value<int?> promptTokens = const Value.absent(),
+    Value<int?> completionTokens = const Value.absent(),
+    Value<int?> elapsedMs = const Value.absent(),
+    DateTime? createdAt,
+  }) => Message(
+    id: id ?? this.id,
+    conversationId: conversationId ?? this.conversationId,
+    role: role ?? this.role,
+    content: content ?? this.content,
+    reasoning: reasoning.present ? reasoning.value : this.reasoning,
+    attachments: attachments.present ? attachments.value : this.attachments,
+    toolCalls: toolCalls.present ? toolCalls.value : this.toolCalls,
+    promptTokens: promptTokens.present ? promptTokens.value : this.promptTokens,
+    completionTokens: completionTokens.present
+        ? completionTokens.value
+        : this.completionTokens,
+    elapsedMs: elapsedMs.present ? elapsedMs.value : this.elapsedMs,
+    createdAt: createdAt ?? this.createdAt,
+  );
   Message copyWithCompanion(MessagesCompanion data) {
     return Message(
       id: data.id.present ? data.id.value : this.id,
@@ -748,9 +1029,17 @@ class Message extends DataClass implements Insertable<Message> {
       role: data.role.present ? data.role.value : this.role,
       content: data.content.present ? data.content.value : this.content,
       reasoning: data.reasoning.present ? data.reasoning.value : this.reasoning,
-      attachments:
-          data.attachments.present ? data.attachments.value : this.attachments,
+      attachments: data.attachments.present
+          ? data.attachments.value
+          : this.attachments,
       toolCalls: data.toolCalls.present ? data.toolCalls.value : this.toolCalls,
+      promptTokens: data.promptTokens.present
+          ? data.promptTokens.value
+          : this.promptTokens,
+      completionTokens: data.completionTokens.present
+          ? data.completionTokens.value
+          : this.completionTokens,
+      elapsedMs: data.elapsedMs.present ? data.elapsedMs.value : this.elapsedMs,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
     );
   }
@@ -765,14 +1054,28 @@ class Message extends DataClass implements Insertable<Message> {
           ..write('reasoning: $reasoning, ')
           ..write('attachments: $attachments, ')
           ..write('toolCalls: $toolCalls, ')
+          ..write('promptTokens: $promptTokens, ')
+          ..write('completionTokens: $completionTokens, ')
+          ..write('elapsedMs: $elapsedMs, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, conversationId, role, content, reasoning,
-      attachments, toolCalls, createdAt);
+  int get hashCode => Object.hash(
+    id,
+    conversationId,
+    role,
+    content,
+    reasoning,
+    attachments,
+    toolCalls,
+    promptTokens,
+    completionTokens,
+    elapsedMs,
+    createdAt,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -784,6 +1087,9 @@ class Message extends DataClass implements Insertable<Message> {
           other.reasoning == this.reasoning &&
           other.attachments == this.attachments &&
           other.toolCalls == this.toolCalls &&
+          other.promptTokens == this.promptTokens &&
+          other.completionTokens == this.completionTokens &&
+          other.elapsedMs == this.elapsedMs &&
           other.createdAt == this.createdAt);
 }
 
@@ -795,6 +1101,9 @@ class MessagesCompanion extends UpdateCompanion<Message> {
   final Value<String?> reasoning;
   final Value<String?> attachments;
   final Value<String?> toolCalls;
+  final Value<int?> promptTokens;
+  final Value<int?> completionTokens;
+  final Value<int?> elapsedMs;
   final Value<DateTime> createdAt;
   const MessagesCompanion({
     this.id = const Value.absent(),
@@ -804,6 +1113,9 @@ class MessagesCompanion extends UpdateCompanion<Message> {
     this.reasoning = const Value.absent(),
     this.attachments = const Value.absent(),
     this.toolCalls = const Value.absent(),
+    this.promptTokens = const Value.absent(),
+    this.completionTokens = const Value.absent(),
+    this.elapsedMs = const Value.absent(),
     this.createdAt = const Value.absent(),
   });
   MessagesCompanion.insert({
@@ -814,11 +1126,14 @@ class MessagesCompanion extends UpdateCompanion<Message> {
     this.reasoning = const Value.absent(),
     this.attachments = const Value.absent(),
     this.toolCalls = const Value.absent(),
+    this.promptTokens = const Value.absent(),
+    this.completionTokens = const Value.absent(),
+    this.elapsedMs = const Value.absent(),
     required DateTime createdAt,
-  })  : conversationId = Value(conversationId),
-        role = Value(role),
-        content = Value(content),
-        createdAt = Value(createdAt);
+  }) : conversationId = Value(conversationId),
+       role = Value(role),
+       content = Value(content),
+       createdAt = Value(createdAt);
   static Insertable<Message> custom({
     Expression<int>? id,
     Expression<int>? conversationId,
@@ -827,6 +1142,9 @@ class MessagesCompanion extends UpdateCompanion<Message> {
     Expression<String>? reasoning,
     Expression<String>? attachments,
     Expression<String>? toolCalls,
+    Expression<int>? promptTokens,
+    Expression<int>? completionTokens,
+    Expression<int>? elapsedMs,
     Expression<DateTime>? createdAt,
   }) {
     return RawValuesInsertable({
@@ -837,19 +1155,26 @@ class MessagesCompanion extends UpdateCompanion<Message> {
       if (reasoning != null) 'reasoning': reasoning,
       if (attachments != null) 'attachments': attachments,
       if (toolCalls != null) 'tool_calls': toolCalls,
+      if (promptTokens != null) 'prompt_tokens': promptTokens,
+      if (completionTokens != null) 'completion_tokens': completionTokens,
+      if (elapsedMs != null) 'elapsed_ms': elapsedMs,
       if (createdAt != null) 'created_at': createdAt,
     });
   }
 
-  MessagesCompanion copyWith(
-      {Value<int>? id,
-      Value<int>? conversationId,
-      Value<String>? role,
-      Value<String>? content,
-      Value<String?>? reasoning,
-      Value<String?>? attachments,
-      Value<String?>? toolCalls,
-      Value<DateTime>? createdAt}) {
+  MessagesCompanion copyWith({
+    Value<int>? id,
+    Value<int>? conversationId,
+    Value<String>? role,
+    Value<String>? content,
+    Value<String?>? reasoning,
+    Value<String?>? attachments,
+    Value<String?>? toolCalls,
+    Value<int?>? promptTokens,
+    Value<int?>? completionTokens,
+    Value<int?>? elapsedMs,
+    Value<DateTime>? createdAt,
+  }) {
     return MessagesCompanion(
       id: id ?? this.id,
       conversationId: conversationId ?? this.conversationId,
@@ -858,6 +1183,9 @@ class MessagesCompanion extends UpdateCompanion<Message> {
       reasoning: reasoning ?? this.reasoning,
       attachments: attachments ?? this.attachments,
       toolCalls: toolCalls ?? this.toolCalls,
+      promptTokens: promptTokens ?? this.promptTokens,
+      completionTokens: completionTokens ?? this.completionTokens,
+      elapsedMs: elapsedMs ?? this.elapsedMs,
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -886,6 +1214,15 @@ class MessagesCompanion extends UpdateCompanion<Message> {
     if (toolCalls.present) {
       map['tool_calls'] = Variable<String>(toolCalls.value);
     }
+    if (promptTokens.present) {
+      map['prompt_tokens'] = Variable<int>(promptTokens.value);
+    }
+    if (completionTokens.present) {
+      map['completion_tokens'] = Variable<int>(completionTokens.value);
+    }
+    if (elapsedMs.present) {
+      map['elapsed_ms'] = Variable<int>(elapsedMs.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<DateTime>(createdAt.value);
     }
@@ -902,6 +1239,9 @@ class MessagesCompanion extends UpdateCompanion<Message> {
           ..write('reasoning: $reasoning, ')
           ..write('attachments: $attachments, ')
           ..write('toolCalls: $toolCalls, ')
+          ..write('promptTokens: $promptTokens, ')
+          ..write('completionTokens: $completionTokens, ')
+          ..write('elapsedMs: $elapsedMs, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
@@ -919,61 +1259,67 @@ abstract class _$ChatDb extends GeneratedDatabase {
   @override
   List<DatabaseSchemaEntity> get allSchemaEntities => [conversations, messages];
   @override
-  StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules(
-        [
-          WritePropagation(
-            on: TableUpdateQuery.onTableName('conversations',
-                limitUpdateKind: UpdateKind.delete),
-            result: [
-              TableUpdate('messages', kind: UpdateKind.delete),
-            ],
-          ),
-        ],
-      );
+  StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'conversations',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [TableUpdate('messages', kind: UpdateKind.delete)],
+    ),
+  ]);
 }
 
-typedef $$ConversationsTableCreateCompanionBuilder = ConversationsCompanion
-    Function({
-  Value<int> id,
-  required String title,
-  Value<String?> systemPrompt,
-  Value<String?> modelId,
-  Value<bool> pinned,
-  Value<String?> folder,
-  Value<String?> tags,
-  required DateTime createdAt,
-  required DateTime updatedAt,
-});
-typedef $$ConversationsTableUpdateCompanionBuilder = ConversationsCompanion
-    Function({
-  Value<int> id,
-  Value<String> title,
-  Value<String?> systemPrompt,
-  Value<String?> modelId,
-  Value<bool> pinned,
-  Value<String?> folder,
-  Value<String?> tags,
-  Value<DateTime> createdAt,
-  Value<DateTime> updatedAt,
-});
+typedef $$ConversationsTableCreateCompanionBuilder =
+    ConversationsCompanion Function({
+      Value<int> id,
+      required String title,
+      Value<String?> systemPrompt,
+      Value<String?> modelId,
+      Value<bool> pinned,
+      Value<String?> folder,
+      Value<String?> tags,
+      required DateTime createdAt,
+      required DateTime updatedAt,
+    });
+typedef $$ConversationsTableUpdateCompanionBuilder =
+    ConversationsCompanion Function({
+      Value<int> id,
+      Value<String> title,
+      Value<String?> systemPrompt,
+      Value<String?> modelId,
+      Value<bool> pinned,
+      Value<String?> folder,
+      Value<String?> tags,
+      Value<DateTime> createdAt,
+      Value<DateTime> updatedAt,
+    });
 
 final class $$ConversationsTableReferences
     extends BaseReferences<_$ChatDb, $ConversationsTable, Conversation> {
   $$ConversationsTableReferences(
-      super.$_db, super.$_table, super.$_typedResult);
+    super.$_db,
+    super.$_table,
+    super.$_typedResult,
+  );
 
   static MultiTypedResultKey<$MessagesTable, List<Message>> _messagesRefsTable(
-          _$ChatDb db) =>
-      MultiTypedResultKey.fromTable(db.messages,
-          aliasName: 'conversations__id__messages__conversation_id');
+    _$ChatDb db,
+  ) => MultiTypedResultKey.fromTable(
+    db.messages,
+    aliasName: 'conversations__id__messages__conversation_id',
+  );
 
   $$MessagesTableProcessedTableManager get messagesRefs {
-    final manager = $$MessagesTableTableManager($_db, $_db.messages)
-        .filter((f) => f.conversationId.id.sqlEquals($_itemColumn<int>('id')!));
+    final manager = $$MessagesTableTableManager(
+      $_db,
+      $_db.messages,
+    ).filter((f) => f.conversationId.id.sqlEquals($_itemColumn<int>('id')!));
 
     final cache = $_typedResult.readTableOrNull(_messagesRefsTable($_db));
     return ProcessedTableManager(
-        manager.$state.copyWith(prefetchedData: cache));
+      manager.$state.copyWith(prefetchedData: cache),
+    );
   }
 }
 
@@ -987,50 +1333,72 @@ class $$ConversationsTableFilterComposer
     super.$removeJoinBuilderFromRootComposer,
   });
   ColumnFilters<int> get id => $composableBuilder(
-      column: $table.id, builder: (column) => ColumnFilters(column));
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<String> get title => $composableBuilder(
-      column: $table.title, builder: (column) => ColumnFilters(column));
+    column: $table.title,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<String> get systemPrompt => $composableBuilder(
-      column: $table.systemPrompt, builder: (column) => ColumnFilters(column));
+    column: $table.systemPrompt,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<String> get modelId => $composableBuilder(
-      column: $table.modelId, builder: (column) => ColumnFilters(column));
+    column: $table.modelId,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<bool> get pinned => $composableBuilder(
-      column: $table.pinned, builder: (column) => ColumnFilters(column));
+    column: $table.pinned,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<String> get folder => $composableBuilder(
-      column: $table.folder, builder: (column) => ColumnFilters(column));
+    column: $table.folder,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<String> get tags => $composableBuilder(
-      column: $table.tags, builder: (column) => ColumnFilters(column));
+    column: $table.tags,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<DateTime> get createdAt => $composableBuilder(
-      column: $table.createdAt, builder: (column) => ColumnFilters(column));
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<DateTime> get updatedAt => $composableBuilder(
-      column: $table.updatedAt, builder: (column) => ColumnFilters(column));
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
 
   Expression<bool> messagesRefs(
-      Expression<bool> Function($$MessagesTableFilterComposer f) f) {
+    Expression<bool> Function($$MessagesTableFilterComposer f) f,
+  ) {
     final $$MessagesTableFilterComposer composer = $composerBuilder(
-        composer: this,
-        getCurrentColumn: (t) => t.id,
-        referencedTable: $db.messages,
-        getReferencedColumn: (t) => t.conversationId,
-        builder: (joinBuilder,
-                {$addJoinBuilderToRootComposer,
-                $removeJoinBuilderFromRootComposer}) =>
-            $$MessagesTableFilterComposer(
-              $db: $db,
-              $table: $db.messages,
-              $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-              joinBuilder: joinBuilder,
-              $removeJoinBuilderFromRootComposer:
-                  $removeJoinBuilderFromRootComposer,
-            ));
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.messages,
+      getReferencedColumn: (t) => t.conversationId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MessagesTableFilterComposer(
+            $db: $db,
+            $table: $db.messages,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
     return f(composer);
   }
 }
@@ -1045,32 +1413,49 @@ class $$ConversationsTableOrderingComposer
     super.$removeJoinBuilderFromRootComposer,
   });
   ColumnOrderings<int> get id => $composableBuilder(
-      column: $table.id, builder: (column) => ColumnOrderings(column));
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<String> get title => $composableBuilder(
-      column: $table.title, builder: (column) => ColumnOrderings(column));
+    column: $table.title,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<String> get systemPrompt => $composableBuilder(
-      column: $table.systemPrompt,
-      builder: (column) => ColumnOrderings(column));
+    column: $table.systemPrompt,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<String> get modelId => $composableBuilder(
-      column: $table.modelId, builder: (column) => ColumnOrderings(column));
+    column: $table.modelId,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<bool> get pinned => $composableBuilder(
-      column: $table.pinned, builder: (column) => ColumnOrderings(column));
+    column: $table.pinned,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<String> get folder => $composableBuilder(
-      column: $table.folder, builder: (column) => ColumnOrderings(column));
+    column: $table.folder,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<String> get tags => $composableBuilder(
-      column: $table.tags, builder: (column) => ColumnOrderings(column));
+    column: $table.tags,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<DateTime> get createdAt => $composableBuilder(
-      column: $table.createdAt, builder: (column) => ColumnOrderings(column));
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
-      column: $table.updatedAt, builder: (column) => ColumnOrderings(column));
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$ConversationsTableAnnotationComposer
@@ -1089,7 +1474,9 @@ class $$ConversationsTableAnnotationComposer
       $composableBuilder(column: $table.title, builder: (column) => column);
 
   GeneratedColumn<String> get systemPrompt => $composableBuilder(
-      column: $table.systemPrompt, builder: (column) => column);
+    column: $table.systemPrompt,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<String> get modelId =>
       $composableBuilder(column: $table.modelId, builder: (column) => column);
@@ -1110,41 +1497,49 @@ class $$ConversationsTableAnnotationComposer
       $composableBuilder(column: $table.updatedAt, builder: (column) => column);
 
   Expression<T> messagesRefs<T extends Object>(
-      Expression<T> Function($$MessagesTableAnnotationComposer a) f) {
+    Expression<T> Function($$MessagesTableAnnotationComposer a) f,
+  ) {
     final $$MessagesTableAnnotationComposer composer = $composerBuilder(
-        composer: this,
-        getCurrentColumn: (t) => t.id,
-        referencedTable: $db.messages,
-        getReferencedColumn: (t) => t.conversationId,
-        builder: (joinBuilder,
-                {$addJoinBuilderToRootComposer,
-                $removeJoinBuilderFromRootComposer}) =>
-            $$MessagesTableAnnotationComposer(
-              $db: $db,
-              $table: $db.messages,
-              $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-              joinBuilder: joinBuilder,
-              $removeJoinBuilderFromRootComposer:
-                  $removeJoinBuilderFromRootComposer,
-            ));
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.messages,
+      getReferencedColumn: (t) => t.conversationId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MessagesTableAnnotationComposer(
+            $db: $db,
+            $table: $db.messages,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
     return f(composer);
   }
 }
 
-class $$ConversationsTableTableManager extends RootTableManager<
-    _$ChatDb,
-    $ConversationsTable,
-    Conversation,
-    $$ConversationsTableFilterComposer,
-    $$ConversationsTableOrderingComposer,
-    $$ConversationsTableAnnotationComposer,
-    $$ConversationsTableCreateCompanionBuilder,
-    $$ConversationsTableUpdateCompanionBuilder,
-    (Conversation, $$ConversationsTableReferences),
-    Conversation,
-    PrefetchHooks Function({bool messagesRefs})> {
+class $$ConversationsTableTableManager
+    extends
+        RootTableManager<
+          _$ChatDb,
+          $ConversationsTable,
+          Conversation,
+          $$ConversationsTableFilterComposer,
+          $$ConversationsTableOrderingComposer,
+          $$ConversationsTableAnnotationComposer,
+          $$ConversationsTableCreateCompanionBuilder,
+          $$ConversationsTableUpdateCompanionBuilder,
+          (Conversation, $$ConversationsTableReferences),
+          Conversation,
+          PrefetchHooks Function({bool messagesRefs})
+        > {
   $$ConversationsTableTableManager(_$ChatDb db, $ConversationsTable table)
-      : super(TableManagerState(
+    : super(
+        TableManagerState(
           db: db,
           table: table,
           createFilteringComposer: () =>
@@ -1153,55 +1548,57 @@ class $$ConversationsTableTableManager extends RootTableManager<
               $$ConversationsTableOrderingComposer($db: db, $table: table),
           createComputedFieldComposer: () =>
               $$ConversationsTableAnnotationComposer($db: db, $table: table),
-          updateCompanionCallback: ({
-            Value<int> id = const Value.absent(),
-            Value<String> title = const Value.absent(),
-            Value<String?> systemPrompt = const Value.absent(),
-            Value<String?> modelId = const Value.absent(),
-            Value<bool> pinned = const Value.absent(),
-            Value<String?> folder = const Value.absent(),
-            Value<String?> tags = const Value.absent(),
-            Value<DateTime> createdAt = const Value.absent(),
-            Value<DateTime> updatedAt = const Value.absent(),
-          }) =>
-              ConversationsCompanion(
-            id: id,
-            title: title,
-            systemPrompt: systemPrompt,
-            modelId: modelId,
-            pinned: pinned,
-            folder: folder,
-            tags: tags,
-            createdAt: createdAt,
-            updatedAt: updatedAt,
-          ),
-          createCompanionCallback: ({
-            Value<int> id = const Value.absent(),
-            required String title,
-            Value<String?> systemPrompt = const Value.absent(),
-            Value<String?> modelId = const Value.absent(),
-            Value<bool> pinned = const Value.absent(),
-            Value<String?> folder = const Value.absent(),
-            Value<String?> tags = const Value.absent(),
-            required DateTime createdAt,
-            required DateTime updatedAt,
-          }) =>
-              ConversationsCompanion.insert(
-            id: id,
-            title: title,
-            systemPrompt: systemPrompt,
-            modelId: modelId,
-            pinned: pinned,
-            folder: folder,
-            tags: tags,
-            createdAt: createdAt,
-            updatedAt: updatedAt,
-          ),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<String> title = const Value.absent(),
+                Value<String?> systemPrompt = const Value.absent(),
+                Value<String?> modelId = const Value.absent(),
+                Value<bool> pinned = const Value.absent(),
+                Value<String?> folder = const Value.absent(),
+                Value<String?> tags = const Value.absent(),
+                Value<DateTime> createdAt = const Value.absent(),
+                Value<DateTime> updatedAt = const Value.absent(),
+              }) => ConversationsCompanion(
+                id: id,
+                title: title,
+                systemPrompt: systemPrompt,
+                modelId: modelId,
+                pinned: pinned,
+                folder: folder,
+                tags: tags,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required String title,
+                Value<String?> systemPrompt = const Value.absent(),
+                Value<String?> modelId = const Value.absent(),
+                Value<bool> pinned = const Value.absent(),
+                Value<String?> folder = const Value.absent(),
+                Value<String?> tags = const Value.absent(),
+                required DateTime createdAt,
+                required DateTime updatedAt,
+              }) => ConversationsCompanion.insert(
+                id: id,
+                title: title,
+                systemPrompt: systemPrompt,
+                modelId: modelId,
+                pinned: pinned,
+                folder: folder,
+                tags: tags,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+              ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (
-                    e.readTable<$ConversationsTable, Conversation>(table),
-                    $$ConversationsTableReferences(db, table, e)
-                  ))
+              .map(
+                (e) => (
+                  e.readTable<$ConversationsTable, Conversation>(table),
+                  $$ConversationsTableReferences(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: ({messagesRefs = false}) {
             return PrefetchHooks(
@@ -1211,36 +1608,47 @@ class $$ConversationsTableTableManager extends RootTableManager<
               getPrefetchedDataCallback: (items) async {
                 return [
                   if (messagesRefs)
-                    await $_getPrefetchedDataByColumns<Conversation,
-                            $ConversationsTable, Message, $MessagesTable>(
-                        currentTable: table,
-                        referencedTable: $$ConversationsTableReferences
-                            ._messagesRefsTable(db),
-                        managerFromTypedResult: (p0) =>
-                            $$ConversationsTableReferences(db, table, p0)
-                                .messagesRefs,
-                        currentColumn: 'id',
-                        referencedColumn: 'conversation_id',
-                        typedResults: items)
+                    await $_getPrefetchedDataByColumns<
+                      Conversation,
+                      $ConversationsTable,
+                      Message,
+                      $MessagesTable
+                    >(
+                      currentTable: table,
+                      referencedTable: $$ConversationsTableReferences
+                          ._messagesRefsTable(db),
+                      managerFromTypedResult: (p0) =>
+                          $$ConversationsTableReferences(
+                            db,
+                            table,
+                            p0,
+                          ).messagesRefs,
+                      currentColumn: 'id',
+                      referencedColumn: 'conversation_id',
+                      typedResults: items,
+                    ),
                 ];
               },
             );
           },
-        ));
+        ),
+      );
 }
 
-typedef $$ConversationsTableProcessedTableManager = ProcessedTableManager<
-    _$ChatDb,
-    $ConversationsTable,
-    Conversation,
-    $$ConversationsTableFilterComposer,
-    $$ConversationsTableOrderingComposer,
-    $$ConversationsTableAnnotationComposer,
-    $$ConversationsTableCreateCompanionBuilder,
-    $$ConversationsTableUpdateCompanionBuilder,
-    (Conversation, $$ConversationsTableReferences),
-    Conversation,
-    PrefetchHooks Function({bool messagesRefs})>;
+typedef $$ConversationsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$ChatDb,
+      $ConversationsTable,
+      Conversation,
+      $$ConversationsTableFilterComposer,
+      $$ConversationsTableOrderingComposer,
+      $$ConversationsTableAnnotationComposer,
+      $$ConversationsTableCreateCompanionBuilder,
+      $$ConversationsTableUpdateCompanionBuilder,
+      (Conversation, $$ConversationsTableReferences),
+      Conversation,
+      PrefetchHooks Function({bool messagesRefs})
+    >;
 typedef $$MessagesTableCreateCompanionBuilder = MessagesCompanion Function({
   Value<int> id,
   required int conversationId,
@@ -1249,6 +1657,9 @@ typedef $$MessagesTableCreateCompanionBuilder = MessagesCompanion Function({
   Value<String?> reasoning,
   Value<String?> attachments,
   Value<String?> toolCalls,
+  Value<int?> promptTokens,
+  Value<int?> completionTokens,
+  Value<int?> elapsedMs,
   required DateTime createdAt,
 });
 typedef $$MessagesTableUpdateCompanionBuilder = MessagesCompanion Function({
@@ -1259,6 +1670,9 @@ typedef $$MessagesTableUpdateCompanionBuilder = MessagesCompanion Function({
   Value<String?> reasoning,
   Value<String?> attachments,
   Value<String?> toolCalls,
+  Value<int?> promptTokens,
+  Value<int?> completionTokens,
+  Value<int?> elapsedMs,
   Value<DateTime> createdAt,
 });
 
@@ -1266,19 +1680,22 @@ final class $$MessagesTableReferences
     extends BaseReferences<_$ChatDb, $MessagesTable, Message> {
   $$MessagesTableReferences(super.$_db, super.$_table, super.$_typedResult);
 
-  static $ConversationsTable _conversationIdTable(_$ChatDb db) =>
-      db.conversations
-          .createAlias('messages__conversation_id__conversations__id');
+  static $ConversationsTable _conversationIdTable(_$ChatDb db) => db
+      .conversations
+      .createAlias('messages__conversation_id__conversations__id');
 
   $$ConversationsTableProcessedTableManager get conversationId {
     final $_column = $_itemColumn<int>('conversation_id')!;
 
-    final manager = $$ConversationsTableTableManager($_db, $_db.conversations)
-        .filter((f) => f.id.sqlEquals($_column));
+    final manager = $$ConversationsTableTableManager(
+      $_db,
+      $_db.conversations,
+    ).filter((f) => f.id.sqlEquals($_column));
     final item = $_typedResult.readTableOrNull(_conversationIdTable($_db));
     if (item == null) return manager;
     return ProcessedTableManager(
-        manager.$state.copyWith(prefetchedData: [item]));
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
   }
 }
 
@@ -1291,43 +1708,75 @@ class $$MessagesTableFilterComposer extends Composer<_$ChatDb, $MessagesTable> {
     super.$removeJoinBuilderFromRootComposer,
   });
   ColumnFilters<int> get id => $composableBuilder(
-      column: $table.id, builder: (column) => ColumnFilters(column));
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<String> get role => $composableBuilder(
-      column: $table.role, builder: (column) => ColumnFilters(column));
+    column: $table.role,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<String> get content => $composableBuilder(
-      column: $table.content, builder: (column) => ColumnFilters(column));
+    column: $table.content,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<String> get reasoning => $composableBuilder(
-      column: $table.reasoning, builder: (column) => ColumnFilters(column));
+    column: $table.reasoning,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<String> get attachments => $composableBuilder(
-      column: $table.attachments, builder: (column) => ColumnFilters(column));
+    column: $table.attachments,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<String> get toolCalls => $composableBuilder(
-      column: $table.toolCalls, builder: (column) => ColumnFilters(column));
+    column: $table.toolCalls,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get promptTokens => $composableBuilder(
+    column: $table.promptTokens,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get completionTokens => $composableBuilder(
+    column: $table.completionTokens,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get elapsedMs => $composableBuilder(
+    column: $table.elapsedMs,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<DateTime> get createdAt => $composableBuilder(
-      column: $table.createdAt, builder: (column) => ColumnFilters(column));
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
 
   $$ConversationsTableFilterComposer get conversationId {
     final $$ConversationsTableFilterComposer composer = $composerBuilder(
-        composer: this,
-        getCurrentColumn: (t) => t.conversationId,
-        referencedTable: $db.conversations,
-        getReferencedColumn: (t) => t.id,
-        builder: (joinBuilder,
-                {$addJoinBuilderToRootComposer,
-                $removeJoinBuilderFromRootComposer}) =>
-            $$ConversationsTableFilterComposer(
-              $db: $db,
-              $table: $db.conversations,
-              $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-              joinBuilder: joinBuilder,
-              $removeJoinBuilderFromRootComposer:
-                  $removeJoinBuilderFromRootComposer,
-            ));
+      composer: this,
+      getCurrentColumn: (t) => t.conversationId,
+      referencedTable: $db.conversations,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$ConversationsTableFilterComposer(
+            $db: $db,
+            $table: $db.conversations,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
     return composer;
   }
 }
@@ -1342,43 +1791,75 @@ class $$MessagesTableOrderingComposer
     super.$removeJoinBuilderFromRootComposer,
   });
   ColumnOrderings<int> get id => $composableBuilder(
-      column: $table.id, builder: (column) => ColumnOrderings(column));
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<String> get role => $composableBuilder(
-      column: $table.role, builder: (column) => ColumnOrderings(column));
+    column: $table.role,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<String> get content => $composableBuilder(
-      column: $table.content, builder: (column) => ColumnOrderings(column));
+    column: $table.content,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<String> get reasoning => $composableBuilder(
-      column: $table.reasoning, builder: (column) => ColumnOrderings(column));
+    column: $table.reasoning,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<String> get attachments => $composableBuilder(
-      column: $table.attachments, builder: (column) => ColumnOrderings(column));
+    column: $table.attachments,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<String> get toolCalls => $composableBuilder(
-      column: $table.toolCalls, builder: (column) => ColumnOrderings(column));
+    column: $table.toolCalls,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get promptTokens => $composableBuilder(
+    column: $table.promptTokens,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get completionTokens => $composableBuilder(
+    column: $table.completionTokens,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get elapsedMs => $composableBuilder(
+    column: $table.elapsedMs,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   ColumnOrderings<DateTime> get createdAt => $composableBuilder(
-      column: $table.createdAt, builder: (column) => ColumnOrderings(column));
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
 
   $$ConversationsTableOrderingComposer get conversationId {
     final $$ConversationsTableOrderingComposer composer = $composerBuilder(
-        composer: this,
-        getCurrentColumn: (t) => t.conversationId,
-        referencedTable: $db.conversations,
-        getReferencedColumn: (t) => t.id,
-        builder: (joinBuilder,
-                {$addJoinBuilderToRootComposer,
-                $removeJoinBuilderFromRootComposer}) =>
-            $$ConversationsTableOrderingComposer(
-              $db: $db,
-              $table: $db.conversations,
-              $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-              joinBuilder: joinBuilder,
-              $removeJoinBuilderFromRootComposer:
-                  $removeJoinBuilderFromRootComposer,
-            ));
+      composer: this,
+      getCurrentColumn: (t) => t.conversationId,
+      referencedTable: $db.conversations,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$ConversationsTableOrderingComposer(
+            $db: $db,
+            $table: $db.conversations,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
     return composer;
   }
 }
@@ -1405,49 +1886,71 @@ class $$MessagesTableAnnotationComposer
       $composableBuilder(column: $table.reasoning, builder: (column) => column);
 
   GeneratedColumn<String> get attachments => $composableBuilder(
-      column: $table.attachments, builder: (column) => column);
+    column: $table.attachments,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<String> get toolCalls =>
       $composableBuilder(column: $table.toolCalls, builder: (column) => column);
+
+  GeneratedColumn<int> get promptTokens => $composableBuilder(
+    column: $table.promptTokens,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get completionTokens => $composableBuilder(
+    column: $table.completionTokens,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get elapsedMs =>
+      $composableBuilder(column: $table.elapsedMs, builder: (column) => column);
 
   GeneratedColumn<DateTime> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
 
   $$ConversationsTableAnnotationComposer get conversationId {
     final $$ConversationsTableAnnotationComposer composer = $composerBuilder(
-        composer: this,
-        getCurrentColumn: (t) => t.conversationId,
-        referencedTable: $db.conversations,
-        getReferencedColumn: (t) => t.id,
-        builder: (joinBuilder,
-                {$addJoinBuilderToRootComposer,
-                $removeJoinBuilderFromRootComposer}) =>
-            $$ConversationsTableAnnotationComposer(
-              $db: $db,
-              $table: $db.conversations,
-              $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-              joinBuilder: joinBuilder,
-              $removeJoinBuilderFromRootComposer:
-                  $removeJoinBuilderFromRootComposer,
-            ));
+      composer: this,
+      getCurrentColumn: (t) => t.conversationId,
+      referencedTable: $db.conversations,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$ConversationsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.conversations,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
     return composer;
   }
 }
 
-class $$MessagesTableTableManager extends RootTableManager<
-    _$ChatDb,
-    $MessagesTable,
-    Message,
-    $$MessagesTableFilterComposer,
-    $$MessagesTableOrderingComposer,
-    $$MessagesTableAnnotationComposer,
-    $$MessagesTableCreateCompanionBuilder,
-    $$MessagesTableUpdateCompanionBuilder,
-    (Message, $$MessagesTableReferences),
-    Message,
-    PrefetchHooks Function({bool conversationId})> {
+class $$MessagesTableTableManager
+    extends
+        RootTableManager<
+          _$ChatDb,
+          $MessagesTable,
+          Message,
+          $$MessagesTableFilterComposer,
+          $$MessagesTableOrderingComposer,
+          $$MessagesTableAnnotationComposer,
+          $$MessagesTableCreateCompanionBuilder,
+          $$MessagesTableUpdateCompanionBuilder,
+          (Message, $$MessagesTableReferences),
+          Message,
+          PrefetchHooks Function({bool conversationId})
+        > {
   $$MessagesTableTableManager(_$ChatDb db, $MessagesTable table)
-      : super(TableManagerState(
+    : super(
+        TableManagerState(
           db: db,
           table: table,
           createFilteringComposer: () =>
@@ -1456,58 +1959,73 @@ class $$MessagesTableTableManager extends RootTableManager<
               $$MessagesTableOrderingComposer($db: db, $table: table),
           createComputedFieldComposer: () =>
               $$MessagesTableAnnotationComposer($db: db, $table: table),
-          updateCompanionCallback: ({
-            Value<int> id = const Value.absent(),
-            Value<int> conversationId = const Value.absent(),
-            Value<String> role = const Value.absent(),
-            Value<String> content = const Value.absent(),
-            Value<String?> reasoning = const Value.absent(),
-            Value<String?> attachments = const Value.absent(),
-            Value<String?> toolCalls = const Value.absent(),
-            Value<DateTime> createdAt = const Value.absent(),
-          }) =>
-              MessagesCompanion(
-            id: id,
-            conversationId: conversationId,
-            role: role,
-            content: content,
-            reasoning: reasoning,
-            attachments: attachments,
-            toolCalls: toolCalls,
-            createdAt: createdAt,
-          ),
-          createCompanionCallback: ({
-            Value<int> id = const Value.absent(),
-            required int conversationId,
-            required String role,
-            required String content,
-            Value<String?> reasoning = const Value.absent(),
-            Value<String?> attachments = const Value.absent(),
-            Value<String?> toolCalls = const Value.absent(),
-            required DateTime createdAt,
-          }) =>
-              MessagesCompanion.insert(
-            id: id,
-            conversationId: conversationId,
-            role: role,
-            content: content,
-            reasoning: reasoning,
-            attachments: attachments,
-            toolCalls: toolCalls,
-            createdAt: createdAt,
-          ),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<int> conversationId = const Value.absent(),
+                Value<String> role = const Value.absent(),
+                Value<String> content = const Value.absent(),
+                Value<String?> reasoning = const Value.absent(),
+                Value<String?> attachments = const Value.absent(),
+                Value<String?> toolCalls = const Value.absent(),
+                Value<int?> promptTokens = const Value.absent(),
+                Value<int?> completionTokens = const Value.absent(),
+                Value<int?> elapsedMs = const Value.absent(),
+                Value<DateTime> createdAt = const Value.absent(),
+              }) => MessagesCompanion(
+                id: id,
+                conversationId: conversationId,
+                role: role,
+                content: content,
+                reasoning: reasoning,
+                attachments: attachments,
+                toolCalls: toolCalls,
+                promptTokens: promptTokens,
+                completionTokens: completionTokens,
+                elapsedMs: elapsedMs,
+                createdAt: createdAt,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required int conversationId,
+                required String role,
+                required String content,
+                Value<String?> reasoning = const Value.absent(),
+                Value<String?> attachments = const Value.absent(),
+                Value<String?> toolCalls = const Value.absent(),
+                Value<int?> promptTokens = const Value.absent(),
+                Value<int?> completionTokens = const Value.absent(),
+                Value<int?> elapsedMs = const Value.absent(),
+                required DateTime createdAt,
+              }) => MessagesCompanion.insert(
+                id: id,
+                conversationId: conversationId,
+                role: role,
+                content: content,
+                reasoning: reasoning,
+                attachments: attachments,
+                toolCalls: toolCalls,
+                promptTokens: promptTokens,
+                completionTokens: completionTokens,
+                elapsedMs: elapsedMs,
+                createdAt: createdAt,
+              ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (
-                    e.readTable<$MessagesTable, Message>(table),
-                    $$MessagesTableReferences(db, table, e)
-                  ))
+              .map(
+                (e) => (
+                  e.readTable<$MessagesTable, Message>(table),
+                  $$MessagesTableReferences(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: ({conversationId = false}) {
             return PrefetchHooks(
               db: db,
               explicitlyWatchedTables: [],
-              addJoins: <
-                  T extends TableManagerState<
+              addJoins:
+                  <
+                    T extends TableManagerState<
                       dynamic,
                       dynamic,
                       dynamic,
@@ -1518,40 +2036,46 @@ class $$MessagesTableTableManager extends RootTableManager<
                       dynamic,
                       dynamic,
                       dynamic,
-                      dynamic>>(state) {
-                if (conversationId) {
-                  state = state.withJoin(
-                    currentTable: table,
-                    currentColumn: table.conversationId,
-                    referencedTable:
-                        $$MessagesTableReferences._conversationIdTable(db),
-                    referencedColumn:
-                        $$MessagesTableReferences._conversationIdTable(db).id,
-                  ) as T;
-                }
+                      dynamic
+                    >
+                  >(state) {
+                    if (conversationId) {
+                      state = state.withJoin(
+                        currentTable: table,
+                        currentColumn: table.conversationId,
+                        referencedTable: $$MessagesTableReferences
+                            ._conversationIdTable(db),
+                        referencedColumn: $$MessagesTableReferences
+                            ._conversationIdTable(db)
+                            .id,
+                      ) as T;
+                    }
 
-                return state;
-              },
+                    return state;
+                  },
               getPrefetchedDataCallback: (items) async {
                 return [];
               },
             );
           },
-        ));
+        ),
+      );
 }
 
-typedef $$MessagesTableProcessedTableManager = ProcessedTableManager<
-    _$ChatDb,
-    $MessagesTable,
-    Message,
-    $$MessagesTableFilterComposer,
-    $$MessagesTableOrderingComposer,
-    $$MessagesTableAnnotationComposer,
-    $$MessagesTableCreateCompanionBuilder,
-    $$MessagesTableUpdateCompanionBuilder,
-    (Message, $$MessagesTableReferences),
-    Message,
-    PrefetchHooks Function({bool conversationId})>;
+typedef $$MessagesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$ChatDb,
+      $MessagesTable,
+      Message,
+      $$MessagesTableFilterComposer,
+      $$MessagesTableOrderingComposer,
+      $$MessagesTableAnnotationComposer,
+      $$MessagesTableCreateCompanionBuilder,
+      $$MessagesTableUpdateCompanionBuilder,
+      (Message, $$MessagesTableReferences),
+      Message,
+      PrefetchHooks Function({bool conversationId})
+    >;
 
 class $ChatDbManager {
   final _$ChatDb _db;

@@ -4,20 +4,14 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.embedding.engine.renderer.FlutterUiDisplayListener
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 
-class MainActivity : FlutterFragmentActivity(), FlutterUiDisplayListener {
+// Do not implement FlutterUiDisplayListener here. FlutterFragment forwards the
+// first-frame callback to the attaching Activity, and overriding it without
+// calling the embedding's own handler can prevent the first Android view draw.
+class MainActivity : FlutterFragmentActivity() {
     private val channelName = "lm_mini_chat/video_thumbnail"
-
-    override fun onFlutterUiDisplayed() {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            reportFullyDrawn()
-        }
-    }
-
-    override fun onFlutterUiNoLongerDisplayed() = Unit
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)

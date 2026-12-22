@@ -1303,6 +1303,13 @@ Commands run on this device only.''';
                 contentBuffer.write(text);
               case ReasoningEvent(:final text):
                 reasoningBuffer.write(text);
+              case UsageEvent():
+                // F1 slice 1: the engine now parses and emits real
+                // server usage. Capturing it into the placeholder and
+                // persisting it per message (DB + display) is the
+                // next F1 slice; ignoring it here keeps behavior
+                // identical until that lands.
+                break;
             }
             final messages = [...state.messages];
             if (messages.isNotEmpty && messages.last.isStreaming) {

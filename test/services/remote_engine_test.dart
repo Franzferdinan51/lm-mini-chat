@@ -595,5 +595,47 @@ void main() {
         {'type': 'text', 'text': 'look'},
       ]);
     });
+
+    test('requests usage and surfaces the final usage chunk as a UsageEvent',
+        () async {
+      final stub = StubHttpClient((_) async => streamedResponse([
+            utf8.encode(event('{"choices":[{"delta":{"content":"hi"}}]}')),
+            utf8.encode(event(
+                '{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}')),
+            utf8.encode(event('[DONE]')),
+          ]));
+      final engine = RemoteEngine(baseUrl: 'http://host/v1', client: stub);
+      await engine.loadModel(const ModelInfo(id: 'm', name: 'm'));
+      final events = await engine
+          .generate(const ChatRequest(
+            messages: [ChatMessage(role: ChatRole.user, content: 'hi')],
+          ))
+          .toList();
+      final usage = events.whereType<UsageEvent>().single;
+      expect(usage.promptTokens, 12);
+      expect(usage.completionTokens, 3);
+      expect(usage.totalTokens, 15);
+      expect(
+          events.whereType<ContentEvent>().map((e) => e.text).join(), 'hi');
+      final body = jsonDecode((stub.requests.single as http.Request).body)
+          as Map<String, dynamic>;
+      expect(body['stream_options'], {'include_usage': true});
+    });
+
+    test('usage riding the final content chunk is surfaced too', () async {
+      final stub = StubHttpClient((_) async => streamedResponse([
+            utf8.encode(event(
+                '{"choices":[{"delta":{"content":"x"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}')),
+          ]));
+      final engine = RemoteEngine(baseUrl: 'http://host/v1', client: stub);
+      await engine.loadModel(const ModelInfo(id: 'm', name: 'm'));
+      final events = await engine
+          .generate(const ChatRequest(
+            messages: [ChatMessage(role: ChatRole.user, content: 'hi')],
+          ))
+          .toList();
+      expect(events.whereType<UsageEvent>().single.totalTokens, 6);
+      expect(events.whereType<ContentEvent>().single.text, 'x');
+    });
   });
 }

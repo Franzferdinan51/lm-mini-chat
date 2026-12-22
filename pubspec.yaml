@@ -4,7 +4,7 @@ description: >-
   small local language models on-device, with optional connections to
   OpenAI-compatible servers (LM Studio / LM Link / LocalAI).
 publish_to: "none"
-version: 0.9.2+24
+version: 0.9.3+25
 
 # Bundle id / application id: com.lmminichat.app
 # (set via `flutter create --org com.lmminichat`, see SETUP.md)
@@ -37,6 +37,8 @@ dependencies:
   read_pdf_text: ^0.3.1
   archive: ^4.7.1
   material_ui: ^1.14.0
+  speech_to_text: ^7.5.0
+  flutter_tts: ^4.2.5
 dev_dependencies:
   flutter_test:
     sdk: flutter

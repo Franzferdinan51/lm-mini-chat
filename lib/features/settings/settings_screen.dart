@@ -3,8 +3,12 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:share_plus/share_plus.dart';
+
 import '../../services/assistant_memory.dart';
+import '../../services/chat_backup.dart';
 import '../../services/inference_engine.dart';
+import '../../services/server_profiles.dart';
 import '../../services/web_search_service.dart';
 import '../../state/providers.dart';
 import '../../widgets/memory_sheet.dart';
@@ -172,6 +176,34 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     await _testConnection();
   }
 
+  /// F10: open the whole-history backup sheet (export / import).
+  Future<void> _showBackup() async {
+    _dismissKeyboard();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => const _BackupSheet(),
+    );
+  }
+
+  /// F4: open the saved-servers management sheet.
+  Future<void> _showServerProfiles() async {
+    _dismissKeyboard();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => const _ServerProfilesSheet(),
+    );
+    if (!mounted) return;
+    // Switching profiles in the sheet changes the endpoint fields.
+    setState(() {
+      _urlTouched = false;
+      _keyTouched = false;
+    });
+  }
+
   Future<void> _flushUrl() async {
     _urlDebounce?.cancel();
     if (!_isValidUrl(_baseUrl.text)) return;
@@ -302,7 +334,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         params.maxTokens == 2048;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
+      appBar: AppBar(
+        title: const Text('Settings'),
+        actions: [
+          // F4: saved server profiles live behind this app-bar action so
+          // the settings list layout stays exactly as it was.
+          IconButton(
+            icon: const Icon(Icons.bookmark_rounded),
+            tooltip: 'Saved servers',
+            onPressed: _showServerProfiles,
+          ),
+          IconButton(
+            icon: const Icon(Icons.import_export_rounded),
+            tooltip: 'Backup & restore',
+            onPressed: _showBackup,
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
       body: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: _dismissKeyboard,
@@ -1067,6 +1116,397 @@ class _ParamSlider extends StatelessWidget {
             label: display,
             onChanged: onChanged,
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// F4: name prompt for "Save current as profile".
+class _ProfileNameDialog extends StatefulWidget {
+  const _ProfileNameDialog();
+
+  @override
+  State<_ProfileNameDialog> createState() => _ProfileNameDialogState();
+}
+
+class _ProfileNameDialogState extends State<_ProfileNameDialog> {
+  final _name = TextEditingController();
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Save current server'),
+      content: TextField(
+        controller: _name,
+        autofocus: true,
+        decoration: const InputDecoration(labelText: 'Profile name'),
+        onSubmitted: (v) => Navigator.of(context).pop(v),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_name.text),
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+/// F4: create/edit dialog for one saved server profile.
+class _ProfileEditDialog extends StatefulWidget {
+  const _ProfileEditDialog({this.existing});
+
+  final ServerProfile? existing;
+
+  @override
+  State<_ProfileEditDialog> createState() => _ProfileEditDialogState();
+}
+
+class _ProfileEditDialogState extends State<_ProfileEditDialog> {
+  late final TextEditingController _name;
+  late final TextEditingController _url;
+  late final TextEditingController _key;
+
+  @override
+  void initState() {
+    super.initState();
+    _name = TextEditingController(text: widget.existing?.name ?? '');
+    _url = TextEditingController(text: widget.existing?.baseUrl ?? '');
+    _key = TextEditingController(text: widget.existing?.apiKey ?? '');
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _url.dispose();
+    _key.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final name = _name.text.trim();
+    final key = _key.text.trim();
+    Navigator.of(context).pop(
+      ServerProfile(
+        id: widget.existing?.id ?? newServerProfileId(),
+        name: name.isEmpty ? 'Server' : name,
+        baseUrl: _url.text.trim(),
+        apiKey: key.isEmpty ? null : key,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.existing == null ? 'Add server' : 'Edit server'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _name,
+              autofocus: widget.existing == null,
+              decoration: const InputDecoration(labelText: 'Name'),
+            ),
+            TextField(
+              controller: _url,
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: 'Endpoint URL',
+                hintText: 'http://host:1234/v1',
+              ),
+            ),
+            TextField(
+              controller: _key,
+              autocorrect: false,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'API key (optional)',
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _save, child: const Text('Save')),
+      ],
+    );
+  }
+}
+
+/// F4: saved-server management sheet — tap switches, popup edits/deletes,
+/// plus save-current and add-server actions. Opened from the Server card.
+class _ServerProfilesSheet extends ConsumerWidget {
+  const _ServerProfilesSheet();
+
+  Future<void> _editProfile(
+      BuildContext context, WidgetRef ref, ServerProfile? existing) async {
+    final result = await showDialog<ServerProfile>(
+      context: context,
+      builder: (context) => _ProfileEditDialog(existing: existing),
+    );
+    if (result == null) return;
+    await ref.read(settingsProvider.notifier).upsertServerProfile(result);
+  }
+
+  Future<void> _saveCurrent(BuildContext context, WidgetRef ref) async {
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => const _ProfileNameDialog(),
+    );
+    if (name == null) return;
+    await ref.read(settingsProvider.notifier).saveCurrentAsProfile(name);
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final settings = ref.watch(settingsProvider);
+    final scheme = Theme.of(context).colorScheme;
+    final activeId = settings.activeServerProfile?.id;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Saved servers',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Tap a profile to switch servers. The fleet presets start '
+              'empty — edit one to add its address.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+            ),
+            const SizedBox(height: 8),
+            for (final profile in settings.serverProfiles)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  profile.id == activeId
+                      ? Icons.check_circle_rounded
+                      : Icons.dns_outlined,
+                  color: profile.id == activeId
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                ),
+                title: Text(profile.name),
+                subtitle: Text(
+                  profile.baseUrl.isEmpty
+                      ? 'No address set yet'
+                      : profile.baseUrl,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: PopupMenuButton<String>(
+                  tooltip: 'Profile actions',
+                  onSelected: (action) async {
+                    if (action == 'edit') {
+                      await _editProfile(context, ref, profile);
+                    } else if (action == 'delete') {
+                      await ref
+                          .read(settingsProvider.notifier)
+                          .deleteServerProfile(profile.id);
+                    }
+                  },
+                  itemBuilder: (context) => const [
+                    PopupMenuItem(value: 'edit', child: Text('Edit')),
+                    PopupMenuItem(value: 'delete', child: Text('Delete')),
+                  ],
+                ),
+                onTap: profile.baseUrl.isEmpty
+                    ? () => _editProfile(context, ref, profile)
+                    : () async {
+                        await ref
+                            .read(settingsProvider.notifier)
+                            .applyServerProfile(profile);
+                        if (context.mounted) Navigator.of(context).pop();
+                      },
+              ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () => _saveCurrent(context, ref),
+                  icon: const Icon(Icons.bookmark_add_outlined),
+                  label: const Text('Save current as profile'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => _editProfile(context, ref, null),
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('Add server'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Whole-history backup (F10): export every chat as one JSON document via
+/// the share sheet, or import a backup by pasting its JSON. Import always
+/// creates new conversations — existing history is never overwritten.
+class _BackupSheet extends ConsumerStatefulWidget {
+  const _BackupSheet();
+
+  @override
+  ConsumerState<_BackupSheet> createState() => _BackupSheetState();
+}
+
+class _BackupSheetState extends ConsumerState<_BackupSheet> {
+  bool _busy = false;
+  String? _status;
+
+  Future<void> _export() async {
+    setState(() {
+      _busy = true;
+      _status = null;
+    });
+    try {
+      final backup = await buildChatBackup(ref.read(chatDbProvider));
+      await SharePlus.instance.share(
+        ShareParams(
+          text: backup.encode(),
+          subject: 'LM Mini Chat backup',
+        ),
+      );
+      if (!mounted) return;
+      setState(() {
+        _status = 'Exported ' +
+            backup.conversations.length.toString() +
+            ' chats (' +
+            backup.messageCount.toString() +
+            ' messages).';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _status = 'Export failed. Please try again.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _import() async {
+    final controller = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Import backup'),
+        content: TextField(
+          controller: controller,
+          maxLines: 10,
+          minLines: 4,
+          autocorrect: false,
+          decoration: const InputDecoration(
+            hintText: 'Paste the backup JSON here',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(controller.text),
+            child: const Text('Import'),
+          ),
+        ],
+      ),
+    );
+    if (text == null || text.trim().isEmpty || !mounted) return;
+    setState(() {
+      _busy = true;
+      _status = null;
+    });
+    try {
+      final backup = ChatBackup.parse(text);
+      final count =
+          await importChatBackup(ref.read(chatDbProvider), backup);
+      if (!mounted) return;
+      setState(() {
+        _status = 'Imported ' +
+            count.toString() +
+            ' chats (' +
+            backup.messageCount.toString() +
+            ' messages) as new conversations.';
+      });
+    } on FormatException catch (e) {
+      if (!mounted) return;
+      setState(() => _status = e.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _status = 'Import failed. Nothing was changed.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Backup & restore',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Export every conversation as one JSON file, or import a '
+            'backup you exported earlier. Imports are added as new '
+            'conversations — nothing is overwritten. Attachment files '
+            'themselves are not included, only the messages.',
+          ),
+          const SizedBox(height: 16),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.upload_rounded),
+            title: const Text('Export all chats'),
+            subtitle: const Text('Share one JSON backup of all history'),
+            onTap: _busy ? null : _export,
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.download_rounded),
+            title: const Text('Import backup'),
+            subtitle: const Text('Paste a backup JSON to restore it'),
+            onTap: _busy ? null : _import,
+          ),
+          if (_busy) const LinearProgressIndicator(),
+          if (_status != null) ...[
+            const SizedBox(height: 8),
+            Text(_status!),
+          ],
         ],
       ),
     );

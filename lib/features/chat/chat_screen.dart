@@ -10,6 +10,9 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../data/chat_db.dart';
 import '../../services/attachment_service.dart';
+import '../../services/document_service.dart';
+import '../../services/embedding_service.dart';
+import '../../services/voice_service.dart';
 import '../../services/inference_engine.dart';
 import '../../services/mcp_tools.dart';
 import '../../services/prompt_library.dart';
@@ -37,6 +40,68 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   /// Attachments staged for the next outgoing message.
   final List<ChatAttachment> _attachments = [];
+
+  /// Document staged for the next outgoing message (F14): its extracted
+  /// text, pre-chunked. Shown as a "document context" chip above the
+  /// composer until the next send carries it (or it is removed).
+  ExtractedDocument? _pendingDocument;
+  List<String> _pendingChunks = const [];
+
+  /// F12 voice state: dictation is live, the composer text as it was when
+  /// dictation started (interim results are appended to it), and the
+  /// reply currently being read aloud (by content, for the bubble icon).
+  bool _listening = false;
+  String _dictationBase = '';
+  String? _speakingContent;
+
+  Future<void> _toggleDictation() async {
+    final voice = ref.read(voiceServiceProvider);
+    if (_listening) {
+      await voice.stopDictation();
+      if (mounted) setState(() => _listening = false);
+      return;
+    }
+    _dictationBase = _composer.text;
+    final started = await voice.startDictation(
+      onResult: (words, isFinal) {
+        if (!mounted) return;
+        final base = _dictationBase;
+        final separator =
+            base.isEmpty || base.endsWith(' ') || words.isEmpty ? '' : ' ';
+        final next = '$base$separator$words';
+        _composer.text = next;
+        _composer.selection = TextSelection.collapsed(offset: next.length);
+        if (isFinal) _dictationBase = next;
+      },
+      onDone: () {
+        if (mounted && _listening) setState(() => _listening = false);
+      },
+    );
+    if (!mounted) return;
+    setState(() => _listening = started);
+    if (!started) {
+      _showAttachmentMessage(
+        'Dictation is not available on this device, or microphone '
+        'permission was denied.',
+      );
+    }
+  }
+
+  Future<void> _toggleSpeak(UiMessage message) async {
+    final voice = ref.read(voiceServiceProvider);
+    if (_speakingContent == message.content) {
+      await voice.stopSpeaking();
+      if (mounted) setState(() => _speakingContent = null);
+      return;
+    }
+    setState(() => _speakingContent = message.content);
+    await voice.speak(speechTextFor(message.content));
+    // Playback finished (or was stopped by the engine): clear the icon
+    // if this reply is still the marked one.
+    if (mounted && _speakingContent == message.content) {
+      setState(() => _speakingContent = null);
+    }
+  }
 
   /// Follow new tokens only while the user is sitting at the bottom of the
   /// list — scrolling up to re-read earlier messages must not be yanked
@@ -195,7 +260,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Future<void> _send() async {
     final text = _composer.text;
     final staged = List<ChatAttachment>.from(_attachments);
-    if (text.trim().isEmpty && staged.isEmpty) return;
+    final pendingDoc = _pendingDocument;
+    final pendingChunks = _pendingChunks;
+    if (text.trim().isEmpty && staged.isEmpty && pendingDoc == null) return;
+    // F14: a staged document rides at the head of the outgoing message as
+    // a structured, chunked context block.
+    var outgoing = text;
+    if (pendingDoc != null) {
+      final context = DocumentService.formatDocumentContext(
+        pendingDoc.name,
+        pendingChunks,
+      );
+      outgoing = text.trim().isEmpty
+          ? '$context\n\nSummarize this document.'
+          : '$context\n\n$text';
+      setState(() {
+        _pendingDocument = null;
+        _pendingChunks = const [];
+      });
+    }
     _stickToBottom = true;
     // Detach in-flight attachments from the staged list BEFORE calling send:
     // creating a new conversation changes conversationId, which triggers
@@ -210,13 +293,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     final accepted = await ref
         .read(chatControllerProvider.notifier)
-        .send(text, attachments: staged);
+        .send(outgoing, attachments: staged);
     if (!mounted) return;
     if (accepted) {
       // Only clear the draft once accepted, and only if the user has not
       // already typed/changed something new in the meantime.
       if (_composer.text == text) _composer.clear();
-    } else if (staged.isNotEmpty) {
+    } else if (staged.isNotEmpty || pendingDoc != null) {
       // Send was rejected (e.g. no model selected): put the picks back so
       // the user can retry without re-picking them.
       setState(() {
@@ -224,6 +307,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           if (!_attachments.any((a) => a.path == attachment.path)) {
             _attachments.add(attachment);
           }
+        }
+        if (pendingDoc != null && _pendingDocument == null) {
+          _pendingDocument = pendingDoc;
+          _pendingChunks = pendingChunks;
         }
       });
     }
@@ -273,6 +360,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ),
     );
     if (source == null || !mounted) return;
+    // F6: when the active model is KNOWN to lack vision, say so plainly
+    // instead of letting the server reject the image later. Unknown
+    // capability never blocks (older servers report nothing).
+    if (source != _AttachSource.document) {
+      final active = ref.read(serverModelsProvider).activeModel;
+      if (active != null && active.visionKnownUnsupported) {
+        _showAttachmentMessage(
+          '${active.id} can\'t receive images or video — it is not a '
+          'vision model. Switch to a vision model to attach pictures.',
+        );
+        return;
+      }
+    }
     try {
       final service = ref.read(attachmentServiceProvider);
       List<ChatAttachment> picked = const [];
@@ -333,13 +433,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _showAttachmentMessage('No readable text found in ${doc.name}.');
         return;
       }
-      final existing = _composer.text.trim();
-      final addition = '[Document: ${doc.name}]\n${doc.text.trim()}';
-      final next = existing.isEmpty ? addition : '$existing\n\n$addition';
-      _composer.text = next;
-      _composer.selection = TextSelection.collapsed(offset: next.length);
-      setState(() {});
-      _showAttachmentMessage('Added text from ${doc.name}');
+      final chunks = DocumentService.chunkText(doc.text);
+      if (chunks.isEmpty) {
+        _showAttachmentMessage('No readable text found in ${doc.name}.');
+        return;
+      }
+      setState(() {
+        _pendingDocument = doc;
+        _pendingChunks = chunks;
+      });
+      _showAttachmentMessage(
+        'Attached ${doc.name} (${chunks.length} chunk(s)) - '
+        'it will be sent with your next message',
+      );
     } catch (e) {
       if (mounted) _showAttachmentMessage('Could not read the document: $e');
     }
@@ -370,6 +476,39 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Future<void> _removeAttachment(ChatAttachment attachment) async {
     setState(() => _attachments.removeWhere((a) => a.path == attachment.path));
     await ref.read(attachmentServiceProvider).deleteFile(attachment);
+  }
+
+  Future<void> _openChatParamsSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const _ChatParamsSheet(),
+    );
+  }
+
+  Future<void> _confirmDeleteMessage(UiMessage message) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete this message?'),
+        content: const Text(
+          'Only this one message is removed. Later messages stay.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await ref.read(chatControllerProvider.notifier).deleteMessage(message);
   }
 
   Future<void> _openSystemPromptSheet() async {
@@ -430,6 +569,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// app-private copies. Called when switching conversations so a draft
   /// picked in one chat can never leak into another.
   void _clearStagedAttachments() {
+    if (_pendingDocument != null) {
+      _pendingDocument = null;
+      _pendingChunks = const [];
+      if (mounted) setState(() {});
+    }
     if (_attachments.isEmpty) return;
     final staged = List<ChatAttachment>.from(_attachments);
     _attachments.clear();
@@ -477,6 +621,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       builder: (context, outerConstraints) {
         final tightLandscape = outerConstraints.maxHeight < 240 &&
             media.size.width > media.size.height;
+        // F2: estimated context fill for this chat (same chars/4 heuristic
+        // the send budget uses), shown as a slim meter under the app bar.
+        final contextTokens = state.messages
+                .where((m) => !m.isStreaming)
+                .fold<int>(
+                  0,
+                  (sum, m) =>
+                      sum +
+                      _estimateTokens(m.content) +
+                      _estimateTokens(m.reasoning),
+                ) +
+            _estimateTokens(state.systemPrompt);
+        final contextFraction =
+            (contextTokens / ChatController.historyTokenBudget)
+                .clamp(0.0, 1.0);
 
         return Scaffold(
           floatingActionButton: _showJumpToBottom && state.messages.isNotEmpty
@@ -519,6 +678,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       icon: const Icon(Icons.auto_stories_rounded),
                       tooltip: 'Prompt library',
                       onPressed: _openPromptLibrary,
+                    ),
+                    IconButton(
+                      icon: Badge(
+                        isLabelVisible: state.paramsOverride != null,
+                        smallSize: 8,
+                        child: const Icon(Icons.thermostat_rounded),
+                      ),
+                      tooltip: state.paramsOverride != null
+                          ? 'Chat settings — custom sampling on'
+                          : 'Chat settings',
+                      onPressed: _openChatParamsSheet,
                     ),
                     IconButton(
                       icon: Badge(
@@ -573,6 +743,47 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     ],
                   ),
                 ),
+              if (state.messages.isNotEmpty && !tightLandscape)
+                _ContextMeter(
+                  tokens: contextTokens,
+                  fraction: contextFraction,
+                ),
+              if (state.trimmedMessageCount > 0)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                  padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+                  decoration: BoxDecoration(
+                    color: scheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.content_cut_rounded,
+                          size: 16, color: scheme.onSecondaryContainer),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Older messages were trimmed to fit the context '
+                          'budget — the full history is still saved here.',
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelSmall
+                              ?.copyWith(color: scheme.onSecondaryContainer),
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.close_rounded,
+                            size: 16, color: scheme.onSecondaryContainer),
+                        tooltip: 'Dismiss',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => ref
+                            .read(chatControllerProvider.notifier)
+                            .clearTrimmedNotice(),
+                      ),
+                    ],
+                  ),
+                ),
               if (state.error != null)
                 _ErrorBanner(
                   message: state.error!,
@@ -584,6 +795,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       : () => ref
                           .read(chatControllerProvider.notifier)
                           .regenerate(),
+                  onContinue: state.isGenerating ||
+                          state.messages.isEmpty ||
+                          state.messages.last.role != ChatRole.assistant ||
+                          state.messages.last.content.isEmpty
+                      ? null
+                      : () => ref
+                          .read(chatControllerProvider.notifier)
+                          .continueFromPartial(),
                 ),
               Expanded(
                 child: state.messages.isEmpty
@@ -630,10 +849,93 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                     .read(chatControllerProvider.notifier)
                                     .regenerateFrom(i)
                                 : null,
+                            onDelete: !state.isGenerating &&
+                                    !message.isStreaming &&
+                                    (message.id != null || state.incognito)
+                                ? () => _confirmDeleteMessage(message)
+                                : null,
+                            onBranch: !state.isGenerating &&
+                                    !message.isStreaming &&
+                                    (message.id != null || state.incognito)
+                                ? () => ref
+                                    .read(chatControllerProvider.notifier)
+                                    .branchFromMessage(i)
+                                : null,
+                            onSpeak: message.role == ChatRole.assistant &&
+                                    !message.isStreaming &&
+                                    message.content.trim().isNotEmpty
+                                ? () => _toggleSpeak(message)
+                                : null,
+                            isSpeaking: _speakingContent != null &&
+                                _speakingContent == message.content,
                           );
                         },
                       ),
               ),
+              if (state.queuedMessages.isNotEmpty)
+                _QueueStrip(
+                  queued: state.queuedMessages,
+                  onRemove: (id) => ref
+                      .read(chatControllerProvider.notifier)
+                      .removeQueuedMessage(id),
+                  onSendNow: (id) => ref
+                      .read(chatControllerProvider.notifier)
+                      .sendQueuedNow(id),
+                  onEdit: (queued) {
+                    // Load the text back into the composer for editing and
+                    // drop it from the queue (F7).
+                    _composer.text = queued.text;
+                    _composer.selection = TextSelection.collapsed(
+                        offset: queued.text.length);
+                    ref
+                        .read(chatControllerProvider.notifier)
+                        .removeQueuedMessage(queued.id);
+                  },
+                ),
+              if (state.followUpSuggestions.isNotEmpty)
+                _FollowUpChips(
+                  suggestions: state.followUpSuggestions,
+                  onPick: (text) {
+                    _composer.text = text;
+                    _composer.selection =
+                        TextSelection.collapsed(offset: text.length);
+                    ref
+                        .read(chatControllerProvider.notifier)
+                        .clearFollowUpSuggestions();
+                  },
+                  onDismiss: () => ref
+                      .read(chatControllerProvider.notifier)
+                      .clearFollowUpSuggestions(),
+                )
+              else if (!state.isGenerating &&
+                  state.messages.isNotEmpty &&
+                  state.messages.last.role == ChatRole.assistant &&
+                  !state.messages.last.isStreaming &&
+                  state.messages.last.content.trim().isNotEmpty)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 2),
+                    child: TextButton.icon(
+                      onPressed: () => ref
+                          .read(chatControllerProvider.notifier)
+                          .requestFollowUpSuggestions(),
+                      icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+                      label: const Text('Suggest follow-ups'),
+                    ),
+                  ),
+                ),
+              if (_pendingDocument != null)
+                _DocumentContextChip(
+                  name: _pendingDocument!.name,
+                  chunkCount: _pendingChunks.length,
+                  charCount:
+                      _pendingChunks.fold<int>(0, (sum, c) => sum + c.length),
+                  onRemove: () => setState(() {
+                    _pendingDocument = null;
+                    _pendingChunks = const [];
+                  }),
+                ),
               _Composer(
                 controller: _composer,
                 isGenerating: state.isGenerating,
@@ -642,6 +944,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 attachments: _attachments,
                 onAttach: _pickAttachment,
                 onRemoveAttachment: _removeAttachment,
+                onMic: _toggleDictation,
+                isListening: _listening,
               ),
               if (state.isGenerating && !tightLandscape)
                 Padding(
@@ -649,7 +953,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   child: Text(
                     state.isSearching
                         ? 'Searching the web…'
-                        : 'Generating — tap stop to keep the partial reply',
+                        : 'Generating — new messages queue and send next; '
+                            'tap stop to keep the partial reply',
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
@@ -720,16 +1025,58 @@ class _ModelChip extends ConsumerWidget {
 // Error banner
 // ---------------------------------------------------------------------------
 
+/// Slim context-fill meter (F2): estimated tokens vs the send budget.
+class _ContextMeter extends StatelessWidget {
+  const _ContextMeter({required this.tokens, required this.fraction});
+
+  final int tokens;
+  final double fraction;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: fraction,
+                minHeight: 4,
+                backgroundColor: scheme.surfaceContainerHighest,
+                color: fraction > 0.9 ? scheme.error : scheme.primary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '~$tokens / ${ChatController.historyTokenBudget} tokens',
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ErrorBanner extends StatelessWidget {
   const _ErrorBanner({
     required this.message,
     required this.onDismiss,
     this.onRetry,
+    this.onContinue,
   });
 
   final String message;
   final VoidCallback onDismiss;
   final VoidCallback? onRetry;
+
+  /// F3: continue from the partial reply instead of regenerating.
+  final VoidCallback? onContinue;
 
   @override
   Widget build(BuildContext context) {
@@ -756,6 +1103,15 @@ class _ErrorBanner extends StatelessWidget {
                   ),
             ),
           ),
+          if (onContinue != null)
+            TextButton(
+              onPressed: onContinue,
+              style: TextButton.styleFrom(
+                foregroundColor: scheme.onErrorContainer,
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const Text('Continue'),
+            ),
           if (onRetry != null)
             TextButton(
               onPressed: onRetry,
@@ -991,6 +1347,83 @@ class _EmptyState extends ConsumerWidget {
 
 enum _AttachSource { images, camera, video, document }
 
+/// F7: queued messages waiting for the in-flight reply to finish. Tap a
+/// row to pull it back into the composer for editing; the bolt interrupts
+/// the current reply and sends it now; the X drops it.
+class _QueueStrip extends StatelessWidget {
+  const _QueueStrip({
+    required this.queued,
+    required this.onRemove,
+    required this.onSendNow,
+    required this.onEdit,
+  });
+
+  final List<QueuedMessage> queued;
+  final ValueChanged<int> onRemove;
+  final ValueChanged<int> onSendNow;
+  final ValueChanged<QueuedMessage> onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 2),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final message in queued)
+            Container(
+              margin: const EdgeInsets.only(bottom: 4),
+              decoration: BoxDecoration(
+                color: scheme.secondaryContainer.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                children: [
+                  const SizedBox(width: 10),
+                  Icon(Icons.schedule_rounded,
+                      size: 16, color: scheme.onSecondaryContainer),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: InkWell(
+                      onTap: () => onEdit(message),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text(
+                          message.text.isEmpty
+                              ? '(attachment)'
+                              : message.text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.bolt_rounded, size: 18),
+                    tooltip: 'Send now (interrupt)',
+                    color: scheme.onSecondaryContainer,
+                    onPressed: () => onSendNow(message.id),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    tooltip: 'Remove from queue',
+                    color: scheme.onSecondaryContainer,
+                    onPressed: () => onRemove(message.id),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _Composer extends StatelessWidget {
   const _Composer({
     required this.controller,
@@ -1000,6 +1433,8 @@ class _Composer extends StatelessWidget {
     required this.attachments,
     required this.onAttach,
     required this.onRemoveAttachment,
+    this.onMic,
+    this.isListening = false,
   });
 
   final TextEditingController controller;
@@ -1009,6 +1444,10 @@ class _Composer extends StatelessWidget {
   final List<ChatAttachment> attachments;
   final VoidCallback onAttach;
   final ValueChanged<ChatAttachment> onRemoveAttachment;
+
+  /// F12: push-to-talk dictation toggle. Null hides the mic button.
+  final VoidCallback? onMic;
+  final bool isListening;
 
   @override
   Widget build(BuildContext context) {
@@ -1061,8 +1500,22 @@ class _Composer extends StatelessWidget {
                   IconButton(
                     icon: const Icon(Icons.add_photo_alternate_outlined),
                     tooltip: 'Attach image or video',
-                    onPressed: isGenerating ? null : onAttach,
+                    // F7: attaching stays available while generating —
+                    // the message (with its attachments) queues.
+                    onPressed: onAttach,
                   ),
+                  if (onMic != null)
+                    IconButton(
+                      icon: Icon(
+                        isListening
+                            ? Icons.mic_rounded
+                            : Icons.mic_none_rounded,
+                      ),
+                      tooltip:
+                          isListening ? 'Stop dictation' : 'Dictate (on-device)',
+                      color: isListening ? scheme.primary : null,
+                      onPressed: onMic,
+                    ),
                   Expanded(
                     child: TextField(
                       controller: controller,
@@ -1082,7 +1535,7 @@ class _Composer extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 4),
-                  if (isGenerating)
+                  if (isGenerating) ...[
                     IconButton.filled(
                       icon: const Icon(Icons.stop_rounded),
                       tooltip: 'Stop generating',
@@ -1091,8 +1544,23 @@ class _Composer extends StatelessWidget {
                         foregroundColor: scheme.onErrorContainer,
                       ),
                       onPressed: onStop,
-                    )
-                  else
+                    ),
+                    const SizedBox(width: 4),
+                    // F7: the composer stays live while streaming — Send
+                    // queues the message to fire when the reply completes.
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: controller,
+                      builder: (context, value, _) {
+                        final canSend = value.text.trim().isNotEmpty ||
+                            attachments.isNotEmpty;
+                        return IconButton.filled(
+                          icon: const Icon(Icons.arrow_upward_rounded),
+                          tooltip: 'Queue message',
+                          onPressed: canSend ? onSend : null,
+                        );
+                      },
+                    ),
+                  ] else
                     ValueListenableBuilder<TextEditingValue>(
                       valueListenable: controller,
                       builder: (context, value, _) {
@@ -1314,6 +1782,25 @@ int _estimateTokens(String text) {
   return (trimmed.length / 4).ceil();
 }
 
+/// Stats line under a finished assistant reply (F1): real server-reported
+/// numbers when the server sent usage, otherwise the character estimate.
+String _statsLabel(UiMessage message) {
+  final completion = message.completionTokens;
+  if (completion == null) {
+    return '~${_estimateTokens(message.content)} tokens';
+  }
+  final parts = <String>['$completion tokens'];
+  final prompt = message.promptTokens;
+  if (prompt != null) parts.add('$prompt in');
+  final tps = message.tokensPerSecond;
+  if (tps != null) parts.add('${tps.toStringAsFixed(1)} tok/s');
+  final ms = message.elapsedMs;
+  if (ms != null && ms >= 1000) {
+    parts.add('${(ms / 1000).toStringAsFixed(1)}s');
+  }
+  return parts.join(' · ');
+}
+
 void _copyText(BuildContext context, String text) {
   Clipboard.setData(ClipboardData(text: text));
   ScaffoldMessenger.of(context)
@@ -1328,6 +1815,10 @@ class _MessageBubble extends StatelessWidget {
     this.onRegenerate,
     this.onEdit,
     this.onRegenerateFrom,
+    this.onDelete,
+    this.onBranch,
+    this.onSpeak,
+    this.isSpeaking = false,
   });
 
   final UiMessage message;
@@ -1335,6 +1826,10 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback? onRegenerate;
   final VoidCallback? onEdit;
   final VoidCallback? onRegenerateFrom;
+  final VoidCallback? onDelete;
+  final VoidCallback? onBranch;
+  final VoidCallback? onSpeak;
+  final bool isSpeaking;
 
   @override
   Widget build(BuildContext context) {
@@ -1343,22 +1838,34 @@ class _MessageBubble extends StatelessWidget {
             message: message,
             onEdit: onEdit,
             onRegenerateFrom: onRegenerateFrom,
+            onDelete: onDelete,
+            onBranch: onBranch,
           )
         : _AssistantBubble(
             message: message,
             onGenUiAction: onGenUiAction,
             onRegenerate: onRegenerate,
+            onDelete: onDelete,
+            onBranch: onBranch,
+            onSpeak: onSpeak,
+            isSpeaking: isSpeaking,
           );
   }
 }
 
 class _UserBubble extends StatelessWidget {
   const _UserBubble(
-      {required this.message, this.onEdit, this.onRegenerateFrom});
+      {required this.message,
+      this.onEdit,
+      this.onRegenerateFrom,
+      this.onDelete,
+      this.onBranch});
 
   final UiMessage message;
   final VoidCallback? onEdit;
   final VoidCallback? onRegenerateFrom;
+  final VoidCallback? onDelete;
+  final VoidCallback? onBranch;
 
   @override
   Widget build(BuildContext context) {
@@ -1372,7 +1879,10 @@ class _UserBubble extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            if (onRegenerateFrom != null || onEdit != null)
+            if (onRegenerateFrom != null ||
+                onEdit != null ||
+                onDelete != null ||
+                onBranch != null)
               Padding(
                 padding: const EdgeInsets.only(right: 4, bottom: 4),
                 child: Row(
@@ -1391,6 +1901,20 @@ class _UserBubble extends StatelessWidget {
                         tooltip: 'Edit message',
                         visualDensity: VisualDensity.compact,
                         onPressed: onEdit,
+                      ),
+                    if (onBranch != null)
+                      IconButton(
+                        icon: const Icon(Icons.call_split_rounded, size: 18),
+                        tooltip: 'Branch from here',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onBranch,
+                      ),
+                    if (onDelete != null)
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                        tooltip: 'Delete message',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onDelete,
                       ),
                   ],
                 ),
@@ -1471,11 +1995,19 @@ class _AssistantBubble extends StatelessWidget {
     required this.message,
     this.onGenUiAction,
     this.onRegenerate,
+    this.onDelete,
+    this.onBranch,
+    this.onSpeak,
+    this.isSpeaking = false,
   });
 
   final UiMessage message;
   final ValueChanged<String>? onGenUiAction;
   final VoidCallback? onRegenerate;
+  final VoidCallback? onDelete;
+  final VoidCallback? onBranch;
+  final VoidCallback? onSpeak;
+  final bool isSpeaking;
 
   @override
   Widget build(BuildContext context) {
@@ -1544,11 +2076,25 @@ class _AssistantBubble extends StatelessWidget {
                         color: scheme.outlineVariant.withValues(alpha: 0.6),
                       ),
                     ),
-                    child: RichMessageContent(
-                      content: message.content,
-                      onAction: onGenUiAction,
-                      styleSheet: AppTheme.markdownStyleSheet(context),
-                    ),
+                    // While streaming, render plain text: re-parsing the
+                    // whole accumulated reply as markdown on every token is
+                    // O(n^2) and janks long replies. The rich render swaps
+                    // in when the message finalizes (isStreaming flips off).
+                    // The style mirrors the markdown sheet's paragraph
+                    // style so the swap does not shift the text.
+                    child: message.isStreaming
+                        ? SelectableText(
+                            message.content,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.copyWith(height: 1.55),
+                          )
+                        : RichMessageContent(
+                            content: message.content,
+                            onAction: onGenUiAction,
+                            styleSheet: AppTheme.markdownStyleSheet(context),
+                          ),
                   )
                 else if (message.isStreaming && message.reasoning.isEmpty)
                   const Padding(
@@ -1573,15 +2119,36 @@ class _AssistantBubble extends StatelessWidget {
                           tooltip: 'Copy reply',
                           onPressed: () => _copyText(context, message.content),
                         ),
+                        if (onSpeak != null)
+                          _MiniAction(
+                            icon: isSpeaking
+                                ? Icons.stop_rounded
+                                : Icons.volume_up_rounded,
+                            tooltip:
+                                isSpeaking ? 'Stop reading' : 'Read aloud (on-device)',
+                            onPressed: onSpeak!,
+                          ),
                         if (onRegenerate != null)
                           _MiniAction(
                             icon: Icons.refresh_rounded,
                             tooltip: 'Regenerate reply',
                             onPressed: onRegenerate!,
                           ),
+                        if (onBranch != null)
+                          _MiniAction(
+                            icon: Icons.call_split_rounded,
+                            tooltip: 'Branch from here',
+                            onPressed: onBranch!,
+                          ),
+                        if (onDelete != null)
+                          _MiniAction(
+                            icon: Icons.delete_outline_rounded,
+                            tooltip: 'Delete message',
+                            onPressed: onDelete!,
+                          ),
                         const SizedBox(width: 4),
                         Text(
-                          '~${_estimateTokens(message.content)} tokens',
+                          _statsLabel(message),
                           style:
                               Theme.of(context).textTheme.labelSmall?.copyWith(
                                     color: Theme.of(context)
@@ -2049,6 +2616,13 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
   String _searchTerm = '';
   Future<List<Message>>? _results;
 
+  /// F15: when true, searches rank saved messages by embedding
+  /// similarity instead of literal keyword matches.
+  bool _semantic = false;
+
+  /// Why semantic search fell back to keyword results, when it did.
+  String? _semanticNote;
+
   @override
   void dispose() {
     _debounce?.cancel();
@@ -2063,9 +2637,12 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
       if (!mounted) return;
       setState(() {
         _searchTerm = trimmed;
+        _semanticNote = null;
         _results = trimmed.isEmpty
             ? null
-            : ref.read(chatDbProvider).searchMessages(trimmed);
+            : (_semantic
+                ? _semanticSearch(trimmed)
+                : ref.read(chatDbProvider).searchMessages(trimmed));
       });
     });
     if (trimmed.isEmpty && _searchTerm.isNotEmpty) {
@@ -2074,6 +2651,116 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
         _results = null;
       });
     }
+  }
+
+  /// F15: rank saved messages by meaning. Builds the embedding index on
+  /// demand from the local history (chunked with the F14 chunker),
+  /// embeds the query, and returns the best-matching messages in rank
+  /// order. ANY failure — no embedding model on the server, a refused
+  /// request, an unreadable reply — degrades to the keyword results and
+  /// records why in [_semanticNote]; semantic search never hard-fails.
+  Future<List<Message>> _semanticSearch(String query) async {
+    final db = ref.read(chatDbProvider);
+    try {
+      final settings = ref.read(settingsProvider);
+      final service = ref.read(embeddingServiceProvider);
+      final model = await service.findEmbeddingModel(
+        baseUrl: settings.baseUrl,
+        apiKey: settings.apiKey,
+      );
+      if (model == null) {
+        if (mounted) {
+          setState(() => _semanticNote =
+              'No embedding model on the server - showing keyword results.');
+        }
+        return await db.searchMessages(query);
+      }
+      // Corpus: every saved message, chunked. Capped so a huge history
+      // cannot turn one search into hundreds of embedding calls.
+      final embedded = <EmbeddedText>[];
+      final byKey = <String, Message>{};
+      final conversations = await db.getAllConversations();
+      var capped = false;
+      outer:
+      for (final conversation in conversations) {
+        final rows = await db.getMessages(conversation.id);
+        for (final row in rows) {
+          if (row.content.trim().isEmpty) continue;
+          final chunks =
+              DocumentService.chunkText(row.content, maxChars: 800);
+          for (var i = 0; i < chunks.length; i++) {
+            if (embedded.length >= 400) {
+              capped = true;
+              break outer;
+            }
+            final key = '${row.id}:$i';
+            embedded.add(EmbeddedText(key: key, text: chunks[i], vector: const []));
+            byKey[key] = row;
+          }
+        }
+      }
+      if (embedded.isEmpty) return const [];
+      final vectors = <List<double>>[];
+      for (var start = 0; start < embedded.length; start += 16) {
+        final batch = embedded.sublist(
+          start,
+          start + 16 > embedded.length ? embedded.length : start + 16,
+        );
+        vectors.addAll(await service.embed(
+          baseUrl: settings.baseUrl,
+          apiKey: settings.apiKey,
+          model: model,
+          inputs: [for (final e in batch) e.text],
+        ));
+      }
+      final withVectors = [
+        for (var i = 0; i < embedded.length; i++)
+          EmbeddedText(
+            key: embedded[i].key,
+            text: embedded[i].text,
+            vector: vectors[i],
+          ),
+      ];
+      final queryVector = (await service.embed(
+        baseUrl: settings.baseUrl,
+        apiKey: settings.apiKey,
+        model: model,
+        inputs: [query],
+      ))
+          .single;
+      final hits = rankBySimilarity(queryVector, withVectors, limit: 60);
+      final seen = <int>{};
+      final results = <Message>[];
+      for (final hit in hits) {
+        final row = byKey[hit.item.key];
+        if (row != null && seen.add(row.id)) results.add(row);
+        if (results.length >= 30) break;
+      }
+      if (mounted && capped) {
+        setState(() => _semanticNote =
+            'Semantic index capped at the first 400 chunks of history.');
+      }
+      return results;
+    } catch (e) {
+      if (mounted) {
+        setState(() => _semanticNote =
+            'Semantic search unavailable - showing keyword results.');
+      }
+      return await db.searchMessages(query);
+    }
+  }
+
+  void _setSemantic(bool value) {
+    if (_semantic == value) return;
+    setState(() {
+      _semantic = value;
+      _semanticNote = null;
+      if (_searchTerm.isNotEmpty) {
+        _results = value
+            ? _semanticSearch(_searchTerm)
+            : ref.read(chatDbProvider).searchMessages(_searchTerm);
+      }
+    });
   }
 
   Future<void> _confirmDelete(Conversation c) async {
@@ -2256,6 +2943,35 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
                 hintText: 'Search messages…',
                 prefixIcon: Icon(Icons.search_rounded),
               ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: const Text('Keyword'),
+                  selected: !_semantic,
+                  onSelected: (_) => _setSemantic(false),
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: const Text('Semantic'),
+                  avatar: const Icon(Icons.psychology_outlined, size: 16),
+                  selected: _semantic,
+                  onSelected: (_) => _setSemantic(true),
+                ),
+                if (_semanticNote != null) ...[
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      _semanticNote!,
+                      style: theme.textTheme.labelSmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           Expanded(
@@ -2812,6 +3528,267 @@ class _ConversationMetaDialogState extends State<_ConversationMetaDialog> {
           child: const Text('Save'),
         ),
       ],
+    );
+  }
+}
+
+/// Per-conversation sampling overrides (F8). When the switch is off the
+/// chat uses the global Settings params; when on, the sliders below are
+/// stored on the conversation and win for every generation in it.
+class _ChatParamsSheet extends ConsumerStatefulWidget {
+  const _ChatParamsSheet();
+
+  @override
+  ConsumerState<_ChatParamsSheet> createState() => _ChatParamsSheetState();
+}
+
+class _ChatParamsSheetState extends ConsumerState<_ChatParamsSheet> {
+  late bool _enabled;
+  late GenerationParams _draft;
+
+  @override
+  void initState() {
+    super.initState();
+    final chat = ref.read(chatControllerProvider);
+    _enabled = chat.paramsOverride != null;
+    _draft = chat.paramsOverride ?? ref.read(settingsProvider).params;
+  }
+
+  void _apply() {
+    ref
+        .read(chatControllerProvider.notifier)
+        .setParamsOverride(_enabled ? _draft : null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        4,
+        20,
+        20 + MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Chat settings',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Sampling for this conversation only. Off = the global '
+            'defaults from Settings.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Custom sampling for this chat'),
+            value: _enabled,
+            onChanged: (v) {
+              setState(() => _enabled = v);
+              _apply();
+            },
+          ),
+          _SheetParamSlider(
+            label: 'Temperature',
+            value: _draft.temperature,
+            min: 0,
+            max: 2,
+            divisions: 40,
+            display: _draft.temperature.toStringAsFixed(2),
+            enabled: _enabled,
+            onChanged: (v) {
+              setState(() => _draft = _draft.copyWith(temperature: v));
+              _apply();
+            },
+          ),
+          _SheetParamSlider(
+            label: 'Top P',
+            value: _draft.topP,
+            min: 0,
+            max: 1,
+            divisions: 20,
+            display: _draft.topP.toStringAsFixed(2),
+            enabled: _enabled,
+            onChanged: (v) {
+              setState(() => _draft = _draft.copyWith(topP: v));
+              _apply();
+            },
+          ),
+          _SheetParamSlider(
+            label: 'Top K',
+            value: _draft.topK.toDouble(),
+            min: 0,
+            max: 100,
+            divisions: 100,
+            display: _draft.topK.toString(),
+            enabled: _enabled,
+            onChanged: (v) {
+              setState(() => _draft = _draft.copyWith(topK: v.round()));
+              _apply();
+            },
+          ),
+          _SheetParamSlider(
+            label: 'Max tokens',
+            value: _draft.maxTokens.toDouble(),
+            min: 128,
+            max: 8192,
+            divisions: 63,
+            display: _draft.maxTokens.toString(),
+            enabled: _enabled,
+            onChanged: (v) {
+              setState(() => _draft = _draft.copyWith(maxTokens: v.round()));
+              _apply();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SheetParamSlider extends StatelessWidget {
+  const _SheetParamSlider({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.display,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final String display;
+  final bool enabled;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        SizedBox(width: 96, child: Text(label)),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            divisions: divisions,
+            onChanged: enabled ? onChanged : null,
+          ),
+        ),
+        SizedBox(
+          width: 52,
+          child: Text(display, textAlign: TextAlign.end),
+        ),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Follow-up suggestion chips (F13)
+// ---------------------------------------------------------------------------
+
+class _FollowUpChips extends StatelessWidget {
+  const _FollowUpChips({
+    required this.suggestions,
+    required this.onPick,
+    required this.onDismiss,
+  });
+
+  final List<String> suggestions;
+  final ValueChanged<String> onPick;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 0, 4, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final suggestion in suggestions)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ActionChip(
+                        avatar: const Icon(Icons.reply_rounded, size: 16),
+                        label: Text(suggestion),
+                        onPressed: () => onPick(suggestion),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Dismiss suggestions',
+            icon: const Icon(Icons.close_rounded, size: 18),
+            onPressed: onDismiss,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Document context chip (F14)
+// ---------------------------------------------------------------------------
+
+class _DocumentContextChip extends StatelessWidget {
+  const _DocumentContextChip({
+    required this.name,
+    required this.chunkCount,
+    required this.charCount,
+    required this.onRemove,
+  });
+
+  final String name;
+  final int chunkCount;
+  final int charCount;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+      child: Row(
+        children: [
+          Icon(Icons.description_outlined, size: 18, color: scheme.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Document context: $name - $chunkCount chunk(s), '
+              '$charCount characters',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Remove document',
+            icon: const Icon(Icons.close_rounded, size: 18),
+            onPressed: onRemove,
+          ),
+        ],
+      ),
     );
   }
 }

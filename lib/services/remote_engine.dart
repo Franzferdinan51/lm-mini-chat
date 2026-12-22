@@ -128,6 +128,11 @@ class RemoteEngine implements InferenceEngine {
           // LocalAI and llama.cpp server; strict servers ignore unknown fields.
           'top_k': request.params.topK,
           'max_tokens': request.params.maxTokens,
+          // Ask the server to report real token usage in a final chunk
+          // (F1). OpenAI-compatible servers that do not support it ignore
+          // the field; those that do send a `usage` object, surfaced as a
+          // UsageEvent.
+          'stream_options': {'include_usage': true},
         });
 
         final http.StreamedResponse response;
@@ -181,6 +186,10 @@ class RemoteEngine implements InferenceEngine {
           eventData.clear();
           final event = _parseSsePayload(payload);
           if (event.done || event.finished) sawCompletion = true;
+          final usage = event.usage;
+          if (usage != null) {
+            controller.add(usage);
+          }
           final reasoning = event.reasoning;
           if (reasoning is String && reasoning.isNotEmpty) {
             controller.add(ReasoningEvent(reasoning));
@@ -365,15 +374,33 @@ class RemoteEngine implements InferenceEngine {
   }
 
   /// Parsed result of one SSE event payload: the reply fragment ([token]),
-  /// the reasoning fragment ([reasoning]), and the completion markers.
-  ({String? token, String? reasoning, bool done, bool finished})
-      _parseSsePayload(String payload) {
+  /// the reasoning fragment ([reasoning]), the completion markers, and
+  /// the server-reported token usage ([usage], F1) when present.
+  ({
+    String? token,
+    String? reasoning,
+    bool done,
+    bool finished,
+    UsageEvent? usage
+  }) _parseSsePayload(String payload) {
     final trimmed = payload.trim();
     if (trimmed == '[DONE]') {
-      return (token: null, reasoning: null, done: true, finished: false);
+      return (
+        token: null,
+        reasoning: null,
+        done: true,
+        finished: false,
+        usage: null
+      );
     }
     if (trimmed.isEmpty) {
-      return (token: null, reasoning: null, done: false, finished: false);
+      return (
+        token: null,
+        reasoning: null,
+        done: false,
+        finished: false,
+        usage: null
+      );
     }
 
     final Object? decoded;
@@ -381,10 +408,22 @@ class RemoteEngine implements InferenceEngine {
       decoded = jsonDecode(trimmed);
     } on FormatException {
       // A malformed chunk should not kill the whole reply; skip it.
-      return (token: null, reasoning: null, done: false, finished: false);
+      return (
+        token: null,
+        reasoning: null,
+        done: false,
+        finished: false,
+        usage: null
+      );
     }
     if (decoded is! Map<String, dynamic>) {
-      return (token: null, reasoning: null, done: false, finished: false);
+      return (
+        token: null,
+        reasoning: null,
+        done: false,
+        finished: false,
+        usage: null
+      );
     }
 
     // Surface server-side stream errors (some servers send them in-band).
@@ -396,13 +435,39 @@ class RemoteEngine implements InferenceEngine {
       throw InferenceException('Server error during streaming: $message');
     }
 
+    // Real token usage (F1), requested via stream_options.include_usage.
+    // It normally arrives in its own final chunk whose choices list is
+    // empty, so read it BEFORE the choices check below.
+    UsageEvent? usage;
+    final usageJson = decoded['usage'];
+    if (usageJson is Map<String, dynamic>) {
+      int? asInt(Object? v) => v is num ? v.toInt() : null;
+      usage = UsageEvent(
+        promptTokens: asInt(usageJson['prompt_tokens']),
+        completionTokens: asInt(usageJson['completion_tokens']),
+        totalTokens: asInt(usageJson['total_tokens']),
+      );
+    }
+
     final choices = decoded['choices'];
     if (choices is! List || choices.isEmpty) {
-      return (token: null, reasoning: null, done: false, finished: false);
+      return (
+        token: null,
+        reasoning: null,
+        done: false,
+        finished: false,
+        usage: usage
+      );
     }
     final first = choices.first;
     if (first is! Map<String, dynamic>) {
-      return (token: null, reasoning: null, done: false, finished: false);
+      return (
+        token: null,
+        reasoning: null,
+        done: false,
+        finished: false,
+        usage: usage
+      );
     }
 
     // A non-null finish_reason marks the final chunk even when the server
@@ -428,14 +493,27 @@ class RemoteEngine implements InferenceEngine {
           reasoning: reasoning is String ? reasoning : null,
           done: false,
           finished: finished,
+          usage: usage,
         );
       }
     }
     final text = first['text'];
     if (text is String) {
-      return (token: text, reasoning: null, done: false, finished: finished);
+      return (
+        token: text,
+        reasoning: null,
+        done: false,
+        finished: finished,
+        usage: usage
+      );
     }
-    return (token: null, reasoning: null, done: false, finished: finished);
+    return (
+      token: null,
+      reasoning: null,
+      done: false,
+      finished: finished,
+      usage: usage
+    );
   }
 
   String _summarize(String body) {

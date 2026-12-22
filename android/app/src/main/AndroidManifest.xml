@@ -5,6 +5,9 @@
          networks — so INTERNET is needed in release builds too, and
          cleartext traffic must be allowed for self-hosted endpoints. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- F12: on-device dictation (speech_to_text). Recognition runs in
+         the platform speech service; no audio is sent to the chat server. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <application
         android:label="lm_mini_chat"
         android:name="${applicationName}"
@@ -59,6 +62,13 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <!-- F12: speech recognition + TTS service visibility (Android 11+). -->
+        <intent>
+            <action android:name="android.speech.RecognitionService"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE"/>
         </intent>
     </queries>
 </manifest>

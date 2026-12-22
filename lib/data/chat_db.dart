@@ -17,6 +17,11 @@ class Conversations extends Table {
   /// Server model id this conversation was last used with (informational —
   /// the active model can be switched at any time).
   TextColumn get modelId => text().nullable()();
+
+  /// Per-conversation sampling override (F8), stored as a JSON-encoded
+  /// GenerationParams map. Null means "use the global Settings params".
+  /// Added in schema v6.
+  TextColumn get paramsOverride => text().nullable()();
   BoolColumn get pinned => boolean().withDefault(const Constant(false))();
   TextColumn get folder => text().nullable()();
   TextColumn get tags => text().nullable()();
@@ -43,6 +48,14 @@ class Messages extends Table {
 
   /// JSON array of MCP tool traces attached to an assistant reply (schema v4).
   TextColumn get toolCalls => text().nullable()();
+
+  /// Real server-reported token usage for an assistant reply (schema v5,
+  /// F1): prompt/completion token counts from the server's `usage` object,
+  /// plus the wall-clock generation time in milliseconds. All null for
+  /// user/system messages and for servers that never report usage.
+  IntColumn get promptTokens => integer().nullable()();
+  IntColumn get completionTokens => integer().nullable()();
+  IntColumn get elapsedMs => integer().nullable()();
   DateTimeColumn get createdAt => dateTime()();
 }
 
@@ -57,7 +70,7 @@ class ChatDb extends _$ChatDb {
   ChatDb.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -79,6 +92,16 @@ class ChatDb extends _$ChatDb {
             await m.addColumn(conversations, conversations.folder);
             await m.addColumn(conversations, conversations.tags);
             await m.addColumn(messages, messages.toolCalls);
+          }
+          if (from < 6) {
+            // v6: conversations gain a per-chat sampling override (F8).
+            await m.addColumn(conversations, conversations.paramsOverride);
+          }
+          if (from < 5) {
+            // v5: messages gain real per-reply usage stats (F1).
+            await m.addColumn(messages, messages.promptTokens);
+            await m.addColumn(messages, messages.completionTokens);
+            await m.addColumn(messages, messages.elapsedMs);
           }
         },
         beforeOpen: (details) async {
@@ -126,6 +149,23 @@ class ChatDb extends _$ChatDb {
         .getSingleOrNull();
   }
 
+  /// Store (or clear, with null) a conversation's sampling override (F8).
+  Future<void> setConversationParamsOverride(int id, String? json) {
+    return (update(conversations)..where((t) => t.id.equals(id))).write(
+      ConversationsCompanion(paramsOverride: Value(json)),
+    );
+  }
+
+  /// Every conversation, oldest first — used by the whole-history backup
+  /// export (F10), which must not be capped by the chat-list limit.
+  Future<List<Conversation>> getAllConversations() {
+    return (select(conversations)
+          ..orderBy([
+            (t) => OrderingTerm.asc(t.id),
+          ]))
+        .get();
+  }
+
   Future<void> setConversationSystemPrompt(int id, String? systemPrompt) {
     return (update(conversations)..where((t) => t.id.equals(id))).write(
       ConversationsCompanion(systemPrompt: Value(systemPrompt)),
@@ -136,6 +176,7 @@ class ChatDb extends _$ChatDb {
     required String title,
     String? systemPrompt,
     String? modelId,
+    String? paramsOverride,
   }) {
     final now = DateTime.now();
     return into(conversations).insert(
@@ -143,6 +184,7 @@ class ChatDb extends _$ChatDb {
         title: title,
         systemPrompt: Value(systemPrompt),
         modelId: Value(modelId),
+        paramsOverride: Value(paramsOverride),
         createdAt: now,
         updatedAt: now,
       ),
@@ -191,6 +233,9 @@ class ChatDb extends _$ChatDb {
     String? reasoning,
     String? attachments,
     String? toolCalls,
+    int? promptTokens,
+    int? completionTokens,
+    int? elapsedMs,
   }) {
     return into(messages).insert(
       MessagesCompanion.insert(
@@ -200,13 +245,14 @@ class ChatDb extends _$ChatDb {
         reasoning: Value(reasoning),
         attachments: Value(attachments),
         toolCalls: Value(toolCalls),
+        promptTokens: Value(promptTokens),
+        completionTokens: Value(completionTokens),
+        elapsedMs: Value(elapsedMs),
         createdAt: DateTime.now(),
       ),
     );
   }
 
-  /// Remove the most recent assistant reply in [conversationId] (used by
-  /// Regenerate, so the replaced reply is not left behind in history).
   /// Rename a conversation (used from the history sheet).
   Future<void> updateConversationTitle(int id, String title) async {
     await (update(conversations)..where((c) => c.id.equals(id)))
@@ -244,6 +290,8 @@ class ChatDb extends _$ChatDb {
         .go();
   }
 
+  /// Remove the most recent assistant reply in [conversationId] (used by
+  /// Regenerate, so the replaced reply is not left behind in history).
   Future<void> deleteLastAssistantMessage(int conversationId) async {
     final last = await (select(messages)
           ..where((m) =>

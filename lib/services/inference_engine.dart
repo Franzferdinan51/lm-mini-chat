@@ -85,6 +85,17 @@ class GenerationParams {
     );
   }
 
+  @override
+  bool operator ==(Object other) =>
+      other is GenerationParams &&
+      other.temperature == temperature &&
+      other.topK == topK &&
+      other.topP == topP &&
+      other.maxTokens == maxTokens;
+
+  @override
+  int get hashCode => Object.hash(temperature, topK, topP, maxTokens);
+
   Map<String, dynamic> toJson() => {
         'temperature': temperature,
         'topK': topK,
@@ -158,6 +169,25 @@ final class ReasoningEvent extends EngineEvent {
   const ReasoningEvent(this.text);
 
   final String text;
+}
+
+/// Server-reported token usage for a generation (F1: real per-message
+/// stats). Emitted at most once per generation, normally in the final
+/// streamed chunk, when the server was asked for it
+/// (`stream_options.include_usage`) and reports a `usage` object. Any
+/// field may be null when the server reports only part of the counts;
+/// servers that never send usage simply never emit this event, and the
+/// UI falls back to its estimate.
+final class UsageEvent extends EngineEvent {
+  const UsageEvent({
+    this.promptTokens,
+    this.completionTokens,
+    this.totalTokens,
+  });
+
+  final int? promptTokens;
+  final int? completionTokens;
+  final int? totalTokens;
 }
 
 /// Raised for any engine-level failure (network, server, native, parse).

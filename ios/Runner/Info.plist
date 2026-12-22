@@ -72,6 +72,10 @@
 	<string>LM Mini Chat attaches photos you pick to messages sent to your configured server.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>LM Mini Chat lets you take a photo to attach to a message sent to your configured server.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>LM Mini Chat uses the microphone only for on-device dictation into the message box.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>LM Mini Chat uses on-device speech recognition to turn your voice into message text.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>LM Mini Chat connects to the LM Studio server you configure on your local network or Tailscale.</string>
 	<key>NSAppTransportSecurity</key>

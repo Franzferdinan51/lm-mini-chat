@@ -173,4 +173,21 @@ void main() {
       );
     });
   });
+
+  group('engineProvider', () {
+    test(
+        'keeps the same engine instance when server settings change, so an '
+        'in-flight generation is not disposed mid-stream', () async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      final before = container.read(engineProvider);
+      await container
+          .read(settingsProvider.notifier)
+          .setBaseUrl('http://other-host.local:1234/v1');
+      await container.read(settingsProvider.notifier).setApiKey('new-key');
+
+      expect(identical(container.read(engineProvider), before), isTrue);
+    });
+  });
 }

@@ -94,6 +94,14 @@ void main() {
     fake.loadAccepted = false;
 
     await tester.tap(find.byTooltip('Ask server to load this model'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await settle(tester);
+    // F5: the load-options sheet opens first; confirm the load there.
+    expect(find.text('Load model'), findsOneWidget);
+    await tester.tap(find.text('Load model'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     await settle(tester);
     expect(find.textContaining('does not support remote load requests'),
         findsOneWidget);
@@ -164,6 +172,10 @@ void main() {
     fake.loadAccepted = true;
 
     await tester.tap(find.byTooltip('Ask server to load this model'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    // F5: confirm in the load-options sheet.
+    await tester.tap(find.text('Load model'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Server is loading big-model.'), findsOneWidget);

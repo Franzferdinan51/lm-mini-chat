@@ -154,6 +154,8 @@ dart run build_runner build   # drift codegen
 flutter run
 ```
 
+Android release builds need **JDK 21** (the AGP 9.3 lint step crashes under JDK 17). Point `JAVA_HOME` at a JDK 21 install before building, and do not pass `--no-pub` to `flutter build apk --release`: Flutter skips regenerating the release plugin registrant when pub is disabled.
+
 See [SETUP.md](SETUP.md) for details. Model conversion/quantization tools for preparing GGUFs for LM Studio are in [tools/](tools/).
 
 ### Updating a phone without losing chat history

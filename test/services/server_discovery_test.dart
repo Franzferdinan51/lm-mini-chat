@@ -32,7 +32,7 @@ void main() {
     expect(normalizeServerUrl('ftp://host/v1'), isNull);
   });
 
-  test('discovers a loopback server and stops before scanning LAN', () async {
+  test('discovers loopback and still scans LAN for network instances', () async {
     var lanCalled = false;
     final client = StubHttpClient((request) async {
       if (request.url.host == '127.0.0.1' && request.url.path == '/v1/models') {
@@ -40,6 +40,13 @@ void main() {
           'data': [
             {'id': 'muse-glimmer', 'owned_by': 'organization-owner'},
             {'id': 'text-embedding-nomic', 'owned_by': 'organization-owner'},
+          ],
+        });
+      }
+      if (request.url.host == '192.168.1.96' && request.url.port == 1234) {
+        return jsonResponse({
+          'data': [
+            {'id': 'lan-chat'},
           ],
         });
       }
@@ -55,9 +62,9 @@ void main() {
     addTearDown(discovery.dispose);
 
     final results = await discovery.discover();
-    expect(lanCalled, isFalse);
-    expect(results, hasLength(1));
-    final server = results.single;
+    expect(lanCalled, isTrue);
+    expect(results, hasLength(2));
+    final server = results.first;
     expect(server.baseUrl, 'http://127.0.0.1:1234/v1');
     expect(server.source, 'local');
     expect(server.requiresAuth, isFalse);
@@ -65,6 +72,9 @@ void main() {
         containsAll(['muse-glimmer', 'text-embedding-nomic']));
     // Embedding models are not offered as chat models.
     expect(server.chatModels.map((m) => m.id), ['muse-glimmer']);
+    final lan = results.last;
+    expect(lan.baseUrl, 'http://192.168.1.96:1234/v1');
+    expect(lan.source, 'lan');
   });
 
   test('reports a server that requires an API key', () async {

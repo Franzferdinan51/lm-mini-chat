@@ -52,9 +52,9 @@ class DiscoveredServer {
 ///  * every private IPv4 `/24` this device is on, port 1234 (LM Studio) and
 ///    11434 (Ollama)
 ///
-/// Stops early when a loopback server answers, so simulators and desktop
-/// builds finish in under a second. Real phones scan the local subnet with
-/// bounded concurrency and short per-probe timeouts.
+/// Probes loopback first, then always sweeps the local subnet with bounded
+/// concurrency and short per-probe timeouts, so a local server never hides a
+/// network instance.
 class ServerDiscoveryService {
   ServerDiscoveryService({
     http.Client? client,
@@ -101,11 +101,14 @@ class ServerDiscoveryService {
     for (final hit in locals) {
       if (hit != null && seen.add(hit.baseUrl)) results.add(hit);
     }
-    if (results.isNotEmpty || (isCancelled?.call() ?? false)) {
+    if (isCancelled?.call() ?? false) {
       return results;
     }
 
-    // 2. Private LAN sweep on common OpenAI-compatible ports.
+    // 2. Private LAN sweep on common OpenAI-compatible ports. Always scan even
+    // when loopback answered: a phone can have a local OpenAI-compatible
+    // server while the LM Studio instance the user wants is another machine
+    // on the Wi-Fi network.
     List<String> addresses;
     try {
       addresses = _localAddresses != null

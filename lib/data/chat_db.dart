@@ -205,8 +205,6 @@ class ChatDb extends _$ChatDb {
     );
   }
 
-  /// Remove the most recent assistant reply in [conversationId] (used by
-  /// Regenerate, so the replaced reply is not left behind in history).
   /// Rename a conversation (used from the history sheet).
   Future<void> updateConversationTitle(int id, String title) async {
     await (update(conversations)..where((c) => c.id.equals(id)))
@@ -244,6 +242,8 @@ class ChatDb extends _$ChatDb {
         .go();
   }
 
+  /// Remove the most recent assistant reply in [conversationId] (used by
+  /// Regenerate, so the replaced reply is not left behind in history).
   Future<void> deleteLastAssistantMessage(int conversationId) async {
     final last = await (select(messages)
           ..where((m) =>

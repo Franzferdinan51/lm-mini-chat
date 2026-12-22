@@ -756,6 +756,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                     (message.id != null || state.incognito)
                                 ? () => _confirmDeleteMessage(message)
                                 : null,
+                            onBranch: !state.isGenerating &&
+                                    !message.isStreaming &&
+                                    (message.id != null || state.incognito)
+                                ? () => ref
+                                    .read(chatControllerProvider.notifier)
+                                    .branchFromMessage(i)
+                                : null,
                           );
                         },
                       ),
@@ -1673,6 +1680,7 @@ class _MessageBubble extends StatelessWidget {
     this.onEdit,
     this.onRegenerateFrom,
     this.onDelete,
+    this.onBranch,
   });
 
   final UiMessage message;
@@ -1681,6 +1689,7 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback? onEdit;
   final VoidCallback? onRegenerateFrom;
   final VoidCallback? onDelete;
+  final VoidCallback? onBranch;
 
   @override
   Widget build(BuildContext context) {
@@ -1690,24 +1699,31 @@ class _MessageBubble extends StatelessWidget {
             onEdit: onEdit,
             onRegenerateFrom: onRegenerateFrom,
             onDelete: onDelete,
+            onBranch: onBranch,
           )
         : _AssistantBubble(
             message: message,
             onGenUiAction: onGenUiAction,
             onRegenerate: onRegenerate,
             onDelete: onDelete,
+            onBranch: onBranch,
           );
   }
 }
 
 class _UserBubble extends StatelessWidget {
   const _UserBubble(
-      {required this.message, this.onEdit, this.onRegenerateFrom, this.onDelete});
+      {required this.message,
+      this.onEdit,
+      this.onRegenerateFrom,
+      this.onDelete,
+      this.onBranch});
 
   final UiMessage message;
   final VoidCallback? onEdit;
   final VoidCallback? onRegenerateFrom;
   final VoidCallback? onDelete;
+  final VoidCallback? onBranch;
 
   @override
   Widget build(BuildContext context) {
@@ -1721,7 +1737,10 @@ class _UserBubble extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            if (onRegenerateFrom != null || onEdit != null || onDelete != null)
+            if (onRegenerateFrom != null ||
+                onEdit != null ||
+                onDelete != null ||
+                onBranch != null)
               Padding(
                 padding: const EdgeInsets.only(right: 4, bottom: 4),
                 child: Row(
@@ -1741,10 +1760,16 @@ class _UserBubble extends StatelessWidget {
                         visualDensity: VisualDensity.compact,
                         onPressed: onEdit,
                       ),
+                    if (onBranch != null)
+                      IconButton(
+                        icon: const Icon(Icons.call_split_rounded, size: 18),
+                        tooltip: 'Branch from here',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onBranch,
+                      ),
                     if (onDelete != null)
                       IconButton(
-                        icon: const Icon(Icons.delete_outline_rounded,
-                            size: 18),
+                        icon: const Icon(Icons.delete_outline_rounded, size: 18),
                         tooltip: 'Delete message',
                         visualDensity: VisualDensity.compact,
                         onPressed: onDelete,
@@ -1829,12 +1854,14 @@ class _AssistantBubble extends StatelessWidget {
     this.onGenUiAction,
     this.onRegenerate,
     this.onDelete,
+    this.onBranch,
   });
 
   final UiMessage message;
   final ValueChanged<String>? onGenUiAction;
   final VoidCallback? onRegenerate;
   final VoidCallback? onDelete;
+  final VoidCallback? onBranch;
 
   @override
   Widget build(BuildContext context) {
@@ -1951,6 +1978,12 @@ class _AssistantBubble extends StatelessWidget {
                             icon: Icons.refresh_rounded,
                             tooltip: 'Regenerate reply',
                             onPressed: onRegenerate!,
+                          ),
+                        if (onBranch != null)
+                          _MiniAction(
+                            icon: Icons.call_split_rounded,
+                            tooltip: 'Branch from here',
+                            onPressed: onBranch!,
                           ),
                         if (onDelete != null)
                           _MiniAction(

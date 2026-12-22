@@ -351,6 +351,89 @@ class ChatController extends StateNotifier<ChatState> {
     state = state.copyWith(clearError: true);
   }
 
+  /// F18a: branch the conversation at message [index] — a NEW conversation
+  /// seeded with the messages up to and including that one; the original
+  /// is left untouched. The branch is titled "Branch: <title>", carries
+  /// the source's tags plus a "branched" tag, and becomes the open
+  /// conversation. Incognito branches stay in memory only.
+  Future<bool> branchFromMessage(int index) async {
+    if (state.isGenerating) return false;
+    final messages = state.messages;
+    if (index < 0 || index >= messages.length) return false;
+    final seed = messages.sublist(0, index + 1);
+    if (seed.every((m) => m.content.trim().isEmpty)) return false;
+
+    if (state.incognito) {
+      state = ChatState(
+        incognito: true,
+        systemPrompt: state.systemPrompt,
+        paramsOverride: state.paramsOverride,
+        messages: [
+          for (final m in seed)
+            UiMessage(
+              role: m.role,
+              content: m.content,
+              reasoning: m.reasoning,
+              attachments: m.attachments,
+              toolCalls: m.toolCalls,
+              promptTokens: m.promptTokens,
+              completionTokens: m.completionTokens,
+              elapsedMs: m.elapsedMs,
+            ),
+        ],
+      );
+      return true;
+    }
+
+    final sourceId = state.conversationId;
+    if (sourceId == null) return false;
+    final db = _ref.read(chatDbProvider);
+    try {
+      final source = await db.getConversation(sourceId);
+      final baseTitle = source?.title ?? 'Chat';
+      var title = 'Branch: ' + baseTitle;
+      if (title.length > 60) title = title.substring(0, 60) + '…';
+      final newId = await db.insertConversation(
+        title: title,
+        systemPrompt: state.systemPrompt.isEmpty ? null : state.systemPrompt,
+        modelId: source?.modelId,
+        paramsOverride: state.paramsOverride == null
+            ? null
+            : jsonEncode(state.paramsOverride!.toJson()),
+      );
+      for (final m in seed) {
+        await db.insertMessage(
+          conversationId: newId,
+          role: m.role.wireName,
+          content: m.content,
+          reasoning: m.reasoning.isEmpty ? null : m.reasoning,
+          attachments: m.attachments.isEmpty
+              ? null
+              : ChatAttachment.encodeList(m.attachments),
+          toolCalls: m.toolCalls.isEmpty
+              ? null
+              : McpToolTrace.encodeList(m.toolCalls),
+          promptTokens: m.promptTokens,
+          completionTokens: m.completionTokens,
+          elapsedMs: m.elapsedMs,
+        );
+      }
+      final existingTags = (source?.tags ?? '')
+          .split(',')
+          .map((t) => t.trim())
+          .where((t) => t.isNotEmpty)
+          .toList();
+      await db.setConversationTags(newId, [...existingTags, 'branched']);
+      await loadConversation(newId);
+      return state.conversationId == newId;
+    } catch (e) {
+      if (mounted) {
+        state = state.copyWith(error: 'Could not branch the chat: ' + e.toString());
+      }
+      return false;
+    }
+  }
+
   /// Dismiss the "older messages trimmed" notice (F2) without touching the
   /// conversation.
   void clearTrimmedNotice() {

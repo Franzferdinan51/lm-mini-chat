@@ -12,6 +12,7 @@ import '../../data/chat_db.dart';
 import '../../services/attachment_service.dart';
 import '../../services/document_service.dart';
 import '../../services/embedding_service.dart';
+import '../../services/voice_service.dart';
 import '../../services/inference_engine.dart';
 import '../../services/mcp_tools.dart';
 import '../../services/prompt_library.dart';
@@ -45,6 +46,62 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// composer until the next send carries it (or it is removed).
   ExtractedDocument? _pendingDocument;
   List<String> _pendingChunks = const [];
+
+  /// F12 voice state: dictation is live, the composer text as it was when
+  /// dictation started (interim results are appended to it), and the
+  /// reply currently being read aloud (by content, for the bubble icon).
+  bool _listening = false;
+  String _dictationBase = '';
+  String? _speakingContent;
+
+  Future<void> _toggleDictation() async {
+    final voice = ref.read(voiceServiceProvider);
+    if (_listening) {
+      await voice.stopDictation();
+      if (mounted) setState(() => _listening = false);
+      return;
+    }
+    _dictationBase = _composer.text;
+    final started = await voice.startDictation(
+      onResult: (words, isFinal) {
+        if (!mounted) return;
+        final base = _dictationBase;
+        final separator =
+            base.isEmpty || base.endsWith(' ') || words.isEmpty ? '' : ' ';
+        final next = '$base$separator$words';
+        _composer.text = next;
+        _composer.selection = TextSelection.collapsed(offset: next.length);
+        if (isFinal) _dictationBase = next;
+      },
+      onDone: () {
+        if (mounted && _listening) setState(() => _listening = false);
+      },
+    );
+    if (!mounted) return;
+    setState(() => _listening = started);
+    if (!started) {
+      _showAttachmentMessage(
+        'Dictation is not available on this device, or microphone '
+        'permission was denied.',
+      );
+    }
+  }
+
+  Future<void> _toggleSpeak(UiMessage message) async {
+    final voice = ref.read(voiceServiceProvider);
+    if (_speakingContent == message.content) {
+      await voice.stopSpeaking();
+      if (mounted) setState(() => _speakingContent = null);
+      return;
+    }
+    setState(() => _speakingContent = message.content);
+    await voice.speak(speechTextFor(message.content));
+    // Playback finished (or was stopped by the engine): clear the icon
+    // if this reply is still the marked one.
+    if (mounted && _speakingContent == message.content) {
+      setState(() => _speakingContent = null);
+    }
+  }
 
   /// Follow new tokens only while the user is sitting at the bottom of the
   /// list — scrolling up to re-read earlier messages must not be yanked
@@ -804,6 +861,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                     .read(chatControllerProvider.notifier)
                                     .branchFromMessage(i)
                                 : null,
+                            onSpeak: message.role == ChatRole.assistant &&
+                                    !message.isStreaming &&
+                                    message.content.trim().isNotEmpty
+                                ? () => _toggleSpeak(message)
+                                : null,
+                            isSpeaking: _speakingContent != null &&
+                                _speakingContent == message.content,
                           );
                         },
                       ),
@@ -880,6 +944,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 attachments: _attachments,
                 onAttach: _pickAttachment,
                 onRemoveAttachment: _removeAttachment,
+                onMic: _toggleDictation,
+                isListening: _listening,
               ),
               if (state.isGenerating && !tightLandscape)
                 Padding(
@@ -1367,6 +1433,8 @@ class _Composer extends StatelessWidget {
     required this.attachments,
     required this.onAttach,
     required this.onRemoveAttachment,
+    this.onMic,
+    this.isListening = false,
   });
 
   final TextEditingController controller;
@@ -1376,6 +1444,10 @@ class _Composer extends StatelessWidget {
   final List<ChatAttachment> attachments;
   final VoidCallback onAttach;
   final ValueChanged<ChatAttachment> onRemoveAttachment;
+
+  /// F12: push-to-talk dictation toggle. Null hides the mic button.
+  final VoidCallback? onMic;
+  final bool isListening;
 
   @override
   Widget build(BuildContext context) {
@@ -1432,6 +1504,18 @@ class _Composer extends StatelessWidget {
                     // the message (with its attachments) queues.
                     onPressed: onAttach,
                   ),
+                  if (onMic != null)
+                    IconButton(
+                      icon: Icon(
+                        isListening
+                            ? Icons.mic_rounded
+                            : Icons.mic_none_rounded,
+                      ),
+                      tooltip:
+                          isListening ? 'Stop dictation' : 'Dictate (on-device)',
+                      color: isListening ? scheme.primary : null,
+                      onPressed: onMic,
+                    ),
                   Expanded(
                     child: TextField(
                       controller: controller,
@@ -1733,6 +1817,8 @@ class _MessageBubble extends StatelessWidget {
     this.onRegenerateFrom,
     this.onDelete,
     this.onBranch,
+    this.onSpeak,
+    this.isSpeaking = false,
   });
 
   final UiMessage message;
@@ -1742,6 +1828,8 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback? onRegenerateFrom;
   final VoidCallback? onDelete;
   final VoidCallback? onBranch;
+  final VoidCallback? onSpeak;
+  final bool isSpeaking;
 
   @override
   Widget build(BuildContext context) {
@@ -1759,6 +1847,8 @@ class _MessageBubble extends StatelessWidget {
             onRegenerate: onRegenerate,
             onDelete: onDelete,
             onBranch: onBranch,
+            onSpeak: onSpeak,
+            isSpeaking: isSpeaking,
           );
   }
 }
@@ -1907,6 +1997,8 @@ class _AssistantBubble extends StatelessWidget {
     this.onRegenerate,
     this.onDelete,
     this.onBranch,
+    this.onSpeak,
+    this.isSpeaking = false,
   });
 
   final UiMessage message;
@@ -1914,6 +2006,8 @@ class _AssistantBubble extends StatelessWidget {
   final VoidCallback? onRegenerate;
   final VoidCallback? onDelete;
   final VoidCallback? onBranch;
+  final VoidCallback? onSpeak;
+  final bool isSpeaking;
 
   @override
   Widget build(BuildContext context) {
@@ -2025,6 +2119,15 @@ class _AssistantBubble extends StatelessWidget {
                           tooltip: 'Copy reply',
                           onPressed: () => _copyText(context, message.content),
                         ),
+                        if (onSpeak != null)
+                          _MiniAction(
+                            icon: isSpeaking
+                                ? Icons.stop_rounded
+                                : Icons.volume_up_rounded,
+                            tooltip:
+                                isSpeaking ? 'Stop reading' : 'Read aloud (on-device)',
+                            onPressed: onSpeak!,
+                          ),
                         if (onRegenerate != null)
                           _MiniAction(
                             icon: Icons.refresh_rounded,

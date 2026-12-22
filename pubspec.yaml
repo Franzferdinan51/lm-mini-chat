@@ -37,6 +37,8 @@ dependencies:
   read_pdf_text: ^0.3.1
   archive: ^4.7.1
   material_ui: ^1.14.0
+  speech_to_text: ^7.5.0
+  flutter_tts: ^4.2.5
 dev_dependencies:
   flutter_test:
     sdk: flutter

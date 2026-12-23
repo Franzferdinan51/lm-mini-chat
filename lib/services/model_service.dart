@@ -195,8 +195,16 @@ class ServerModel {
     final caps = json['capabilities'];
     if (caps is Map) {
       vision = boolOf(caps['vision']);
-      tools = boolOf(caps['trained_for_tool_use']);
+      tools = boolOf(caps['trained_for_tool_use'] ?? caps['tool_use']);
       reasoning = boolOf(caps['reasoning']);
+    } else if (caps is List) {
+      // Current LM Studio reports capabilities as a list of names, e.g.
+      // ['tool_use'] (or ['vision', ...]). Absence stays unknown rather
+      // than false so older/minimal servers never wrongly block images.
+      bool has(String name) => caps.any((c) => c == name);
+      if (has('vision')) vision = true;
+      if (has('trained_for_tool_use') || has('tool_use')) tools = true;
+      if (has('reasoning')) reasoning = true;
     }
     // A VLM is vision-capable by definition even when the capabilities
     // object is absent.

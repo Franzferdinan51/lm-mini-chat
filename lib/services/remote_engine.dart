@@ -338,18 +338,30 @@ class RemoteEngine implements InferenceEngine {
           continue;
         }
 
+        final label = attachment.name.isEmpty ? 'image' : attachment.name;
         final file = File(attachment.path);
         final List<int> bytes;
         try {
           if (!await file.exists()) {
             // A missing local file must not brick every later turn in this
-            // conversation: skip it and let the message fall back to text.
+            // conversation: tell the model an image was attached but the
+            // file is gone instead of silently pretending there was none.
+            parts.add({
+              'type': 'text',
+              'text': '[Image attached: $label — the local file is missing on '
+                  'this device and could not be sent.]',
+            });
             continue;
           }
           bytes = await file.readAsBytes();
         } on FileSystemException {
           // File vanished between the existence check and the read (e.g. an
           // iOS container path change or cleanup) — degrade gracefully.
+          parts.add({
+            'type': 'text',
+            'text': '[Image attached: $label — the local file could not be '
+                'read and could not be sent.]',
+          });
           continue;
         }
         final dataUrl =

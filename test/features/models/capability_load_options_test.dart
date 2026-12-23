@@ -44,6 +44,28 @@ void main() {
       expect(m.vision, isTrue);
     });
 
+    test('reads vision, tool and reasoning capabilities from a list', () {
+      final m = ServerModel.fromNativeJson(const {
+        'key': 'qwen-vl',
+        'type': 'llm',
+        'capabilities': ['vision', 'tool_use', 'reasoning'],
+      });
+      expect(m.vision, isTrue);
+      expect(m.trainedForToolUse, isTrue);
+      expect(m.reasoning, isTrue);
+    });
+
+    test('capability names absent from a list stay unknown', () {
+      final m = ServerModel.fromNativeJson(const {
+        'key': 'txt',
+        'type': 'llm',
+        'capabilities': ['tool_use'],
+      });
+      expect(m.vision, isNull);
+      expect(m.trainedForToolUse, isTrue);
+      expect(m.reasoning, isNull);
+    });
+
     test('explicit non-vision llm is known-unsupported for images', () {
       final m = ServerModel.fromNativeJson(const {
         'key': 'text-only',

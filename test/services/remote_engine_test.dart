@@ -561,7 +561,7 @@ void main() {
       expect((messages.single as Map<String, dynamic>)['content'], 'hello');
     });
 
-    test('missing attachment file is skipped instead of failing the turn',
+    test('missing attachment file is noted instead of failing the turn',
         () async {
       final stub = StubHttpClient((_) async => streamedResponse([
             utf8.encode(event('{"choices":[{"delta":{"content":"ok"}}]}')),
@@ -591,8 +591,15 @@ void main() {
       final body = jsonDecode((stub.requests.single as http.Request).body)
           as Map<String, dynamic>;
       final messages = body['messages'] as List<dynamic>;
-      expect((messages.single as Map<String, dynamic>)['content'], [
+      final content = (messages.single as Map<String, dynamic>)['content']
+          as List<dynamic>;
+      expect(content, [
         {'type': 'text', 'text': 'look'},
+        {
+          'type': 'text',
+          'text': '[Image attached: pic.png — the local file is missing on '
+              'this device and could not be sent.]',
+        },
       ]);
     });
 

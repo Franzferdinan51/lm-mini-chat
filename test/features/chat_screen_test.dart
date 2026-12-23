@@ -593,6 +593,80 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('No matches'), findsOneWidget);
     });
+
+    testWidgets('history filters conversations by folder and tag',
+        (tester) async {
+      await seed();
+      await db.setConversationFolder(convId, 'Work');
+      final garden = await db.insertConversation(title: 'Garden chat');
+      await db.setConversationTags(garden, ['plants', 'urgent']);
+      await pumpChatScreen(tester, db: db);
+
+      await tester.tap(find.byTooltip('History & search'));
+      await tester.pumpAndSettle();
+      expect(find.text('All'), findsOneWidget);
+      expect(find.text('Work'), findsWidgets);
+      expect(find.text('#plants'), findsOneWidget);
+      expect(find.text('#urgent'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('history-filter-folder:Work')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Saved chat'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Garden chat'),
+        ),
+        findsNothing,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('history-filter-tag:plants')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Garden chat'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Saved chat'),
+        ),
+        findsNothing,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('history-filter-all')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Saved chat'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Garden chat'),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tapAt(const Offset(400, 20));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+    });
   });
 
   group('composer drafts', () {
@@ -680,6 +754,33 @@ void main() {
   });
 
   group('reply actions and tools', () {
+    testWidgets('incognito chat can edit and regenerate from messages',
+        (tester) async {
+      final engine = FakeEngine();
+      final container = await pumpChatScreen(tester, engine: engine);
+      await tester.tap(find.byTooltip('Incognito chat'));
+      await settle(tester);
+      expect(container.read(chatControllerProvider).incognito, isTrue);
+      await tester.enterText(find.byType(TextField), 'secret question');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await settle(tester);
+      expect(container.read(chatControllerProvider).messages, hasLength(2));
+      engine.emitContent('private answer');
+      await settle(tester);
+      await engine.finish();
+      await settle(tester);
+      expect(container.read(chatControllerProvider).messages, hasLength(2));
+
+      expect(find.byTooltip('Edit message'), findsOneWidget);
+      expect(find.byTooltip('Regenerate from here'), findsOneWidget);
+      await tester.tap(find.byTooltip('Edit message'));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit message'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('Regenerate reply replaces the last answer', (tester) async {
       final engine = FakeEngine();
       await pumpChatScreen(tester, engine: engine);

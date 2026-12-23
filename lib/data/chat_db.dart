@@ -340,6 +340,19 @@ class ChatDb extends _$ChatDb {
     await (delete(messages)..where((m) => m.id.equals(messageId))).go();
   }
 
+  /// Raw attachment JSON payloads for every stored message, used to decide
+  /// whether an attachment file is still referenced before deleting it
+  /// (branched conversations share attachment paths with their source).
+  Future<List<String>> allAttachmentPayloads() async {
+    final rows = await (select(messages)
+          ..where((m) => m.attachments.isNotNull()))
+        .get();
+    return [
+      for (final row in rows)
+        if ((row.attachments ?? '').trim().isNotEmpty) row.attachments!,
+    ];
+  }
+
   /// Full-text-ish search across all message bodies (chat history search).
   /// Uses LIKE for the scaffold; swap for an FTS5 virtual table if history
   /// grows large. An empty query matches nothing (never the whole history).

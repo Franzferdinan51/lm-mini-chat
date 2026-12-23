@@ -359,3 +359,16 @@ class AttachmentService {
     return 'application/octet-stream';
   }
 }
+
+/// Collects every local attachment path referenced by a list of stored
+/// attachment JSON payloads. Branched chats share paths with their source,
+/// so a file may only be deleted once no remaining message references it.
+Set<String> attachmentPathsFromPayloads(Iterable<String> payloads) {
+  final paths = <String>{};
+  for (final payload in payloads) {
+    for (final attachment in ChatAttachment.listFromJson(payload)) {
+      paths.add(attachment.path);
+    }
+  }
+  return paths;
+}

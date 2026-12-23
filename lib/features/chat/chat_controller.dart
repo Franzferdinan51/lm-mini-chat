@@ -340,9 +340,28 @@ class ChatController extends StateNotifier<ChatState> {
     if (id == null || state.incognito) return;
     try {
       await _ref.read(chatDbProvider).deleteMessage(id);
+      await _deleteUnreferencedAttachments(message.attachments);
     } catch (e) {
       if (mounted) {
-        state = state.copyWith(error: 'Could not delete the message: ' + e.toString());
+        state = state.copyWith(
+          error: 'Could not delete the message: $e',
+        );
+      }
+    }
+  }
+
+  /// Delete app-private copies only when no stored message still references
+  /// their path. Branched chats intentionally share attachment paths.
+  Future<void> _deleteUnreferencedAttachments(
+    Iterable<ChatAttachment> attachments,
+  ) async {
+    if (attachments.isEmpty) return;
+    final payloads = await _ref.read(chatDbProvider).allAttachmentPayloads();
+    final stillUsed = attachmentPathsFromPayloads(payloads);
+    final service = _ref.read(attachmentServiceProvider);
+    for (final attachment in attachments) {
+      if (!stillUsed.contains(attachment.path)) {
+        await service.deleteFile(attachment);
       }
     }
   }
@@ -908,7 +927,8 @@ class ChatController extends StateNotifier<ChatState> {
     final message = queued.first;
     removeQueuedMessage(id);
     if (state.isGenerating) stop();
-    await send(message.text, attachments: message.attachments);
+    final accepted = await send(message.text, attachments: message.attachments);
+    if (!accepted && mounted) _restoreQueuedMessage(message);
   }
 
   /// Fire the next queued message, if any (F7). Called when a generation
@@ -922,7 +942,19 @@ class ChatController extends StateNotifier<ChatState> {
     state = state.copyWith(
       queuedMessages: state.queuedMessages.skip(1).toList(),
     );
-    unawaited(send(next.text, attachments: next.attachments));
+    unawaited(() async {
+      final accepted = await send(next.text, attachments: next.attachments);
+      // A send can still be rejected (no active model, DB failure). Put the
+      // message back at the head instead of silently dropping the user's text.
+      if (!accepted && mounted) _restoreQueuedMessage(next);
+    }());
+  }
+
+  void _restoreQueuedMessage(QueuedMessage message) {
+    if (state.queuedMessages.any((q) => q.id == message.id)) return;
+    state = state.copyWith(
+      queuedMessages: [message, ...state.queuedMessages],
+    );
   }
 
   /// Regenerate the most recent assistant reply (optionally re-running web
@@ -2161,6 +2193,7 @@ Commands run on this device only.''';
                     params.copyWith(maxTokens: nextTokens),
                     1,
                     toolDepth: toolDepth,
+                    allowTools: allowTools,
                   ),
                 );
                 return;

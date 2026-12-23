@@ -122,6 +122,23 @@ void main() {
       final rows = await db.getMessages(s().conversationId!);
       expect(rows.map((r) => r.content), ['first']);
     });
+
+    test('restores a queued message when draining it is rejected', () async {
+      expect(await controller.send('first'), isTrue);
+      expect(await controller.send('second'), isTrue);
+      final fake =
+          container.read(serverModelsProvider.notifier) as FakeModelsController;
+      fake.setModelsForTest(const ServerModelsState());
+
+      engine.emitContent('first answer');
+      await engine.finish();
+      await pumpEventQueue(times: 60);
+
+      expect(s().isGenerating, isFalse);
+      expect(s().error, contains('No server model selected'));
+      expect(s().queuedMessages.map((q) => q.text), ['second']);
+      expect(engine.requests, hasLength(1));
+    });
   });
 
   group('streaming a reply', () {
@@ -932,6 +949,37 @@ void main() {
       await pumpEventQueue();
       expect(files.deletedPaths, contains(image.path));
     });
+
+    test('deleting a branched message keeps shared attachment files',
+        () async {
+      final files = _RecordingAttachmentService();
+      make(overrides: [
+        attachmentServiceProvider.overrideWithValue(files),
+      ]);
+      final image = attachment('shared.png');
+      expect(await controller.send('look', attachments: [image]), isTrue);
+      await pumpEventQueue(times: 40);
+      engine.emitContent('I see it.');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      final sourceId = s().conversationId!;
+
+      expect(await controller.branchFromMessage(0), isTrue);
+      await pumpEventQueue(times: 40);
+      final branchId = s().conversationId!;
+      expect(branchId, isNot(sourceId));
+
+      await controller.deleteMessage(s().messages.first);
+      await pumpEventQueue(times: 40);
+      // The source conversation still references the shared file.
+      expect(files.deletedPaths, isEmpty);
+
+      await controller.loadConversation(sourceId);
+      await pumpEventQueue(times: 40);
+      await controller.deleteMessage(s().messages.first);
+      await pumpEventQueue(times: 40);
+      expect(files.deletedPaths, contains(image.path));
+    });
   });
 
   group('assistant tools: GenUI and time', () {
@@ -1307,6 +1355,49 @@ void main() {
       expect(s().error, isNull);
       expect(s().messages.last.content, 'That expression was not valid.');
       expect(s().messages.last.toolCalls.single.failed, isTrue);
+    });
+
+    test('reasoning-only retry keeps the tool-permission gate closed',
+        () async {
+      await container.read(settingsProvider.notifier).setToolCallLimit(1);
+      expect(await controller.send('calculate'), isTrue);
+      engine.emitContent(
+        '```mcp\n{"name":"calculator","arguments":'
+        '{"expression":"1+1"}}\n```',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 30);
+
+      // Second tool call hits the limit and triggers the final, tool-free
+      // answer request.
+      engine.emitContent(
+        '```mcp\n{"name":"calculator","arguments":'
+        '{"expression":"2+2"}}\n```',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 30);
+      expect(engine.requests, hasLength(3));
+
+      // The final request produces reasoning only, triggering the automatic
+      // max-token retry. That retry must stay tool-free.
+      engine.emitReasoning('Still thinking');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      expect(engine.requests, hasLength(4));
+      expect(engine.requests.last.params.maxTokens,
+          greaterThan(engine.requests[2].params.maxTokens));
+
+      engine.emitContent(
+        '```mcp\n{"name":"calculator","arguments":'
+        '{"expression":"3+3"}}\n```',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      final state = s();
+      expect(state.isGenerating, isFalse);
+      expect(state.error, contains('kept trying to call tools'));
+      expect(state.messages.last.role, ChatRole.user);
     });
   });
 

@@ -91,6 +91,10 @@ class FakeModelsController extends ServerModelsController {
   int refreshCount = 0;
   bool loadAccepted = false;
 
+  /// Lets a test change the active model mid-conversation (e.g. to simulate
+  /// the model disappearing before a queued message drains).
+  void setModelsForTest(ServerModelsState next) => state = next;
+
   @override
   Future<void> refresh() async {
     refreshCount++;

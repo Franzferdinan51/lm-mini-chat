@@ -895,12 +895,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                     .regenerate()
                                 : null,
                             onEdit: message.role == ChatRole.user &&
-                                    message.id != null &&
+                                    (message.id != null || state.incognito) &&
                                     !state.isGenerating
                                 ? () => _editMessage(i, message)
                                 : null,
                             onRegenerateFrom: message.role == ChatRole.user &&
-                                    message.id != null &&
+                                    (message.id != null || state.incognito) &&
                                     !state.isGenerating
                                 ? () => ref
                                     .read(chatControllerProvider.notifier)
@@ -2673,12 +2673,58 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
   String _searchTerm = '';
   Future<List<Message>>? _results;
 
+  /// Active folder/tag filter key (`folder:<name>` or `tag:<name>`), or null.
+  String? _filter;
+
   /// F15: when true, searches rank saved messages by embedding
   /// similarity instead of literal keyword matches.
   bool _semantic = false;
 
   /// Why semantic search fell back to keyword results, when it did.
   String? _semanticNote;
+
+  static List<String> _tagsOf(Conversation c) => (c.tags ?? '')
+      .split(',')
+      .map((t) => t.trim())
+      .where((t) => t.isNotEmpty)
+      .toList(growable: false);
+
+  /// Distinct folders and tags present in the saved conversations, in the
+  /// order they appear in the history list.
+  static List<_HistoryFilter> _filtersFor(
+    List<Conversation> conversations,
+  ) {
+    final seen = <String>{};
+    final filters = <_HistoryFilter>[];
+    for (final c in conversations) {
+      final folder = (c.folder ?? '').trim();
+      if (folder.isNotEmpty && seen.add('folder:$folder')) {
+        filters.add(_HistoryFilter(
+          key: 'folder:$folder',
+          value: folder,
+          isTag: false,
+        ));
+      }
+    }
+    for (final c in conversations) {
+      for (final tag in _tagsOf(c)) {
+        if (seen.add('tag:$tag')) {
+          filters.add(_HistoryFilter(key: 'tag:$tag', value: tag, isTag: true));
+        }
+      }
+    }
+    return filters;
+  }
+
+  static bool _matchesFilter(Conversation c, _HistoryFilter filter) {
+    if (filter.isTag) return _tagsOf(c).contains(filter.value);
+    return (c.folder ?? '').trim() == filter.value;
+  }
+
+  void _setFilter(String? key) {
+    if (_filter == key) return;
+    setState(() => _filter = key);
+  }
 
   @override
   void dispose() {
@@ -2851,9 +2897,15 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
         .read(chatControllerProvider.notifier)
         .deleteConversation(c.id);
     if (!deleted) return;
+    // Branched chats share attachment files with their source; delete a file
+    // only when no remaining stored message references its path.
+    final stillUsed = attachmentPathsFromPayloads(
+      await ref.read(chatDbProvider).allAttachmentPayloads(),
+    );
     for (final message in messages) {
       final attachments = ChatAttachment.listFromJson(message.attachments);
       for (final attachment in attachments) {
+        if (stillUsed.contains(attachment.path)) continue;
         await ref.read(attachmentServiceProvider).deleteFile(attachment);
       }
     }
@@ -3088,11 +3140,79 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
                               'Send your first message and it will show up here.',
                         );
                       }
-                      return ListView.builder(
+                      final filters = _filtersFor(conversations);
+                      final activeFilter = filters
+                              .where((f) => f.key == _filter)
+                              .firstOrNull;
+                      final filtered = activeFilter == null
+                          ? conversations
+                          : conversations
+                              .where((c) => _matchesFilter(c, activeFilter))
+                              .toList(growable: false);
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (filters.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: [
+                                    ChoiceChip(
+                                      key: const ValueKey('history-filter-all'),
+                                      label: const Text('All'),
+                                      selected: activeFilter == null,
+                                      visualDensity: VisualDensity.compact,
+                                      materialTapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      onSelected: (_) => _setFilter(null),
+                                    ),
+                                    for (final filter in filters) ...[
+                                      const SizedBox(width: 8),
+                                      ChoiceChip(
+                                        key: ValueKey(
+                                          'history-filter-${filter.key}',
+                                        ),
+                                        label: Text(
+                                          filter.isTag
+                                              ? '#${filter.value}'
+                                              : filter.value,
+                                        ),
+                                        avatar: Icon(
+                                          filter.isTag
+                                              ? Icons.tag_rounded
+                                              : Icons.folder_rounded,
+                                          size: 15,
+                                        ),
+                                        selected: activeFilter?.key == filter.key,
+                                        visualDensity: VisualDensity.compact,
+                                        materialTapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        onSelected: (_) => _setFilter(
+                                          activeFilter?.key == filter.key
+                                              ? null
+                                              : filter.key,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          Expanded(
+                            child: filtered.isEmpty
+                                ? const _SheetEmpty(
+                                    icon: Icons.filter_alt_off_rounded,
+                                    title: 'No chats in this filter',
+                                    subtitle:
+                                        'Choose All to see every conversation.',
+                                  )
+                                : ListView.builder(
                         padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                        itemCount: conversations.length,
+                        itemCount: filtered.length,
                         itemBuilder: (context, i) {
-                          final c = conversations[i];
+                          final c = filtered[i];
                           final isActive = c.id == activeId;
                           return ListTile(
                             leading: Container(
@@ -3183,6 +3303,9 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
                             onTap: () => _openConversation(c.id),
                           );
                         },
+                                ),
+                          ),
+                        ],
                       );
                     },
                   ),
@@ -3191,6 +3314,18 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
       ),
     );
   }
+}
+
+class _HistoryFilter {
+  const _HistoryFilter({
+    required this.key,
+    required this.value,
+    required this.isTag,
+  });
+
+  final String key;
+  final String value;
+  final bool isTag;
 }
 
 class _SheetEmpty extends StatelessWidget {

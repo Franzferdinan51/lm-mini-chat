@@ -23,15 +23,15 @@ The app is a thin client — inference performance is the server's. Budgets cove
 
 ## Test suite structure
 
-The `test/` directory holds 353 unit and widget tests:
+The `test/` directory holds 446 unit and widget tests:
 
 - `test/services/` — `inference_engine_test.dart`, `model_service_test.dart`, `remote_engine_test.dart`, `prompt_library_test.dart`, `system_profiles_test.dart`, `mcp_tools_test.dart`
-- `test/data/` — `chat_db_test.dart`, including schema migration tests (v1 → v2)
+- `test/data/` — `chat_db_test.dart`, including schema migration tests (v1 → v3)
 - `test/state/` — `providers_test.dart` (model list refresh/filtering, loaded instances, unload)
 - `test/features/` — `chat_controller_test.dart` (controller) and widget tests for the chat, models, and settings screens
 - `test/theme/` — `app_theme_test.dart` (light/dark themes, AppBackdrop gradient)
 - `test/widgets/` — `genui_block_test.dart` (GenUI card renderer), `rich_message_test.dart` (GenUI fence splitting + markdown/GenUI rendering), `memory_sheet_test.dart` (persistent memory editor)
-- `test/services/` also covers tool-call parser shapes, saved prompt profiles, persistent memory (add/patch/remove, budgets, prompt injection, reload), and server discovery (loopback early exit, auth-required servers, private `/24` sweep, URL normalization)
+- `test/services/` also covers tool-call parser shapes, saved prompt profiles, persistent memory (add/patch/remove, budgets, prompt injection, reload), and server discovery (loopback + LAN sweep, auth-required servers, private `/24` sweep, URL normalization)
 - `test/features/onboarding_test.dart` covers the four-step setup wizard, manual URL entry, multi-result selection, skip, replay close, and a short landscape viewport; `settings_discovery_test.dart` covers the Settings discovery sheet and wizard replay
 - `test/state/` — `mcp_provider_test.dart`, `onboarding_flag_test.dart` (fresh-install flag, mid-wizard restart, existing-install migration, completion and load-race persistence)
 - `test/utils/` — `time_format_test.dart`

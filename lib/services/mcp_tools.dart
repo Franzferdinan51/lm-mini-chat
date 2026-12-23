@@ -54,6 +54,89 @@ String buildMcpToolsPrompt(List<McpTool> tools) {
   return buffer.toString().trim();
 }
 
+/// Removes textual tool-call markup from text that is about to be shown to
+/// the user (live streaming, stop, or a malformed/unparsed final reply).
+///
+/// Models sometimes emit native token syntax like
+/// `<|start|>assistant to=mcp<|message|>{...}` as part of their visible
+/// stream. While a reply is streaming (or when the user stops mid-call),
+/// that syntax must never fill the chat bubble. With [streaming] set, a
+/// trailing partial opener is also held back so a chunk boundary cannot
+/// flash `<|start` before the rest arrives.
+String stripToolCallMarkup(String content, {bool streaming = false}) {
+  if (content.isEmpty) return content;
+  var text = content;
+
+  // Complete fenced/tagged tool blocks anywhere in the text.
+  text = text.replaceAll(
+    RegExp(r'```mcp\s*[\s\S]*?```', caseSensitive: false),
+    '',
+  );
+  text = text.replaceAll(
+    RegExp(r'<tool_call>[\s\S]*?</tool_call>', caseSensitive: false),
+    '',
+  );
+  text = text.replaceAll(
+    RegExp(
+      r'<\|tool_call\|>[\s\S]*?(?:<\|/tool_call\|>|<\|tool_call_end\|>)',
+      caseSensitive: false,
+    ),
+    '',
+  );
+  text = text.replaceAll(
+    RegExp(r'<atem:function_calls>[\s\S]*?</atem:function_calls>',
+        caseSensitive: false),
+    '',
+  );
+
+  // Any dangling native/built-in opener (complete or still streaming) is
+  // dropped along with everything after it: it is protocol, not prose.
+  const openers = <String>[
+    '<|start|>assistant to=',
+    '<|start|>',
+    'assistant to=mcp<|message|>',
+    'assistant to=builtin<|message|>',
+    '<atem:function_calls>',
+    '<tool_call>',
+    '<|tool_call|>',
+    '```mcp',
+  ];
+  final lower = text.toLowerCase();
+  var cut = text.length;
+  for (final opener in openers) {
+    final idx = lower.indexOf(opener.toLowerCase());
+    if (idx >= 0 && idx < cut) cut = idx;
+  }
+  if (cut < text.length) {
+    text = text.substring(0, cut);
+  }
+
+  if (streaming) {
+    // Hold back a suffix that may be the first half of an opener.
+    final trimmed = text.trimRight();
+    for (final opener in openers) {
+      if (opener.isEmpty ||
+          (opener[0] != '<' && opener[0] != '`')) {
+        continue;
+      }
+      for (var len = opener.length - 1; len >= 2; len--) {
+        if (trimmed.length >= len &&
+            trimmed
+                .toLowerCase()
+                .endsWith(opener.substring(0, len).toLowerCase())) {
+          text = trimmed.substring(0, trimmed.length - len);
+          return text.trimRight();
+        }
+      }
+    }
+  }
+
+  return text
+      .replaceAll(RegExp(r'[ \t]+\n'), '\n')
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .trim();
+}
+
 /// Parses an MCP/built-in tool call in the forms local models emit:
 ///
 /// 1. The fenced block documented in the system prompt:

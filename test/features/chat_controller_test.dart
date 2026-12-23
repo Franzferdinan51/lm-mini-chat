@@ -488,6 +488,22 @@ void main() {
       expect(s().isGenerating, isFalse);
     });
 
+    test('loading a saved reply hides leaked tool markup', () async {
+      final cid = await db.insertConversation(title: 'old leak');
+      await db.insertMessage(conversationId: cid, role: 'user', content: 'q');
+      await db.insertMessage(
+        conversationId: cid,
+        role: 'assistant',
+        content: 'Forecast ready.'
+            '<|start|>assistant to=mcp<|message|>'
+            '{"server":"builtin","tool":"fetch","arguments":{}}',
+      );
+
+      await controller.loadConversation(cid);
+      expect(s().messages.last.content, 'Forecast ready.');
+      expect(s().messages.last.content.contains('<|'), isFalse);
+    });
+
     test('opening a conversation restores its stored model', () async {
       make(
         models: const ServerModelsState(
@@ -1092,11 +1108,15 @@ void main() {
       ]);
 
       expect(await controller.send('read https://example.com'), isTrue);
+      engine.emitContent('Let me check that page. ');
       engine.emitContent(
         '<|start|>assistant to=mcp<|message|>'
         '{"server":"builtin","tool":"fetch",'
         '"arguments":{"url":"https://example.com"}}',
       );
+      await pumpEventQueue(times: 10);
+      expect(s().messages.last.content, 'Let me check that page.');
+      expect(s().messages.last.content.contains('<|'), isFalse);
       await engine.finish();
       await pumpEventQueue(times: 40);
 
@@ -1114,6 +1134,23 @@ void main() {
       await engine.finish();
       await pumpEventQueue(times: 40);
       expect(s().messages.last.content, 'The page says hello.');
+    });
+
+    test('stopping while raw tool markup streams saves prose only', () async {
+      expect(await controller.send('what is the forecast?'), isTrue);
+      engine.emitContent('No active alerts right now. ');
+      engine.emitContent(
+        '<|start|>assistant to=mcp<|message|>'
+        '{"server":"builtin","tool":"fetch","arguments":'
+        '{"url":"https://api.weather.gov/gridpoints/ILN/44,69/forecast/hourly",'
+        '"max_chars":12000}}',
+      );
+      await pumpEventQueue(times: 10);
+      expect(s().messages.last.content, 'No active alerts right now.');
+      controller.stop();
+      expect(s().messages.last.content, 'No active alerts right now.');
+      expect(s().messages.last.content.contains('<|'), isFalse);
+      expect(s().messages.last.content.contains('max_chars'), isFalse);
     });
 
     test('tool-only markup is not persisted as the visible assistant reply',

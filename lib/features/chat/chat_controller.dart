@@ -687,10 +687,15 @@ class ChatController extends StateNotifier<ChatState> {
       final service = _ref.read(attachmentServiceProvider);
       final loadedMessages = <UiMessage>[];
       for (final r in rows) {
+        final role = ChatRoleWire.fromWire(r.role);
         loadedMessages.add(UiMessage(
           id: r.id,
-          role: ChatRoleWire.fromWire(r.role),
-          content: r.content,
+          role: role,
+          // Older builds could persist raw tool-call token markup after a
+          // stopped/malformed generation; hide it when reopening a chat.
+          content: role == ChatRole.assistant
+              ? stripToolCallMarkup(r.content)
+              : r.content,
           reasoning: r.reasoning ?? '',
           attachments: await service.resolveAttachments(
             ChatAttachment.listFromJson(r.attachments),
@@ -1913,8 +1918,14 @@ Commands run on this device only.''';
             }
             final messages = [...state.messages];
             if (messages.isNotEmpty && messages.last.isStreaming) {
+              // Never flash raw tool-call token markup while streaming; the
+              // call is parsed and hidden when the assistant turn ends.
+              final visibleContent = stripToolCallMarkup(
+                contentBuffer.toString(),
+                streaming: true,
+              );
               messages[messages.length - 1] = messages.last.copyWith(
-                content: contentBuffer.toString(),
+                content: visibleContent,
                 reasoning: reasoningBuffer.toString(),
                 promptTokens: _activeUsage?.promptTokens,
                 completionTokens: _activeUsage?.completionTokens,
@@ -1945,7 +1956,7 @@ Commands run on this device only.''';
             unawaited(_finishGeneration(
               op,
               cid,
-              contentBuffer.toString(),
+              stripToolCallMarkup(contentBuffer.toString()),
               reasoningBuffer.toString(),
               error:
                   e is InferenceException ? e.message : 'Generation failed: $e',
@@ -2257,7 +2268,12 @@ Commands run on this device only.''';
                 return;
               }
             }
-            unawaited(_finishGeneration(op, cid, content, reasoning));
+            unawaited(_finishGeneration(
+              op,
+              cid,
+              stripToolCallMarkup(content),
+              reasoning,
+            ));
           },
           cancelOnError: true,
         );
@@ -2555,7 +2571,7 @@ Commands run on this device only.''';
         messages.removeLast();
         partial = null;
       } else {
-        partial = messages.last.content;
+        partial = stripToolCallMarkup(messages.last.content);
         partialReasoning = messages.last.reasoning;
         partialToolCalls = List<McpToolTrace>.of(messages.last.toolCalls);
         if (partial.isEmpty && partialReasoning.isEmpty) {
@@ -2564,6 +2580,7 @@ Commands run on this device only.''';
           partial = null;
         } else {
           messages[messages.length - 1] = messages.last.copyWith(
+            content: partial,
             isStreaming: false,
             promptTokens: _activeUsage?.promptTokens,
             completionTokens: _activeUsage?.completionTokens,

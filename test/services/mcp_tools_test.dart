@@ -29,6 +29,47 @@ void main() {
     expect(call.arguments['q'], 'flutter');
   });
 
+  test('parses fetch call after a prose progress line', () {
+    final call = parseMcpToolCall(
+      'No active alerts right now. I\'ll pull tonight\'s hourly forecast to '
+      'check for storms, wind, or severe risk.'
+      '<|start|>assistant to=mcp<|message|>'
+      '{"server":"builtin","tool":"fetch","arguments":'
+      '{"url":"https://api.weather.gov/gridpoints/ILN/44,69/forecast/hourly",'
+      '"max_chars":12000}}',
+    );
+    expect(call, isNotNull);
+    expect(call!.serverId, 'builtin');
+    expect(call.toolName, 'fetch');
+    expect(call.arguments['max_chars'], 12000);
+  });
+
+  test('stripToolCallMarkup removes leaked native markup and keeps prose', () {
+    const raw = 'No active alerts right now. I\'ll pull tonight\'s hourly '
+        'forecast to check for storms, wind, or severe risk.'
+        '<|start|>assistant to=mcp<|message|>'
+        '{"server":"builtin","tool":"fetch","arguments":'
+        '{"url":"https://api.weather.gov/gridpoints/ILN/44,69/forecast/hourly",'
+        '"max_chars":12000}}';
+    final cleaned = stripToolCallMarkup(raw);
+    expect(
+      cleaned,
+      'No active alerts right now. I\'ll pull tonight\'s hourly forecast to '
+      'check for storms, wind, or severe risk.',
+    );
+    expect(cleaned.contains('<|'), isFalse);
+    expect(cleaned.contains('max_chars'), isFalse);
+  });
+
+  test('stripToolCallMarkup holds back a split opener while streaming', () {
+    expect(stripToolCallMarkup('Checking <|sta', streaming: true), 'Checking');
+    expect(
+      stripToolCallMarkup('Checking <|start|>assistant to=mcp<|me',
+          streaming: true),
+      'Checking',
+    );
+  });
+
   test('parses native assistant to=mcp tool-token syntax', () {
     final call = parseMcpToolCall(
       'Checking the Hub first. <|start|>assistant to=mcp<|message|>'

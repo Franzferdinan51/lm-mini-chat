@@ -119,15 +119,24 @@ void main() {
 
   group('F10 whole-history backup', () {
     test('export then import restores chats as new conversations', () async {
+      final created = DateTime(2026, 1, 2, 3, 4, 5);
+      final updated = DateTime(2026, 1, 2, 3, 5, 6);
+      final asked = DateTime(2026, 1, 2, 3, 4, 10);
+      final answered = DateTime(2026, 1, 2, 3, 4, 40);
       final cid = await db.insertConversation(
         title: 'Grow log',
         systemPrompt: 'be brief',
         paramsOverride: jsonEncode(
           const GenerationParams(temperature: 0.4).toJson(),
         ),
+        createdAt: created,
+        updatedAt: updated,
       );
       await db.insertMessage(
-          conversationId: cid, role: 'user', content: 'how are the plants');
+          conversationId: cid,
+          role: 'user',
+          content: 'how are the plants',
+          createdAt: asked);
       await db.insertMessage(
         conversationId: cid,
         role: 'assistant',
@@ -135,6 +144,7 @@ void main() {
         promptTokens: 9,
         completionTokens: 3,
         elapsedMs: 1200,
+        createdAt: answered,
       );
 
       final backup = await buildChatBackup(db);
@@ -154,8 +164,12 @@ void main() {
       expect(restored.length, 1);
       expect(restored.single.title, 'Grow log');
       expect(restored.single.systemPrompt, 'be brief');
+      expect(restored.single.createdAt, created);
+      expect(restored.single.updatedAt, updated);
       final messages = await other.getMessages(restored.single.id);
       expect(messages.map((m) => m.content), ['how are the plants', 'perky']);
+      expect(messages.first.createdAt, asked);
+      expect(messages.last.createdAt, answered);
       expect(messages.last.promptTokens, 9);
     });
 

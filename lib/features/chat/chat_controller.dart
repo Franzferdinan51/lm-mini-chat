@@ -33,6 +33,7 @@ class UiMessage {
     this.promptTokens,
     this.completionTokens,
     this.elapsedMs,
+    this.createdAt,
   });
 
   /// Database row id for persisted messages (null for the streaming
@@ -62,6 +63,11 @@ class UiMessage {
   /// Wall-clock time the generation took, in milliseconds (F1).
   final int? elapsedMs;
 
+  /// When this message was created. Null for the in-flight assistant
+  /// placeholder until it finishes and is stamped; stored rows always carry
+  /// their original timestamp, so it survives reopening and backup restore.
+  final DateTime? createdAt;
+
   /// Completion speed in tokens per second, when both real completion
   /// tokens and a positive elapsed time are known.
   double? get tokensPerSecond {
@@ -81,6 +87,7 @@ class UiMessage {
     int? promptTokens,
     int? completionTokens,
     int? elapsedMs,
+    DateTime? createdAt,
   }) =>
       UiMessage(
         id: id ?? this.id,
@@ -93,6 +100,7 @@ class UiMessage {
         promptTokens: promptTokens ?? this.promptTokens,
         completionTokens: completionTokens ?? this.completionTokens,
         elapsedMs: elapsedMs ?? this.elapsedMs,
+        createdAt: createdAt ?? this.createdAt,
       );
 }
 
@@ -398,6 +406,7 @@ class ChatController extends StateNotifier<ChatState> {
               promptTokens: m.promptTokens,
               completionTokens: m.completionTokens,
               elapsedMs: m.elapsedMs,
+              createdAt: m.createdAt,
             ),
         ],
       );
@@ -435,6 +444,7 @@ class ChatController extends StateNotifier<ChatState> {
           promptTokens: m.promptTokens,
           completionTokens: m.completionTokens,
           elapsedMs: m.elapsedMs,
+          createdAt: m.createdAt,
         );
       }
       final existingTags = (source?.tags ?? '')
@@ -544,13 +554,23 @@ class ChatController extends StateNotifier<ChatState> {
   /// Delete app-private copies of attachments that no longer belong to any
   /// visible message. Best effort: orphan cleanup must never break a chat.
   void _discardAttachmentsFor(Iterable<UiMessage> messages) {
+    _discardAttachmentList([
+      for (final message in messages) ...message.attachments,
+    ]);
+  }
+
+  void _discardQueuedAttachments(Iterable<QueuedMessage> queued) {
+    _discardAttachmentList([
+      for (final message in queued) ...message.attachments,
+    ]);
+  }
+
+  void _discardAttachmentList(Iterable<ChatAttachment> attachments) {
     final seen = <String>{};
     final service = _ref.read(attachmentServiceProvider);
-    for (final message in messages) {
-      for (final attachment in message.attachments) {
-        if (!seen.add(attachment.path)) continue;
-        unawaited(service.deleteFile(attachment));
-      }
+    for (final attachment in attachments) {
+      if (!seen.add(attachment.path)) continue;
+      unawaited(service.deleteFile(attachment));
     }
   }
 
@@ -608,6 +628,9 @@ class ChatController extends StateNotifier<ChatState> {
   /// first message is sent).
   void newConversation() {
     if (state.incognito) _discardAttachmentsFor(state.messages);
+    if (state.queuedMessages.isNotEmpty) {
+      _discardQueuedAttachments(state.queuedMessages);
+    }
     _abandonInFlight();
     state = ChatState(
       incognito: state.incognito,
@@ -620,6 +643,9 @@ class ChatController extends StateNotifier<ChatState> {
   void setIncognito(bool value) {
     if (state.isGenerating || state.incognito == value) return;
     if (state.incognito) _discardAttachmentsFor(state.messages);
+    if (state.queuedMessages.isNotEmpty) {
+      _discardQueuedAttachments(state.queuedMessages);
+    }
     _abandonInFlight();
     state = ChatState(
       incognito: value,
@@ -631,6 +657,7 @@ class ChatController extends StateNotifier<ChatState> {
   Future<void> loadConversation(int id, {bool clearPending = true}) async {
     final abandonedIncognito =
         state.incognito ? List<UiMessage>.of(state.messages) : null;
+    final abandonedQueued = List<QueuedMessage>.of(state.queuedMessages);
     _abandonInFlight(clearPending: clearPending);
     final op = _opId;
     try {
@@ -657,27 +684,36 @@ class ChatController extends StateNotifier<ChatState> {
           loadedOverride = null; // a corrupt override never blocks opening
         }
       }
+      final service = _ref.read(attachmentServiceProvider);
+      final loadedMessages = <UiMessage>[];
+      for (final r in rows) {
+        loadedMessages.add(UiMessage(
+          id: r.id,
+          role: ChatRoleWire.fromWire(r.role),
+          content: r.content,
+          reasoning: r.reasoning ?? '',
+          attachments: await service.resolveAttachments(
+            ChatAttachment.listFromJson(r.attachments),
+          ),
+          toolCalls: McpToolTrace.listFromJson(r.toolCalls),
+          promptTokens: r.promptTokens,
+          completionTokens: r.completionTokens,
+          elapsedMs: r.elapsedMs,
+          createdAt: r.createdAt,
+        ));
+      }
       state = ChatState(
         paramsOverride: loadedOverride,
         conversationId: id,
-        messages: rows
-            .map((r) => UiMessage(
-                  id: r.id,
-                  role: ChatRoleWire.fromWire(r.role),
-                  content: r.content,
-                  reasoning: r.reasoning ?? '',
-                  attachments: ChatAttachment.listFromJson(r.attachments),
-                  toolCalls: McpToolTrace.listFromJson(r.toolCalls),
-                  promptTokens: r.promptTokens,
-                  completionTokens: r.completionTokens,
-                  elapsedMs: r.elapsedMs,
-                ))
-            .toList(),
+        messages: loadedMessages,
         systemPrompt: conversation.systemPrompt ??
             _ref.read(systemProfilesProvider).active.prompt,
       );
       if (abandonedIncognito != null) {
         _discardAttachmentsFor(abandonedIncognito);
+      }
+      if (abandonedQueued.isNotEmpty) {
+        _discardQueuedAttachments(abandonedQueued);
       }
       // Each chat remembers the model it was created with; restore it when
       // opening the conversation if that model is still offered by the
@@ -711,7 +747,12 @@ class ChatController extends StateNotifier<ChatState> {
   /// no stale id is left behind.
   Future<bool> deleteConversation(int id) async {
     final wasCurrent = state.conversationId == id;
-    if (wasCurrent) _abandonInFlight();
+    if (wasCurrent) {
+      _abandonInFlight();
+      if (state.queuedMessages.isNotEmpty) {
+        _discardQueuedAttachments(state.queuedMessages);
+      }
+    }
     try {
       await _ref.read(chatDbProvider).deleteConversation(id);
       if (mounted && wasCurrent) {
@@ -852,6 +893,7 @@ class ChatController extends StateNotifier<ChatState> {
       role: ChatRole.user,
       content: text,
       attachments: attachments,
+      createdAt: DateTime.now(),
     );
     state = state.copyWith(
       conversationId: cid,
@@ -894,9 +936,16 @@ class ChatController extends StateNotifier<ChatState> {
     return true;
   }
 
-  /// Remove a queued message without sending it (F7).
-  void removeQueuedMessage(int id) {
-    if (!state.queuedMessages.any((q) => q.id == id)) return;
+  /// Remove a queued message without sending it (F7). Its app-private
+  /// attachment copies are deleted by default; callers that keep the
+  /// attachments (editing the queue item back into the composer) pass
+  /// [deleteAttachments] false.
+  void removeQueuedMessage(int id, {bool deleteAttachments = true}) {
+    final target = state.queuedMessages.where((q) => q.id == id).toList();
+    if (target.isEmpty) return;
+    if (deleteAttachments) {
+      _discardAttachmentList(target.first.attachments);
+    }
     state = state.copyWith(
       queuedMessages:
           state.queuedMessages.where((q) => q.id != id).toList(),
@@ -925,7 +974,7 @@ class ChatController extends StateNotifier<ChatState> {
     final queued = state.queuedMessages.where((q) => q.id == id).toList();
     if (queued.isEmpty) return;
     final message = queued.first;
-    removeQueuedMessage(id);
+    removeQueuedMessage(id, deleteAttachments: false);
     if (state.isGenerating) stop();
     final accepted = await send(message.text, attachments: message.attachments);
     if (!accepted && mounted) _restoreQueuedMessage(message);
@@ -1105,6 +1154,7 @@ class ChatController extends StateNotifier<ChatState> {
           reasoning: last.reasoning,
           isStreaming: true,
           toolCalls: last.toolCalls,
+          createdAt: last.createdAt,
         ),
       ],
     );
@@ -1548,11 +1598,13 @@ Commands run on this device only.''';
           id: userMessageId,
           role: ChatRole.user,
           content: command,
+          createdAt: DateTime.now(),
         ),
         UiMessage(
           id: replyId,
           role: ChatRole.assistant,
           content: reply,
+          createdAt: DateTime.now(),
         ),
       ],
     );
@@ -1953,6 +2005,7 @@ Commands run on this device only.''';
                       content: '',
                       isStreaming: true,
                       toolCalls: List.of(toolTraces),
+                      createdAt: reset.last.createdAt,
                     );
                     state = state.copyWith(messages: reset);
                   }
@@ -1985,6 +2038,7 @@ Commands run on this device only.''';
                       content: '',
                       isStreaming: true,
                       toolCalls: List.of(toolTraces),
+                      createdAt: reset.last.createdAt,
                     );
                     state = state.copyWith(messages: reset);
                   }
@@ -2048,6 +2102,7 @@ Commands run on this device only.''';
                       content: '',
                       isStreaming: true,
                       toolCalls: List.of(toolTraces),
+                      createdAt: reset.last.createdAt,
                     );
                     state = state.copyWith(messages: reset);
                   }
@@ -2116,6 +2171,7 @@ Commands run on this device only.''';
                       content: '',
                       isStreaming: true,
                       toolCalls: List.of(toolTraces),
+                      createdAt: reset.last.createdAt,
                     );
                     state = state.copyWith(messages: reset);
                   }
@@ -2158,6 +2214,7 @@ Commands run on this device only.''';
                       content: '',
                       isStreaming: true,
                       toolCalls: List.of(toolTraces),
+                      createdAt: reset.last.createdAt,
                     );
                     state = state.copyWith(messages: reset);
                   }
@@ -2185,6 +2242,7 @@ Commands run on this device only.''';
                     content: '',
                     isStreaming: true,
                     toolCalls: List.of(toolTraces),
+                    createdAt: messages.last.createdAt,
                   );
                   state = state.copyWith(messages: messages);
                 }
@@ -2419,6 +2477,7 @@ Commands run on this device only.''';
           promptTokens: usage?.promptTokens,
           completionTokens: usage?.completionTokens,
           elapsedMs: elapsedMs,
+          createdAt: DateTime.now(),
         );
       }
     }
@@ -2509,6 +2568,7 @@ Commands run on this device only.''';
             promptTokens: _activeUsage?.promptTokens,
             completionTokens: _activeUsage?.completionTokens,
             elapsedMs: _activeElapsedMs(),
+            createdAt: DateTime.now(),
           );
         }
       }

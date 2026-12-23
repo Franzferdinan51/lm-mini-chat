@@ -239,6 +239,8 @@ Future<int> importChatBackup(ChatDb db, ChatBackup backup) async {
       systemPrompt: conversation.systemPrompt,
       modelId: conversation.modelId,
       paramsOverride: conversation.paramsOverride,
+      createdAt: conversation.createdAt,
+      updatedAt: conversation.updatedAt,
     );
     if (conversation.pinned) {
       await db.setConversationPinned(id, true);
@@ -267,6 +269,7 @@ Future<int> importChatBackup(ChatDb db, ChatBackup backup) async {
         promptTokens: message.promptTokens,
         completionTokens: message.completionTokens,
         elapsedMs: message.elapsedMs,
+        createdAt: message.createdAt,
       );
     }
     imported++;

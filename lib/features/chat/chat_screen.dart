@@ -940,13 +940,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       .sendQueuedNow(id),
                   onEdit: (queued) {
                     // Load the text back into the composer for editing and
-                    // drop it from the queue (F7).
+                    // drop it from the queue (F7). Hand any queued attachments
+                    // back to the composer too, without deleting their files.
                     _composer.text = queued.text;
                     _composer.selection = TextSelection.collapsed(
                         offset: queued.text.length);
+                    if (queued.attachments.isNotEmpty) {
+                      setState(() {
+                        for (final attachment in queued.attachments) {
+                          if (!_attachments.any(
+                              (a) => a.path == attachment.path)) {
+                            _attachments.add(attachment);
+                          }
+                        }
+                      });
+                    }
                     ref
                         .read(chatControllerProvider.notifier)
-                        .removeQueuedMessage(queued.id);
+                        .removeQueuedMessage(queued.id,
+                            deleteAttachments: false);
                   },
                 ),
               if (state.followUpSuggestions.isNotEmpty)
@@ -1843,8 +1855,11 @@ int _estimateTokens(String text) {
 /// numbers when the server sent usage, otherwise the character estimate.
 String _statsLabel(UiMessage message) {
   final completion = message.completionTokens;
+  final created = message.createdAt;
+  final time = created == null ? null : formatMessageTime(created);
   if (completion == null) {
-    return '~${_estimateTokens(message.content)} tokens';
+    final estimate = '~${_estimateTokens(message.content)} tokens';
+    return time == null ? estimate : '$estimate · $time';
   }
   final parts = <String>['$completion tokens'];
   final prompt = message.promptTokens;
@@ -1855,6 +1870,7 @@ String _statsLabel(UiMessage message) {
   if (ms != null && ms >= 1000) {
     parts.add('${(ms / 1000).toStringAsFixed(1)}s');
   }
+  if (time != null) parts.add(time);
   return parts.join(' · ');
 }
 
@@ -2034,6 +2050,16 @@ class _UserBubble extends StatelessWidget {
                               height: 1.4,
                             ),
                           ),
+                        if (message.createdAt != null) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            formatMessageTime(message.createdAt!),
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontSize: 10,
+                              color: scheme.onPrimary.withValues(alpha: 0.74),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -2204,14 +2230,20 @@ class _AssistantBubble extends StatelessWidget {
                             onPressed: onDelete!,
                           ),
                         const SizedBox(width: 4),
-                        Text(
-                          _statsLabel(message),
-                          style:
-                              Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant,
-                                  ),
+                        Flexible(
+                          child: Text(
+                            _statsLabel(message),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelSmall
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                          ),
                         ),
                       ],
                     ),
@@ -2779,14 +2811,16 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
         return await db.searchMessages(query);
       }
       // Corpus: every saved message, chunked. Capped so a huge history
-      // cannot turn one search into hundreds of embedding calls.
+      // cannot turn one search into hundreds of embedding calls. Walk the
+      // newest conversations and newest messages first so the cap keeps
+      // recent history searchable instead of freezing in the oldest chats.
       final embedded = <EmbeddedText>[];
       final byKey = <String, Message>{};
-      final conversations = await db.getAllConversations();
+      final conversations = await db.getAllConversationsNewestFirst();
       var capped = false;
       outer:
       for (final conversation in conversations) {
-        final rows = await db.getMessages(conversation.id);
+        final rows = (await db.getMessages(conversation.id)).reversed;
         for (final row in rows) {
           if (row.content.trim().isEmpty) continue;
           final chunks =
@@ -2841,7 +2875,7 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
       }
       if (mounted && capped) {
         setState(() => _semanticNote =
-            'Semantic index capped at the first 400 chunks of history.');
+            'Semantic index capped at the newest 400 chunks of history.');
       }
       return results;
     } catch (e) {

@@ -214,6 +214,44 @@ void main() {
     });
   });
 
+  group('resolveAttachment', () {
+    test('re-points moved image and video frames by basename', () async {
+      final dir = Directory(p.join(tempDir.path, 'attachments'))
+        ..createSync(recursive: true);
+      final img = File(p.join(dir.path, 'pic.jpg'))..writeAsBytesSync([1]);
+      final frame = File(p.join(dir.path, 'frame0.jpg'))
+        ..writeAsBytesSync([2]);
+      final moved = ChatAttachment(
+        path: '/old/container/Documents/attachments/pic.jpg',
+        kind: AttachmentKind.video,
+        mimeType: 'video/mp4',
+        name: 'clip.mp4',
+        thumbnailPath: '/old/container/Documents/attachments/frame0.jpg',
+        framePaths: const ['/old/container/Documents/attachments/frame0.jpg'],
+      );
+      final resolved = await service(_FakePicker()).resolveAttachment(moved);
+      expect(resolved.path, img.path);
+      expect(resolved.thumbnailPath, frame.path);
+      expect(resolved.framePaths, [frame.path]);
+
+      final existing = await service(_FakePicker())
+          .resolveAttachment(resolved);
+      expect(identical(existing, resolved), isTrue);
+    });
+
+    test('leaves truly missing files unchanged', () async {
+      const missing = ChatAttachment(
+        path: '/old/container/Documents/attachments/gone.jpg',
+        kind: AttachmentKind.image,
+        mimeType: 'image/jpeg',
+        name: 'gone.jpg',
+      );
+      final resolved =
+          await service(_FakePicker()).resolveAttachment(missing);
+      expect(identical(resolved, missing), isTrue);
+    });
+  });
+
   group('ChatAttachment serialisation', () {
     test('round-trips through JSON list encoding', () {
       final list = [

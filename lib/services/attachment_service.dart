@@ -302,6 +302,68 @@ class AttachmentService {
     return dir;
   }
 
+  /// Re-point an attachment whose stored absolute path no longer exists
+  /// (for example an iOS data container UUID that changed after a backup
+  /// restore or reinstall). Attachments always live directly under
+  /// `<documents>/attachments/`, so relocating by basename is safe; paths
+  /// that are still present are left untouched. Also re-points video
+  /// thumbnail/frame paths the same way.
+  Future<ChatAttachment> resolveAttachment(ChatAttachment attachment) async {
+    final Directory dir;
+    try {
+      dir = await _attachmentsDirectory();
+    } catch (_) {
+      // No documents directory available (e.g. platform channel absent in a
+      // unit test or during very early startup): leave the paths untouched.
+      return attachment;
+    }
+    final resolved = <String, String>{};
+    Future<String> fix(String path) async {
+      if (resolved.containsKey(path)) return resolved[path]!;
+      String next = path;
+      if (!await File(path).exists()) {
+        final candidate = p.join(dir.path, p.basename(path));
+        if (await File(candidate).exists()) next = candidate;
+      }
+      resolved[path] = next;
+      return next;
+    }
+
+    final path = await fix(attachment.path);
+    final thumb = attachment.thumbnailPath == null
+        ? null
+        : await fix(attachment.thumbnailPath!);
+    final frames = <String>[
+      for (final frame in attachment.framePaths) await fix(frame),
+    ];
+    if (path == attachment.path &&
+        thumb == attachment.thumbnailPath &&
+        _sameStrings(frames, attachment.framePaths)) {
+      return attachment;
+    }
+    return ChatAttachment(
+      path: path,
+      kind: attachment.kind,
+      mimeType: attachment.mimeType,
+      name: attachment.name,
+      thumbnailPath: thumb,
+      framePaths: frames,
+    );
+  }
+
+  Future<List<ChatAttachment>> resolveAttachments(
+    List<ChatAttachment> attachments,
+  ) async =>
+      [for (final attachment in attachments) await resolveAttachment(attachment)];
+
+  static bool _sameStrings(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
   /// Remove a stored attachment from disk (best-effort).
   Future<void> deleteFile(ChatAttachment attachment) async {
     try {

@@ -166,6 +166,18 @@ class ChatDb extends _$ChatDb {
         .get();
   }
 
+  /// Every conversation, most recently updated first — used to build the
+  /// bounded semantic-search index from the newest chats and messages
+  /// instead of letting old history consume the whole embedding budget.
+  Future<List<Conversation>> getAllConversationsNewestFirst() {
+    return (select(conversations)
+          ..orderBy([
+            (t) => OrderingTerm.desc(t.updatedAt),
+            (t) => OrderingTerm.desc(t.id),
+          ]))
+        .get();
+  }
+
   Future<void> setConversationSystemPrompt(int id, String? systemPrompt) {
     return (update(conversations)..where((t) => t.id.equals(id))).write(
       ConversationsCompanion(systemPrompt: Value(systemPrompt)),
@@ -177,6 +189,8 @@ class ChatDb extends _$ChatDb {
     String? systemPrompt,
     String? modelId,
     String? paramsOverride,
+    DateTime? createdAt,
+    DateTime? updatedAt,
   }) {
     final now = DateTime.now();
     return into(conversations).insert(
@@ -185,8 +199,8 @@ class ChatDb extends _$ChatDb {
         systemPrompt: Value(systemPrompt),
         modelId: Value(modelId),
         paramsOverride: Value(paramsOverride),
-        createdAt: now,
-        updatedAt: now,
+        createdAt: createdAt ?? now,
+        updatedAt: updatedAt ?? createdAt ?? now,
       ),
     );
   }
@@ -236,6 +250,7 @@ class ChatDb extends _$ChatDb {
     int? promptTokens,
     int? completionTokens,
     int? elapsedMs,
+    DateTime? createdAt,
   }) {
     return into(messages).insert(
       MessagesCompanion.insert(
@@ -248,7 +263,7 @@ class ChatDb extends _$ChatDb {
         promptTokens: Value(promptTokens),
         completionTokens: Value(completionTokens),
         elapsedMs: Value(elapsedMs),
-        createdAt: DateTime.now(),
+        createdAt: createdAt ?? DateTime.now(),
       ),
     );
   }

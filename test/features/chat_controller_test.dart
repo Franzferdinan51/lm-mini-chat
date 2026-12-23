@@ -980,6 +980,52 @@ void main() {
       await pumpEventQueue(times: 40);
       expect(files.deletedPaths, contains(image.path));
     });
+
+    test('removing a queued message deletes its attachment files', () async {
+      final files = _RecordingAttachmentService();
+      make(overrides: [
+        attachmentServiceProvider.overrideWithValue(files),
+      ]);
+      expect(await controller.send('first'), isTrue);
+      final image = attachment('queued.png');
+      expect(await controller.send('queued', attachments: [image]), isTrue);
+      final queued = s().queuedMessages.single;
+      controller.removeQueuedMessage(queued.id);
+      await pumpEventQueue(times: 40);
+      expect(files.deletedPaths, contains(image.path));
+      expect(s().queuedMessages, isEmpty);
+    });
+
+    test('sendQueuedNow keeps attachments for the sent message', () async {
+      final files = _RecordingAttachmentService();
+      make(overrides: [
+        attachmentServiceProvider.overrideWithValue(files),
+      ]);
+      expect(await controller.send('first'), isTrue);
+      final image = attachment('queued.png');
+      expect(await controller.send('queued', attachments: [image]), isTrue);
+      final queued = s().queuedMessages.single;
+      await controller.sendQueuedNow(queued.id);
+      await pumpEventQueue(times: 40);
+      expect(files.deletedPaths, isNot(contains(image.path)));
+      expect(s().queuedMessages, isEmpty);
+      expect(
+        s()
+            .messages
+            .lastWhere((m) => m.role == ChatRole.user)
+            .attachments
+            .single
+            .path,
+        image.path,
+      );
+      expect(s().messages.last.createdAt, isNull); // streaming placeholder
+      expect(
+        s().messages.lastWhere((m) => m.role == ChatRole.user).createdAt,
+        isNotNull,
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+    });
   });
 
   group('assistant tools: GenUI and time', () {

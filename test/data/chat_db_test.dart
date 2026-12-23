@@ -344,4 +344,31 @@ void main() {
       expect((await db.watchConversations().first).first.id, b);
     });
   });
+
+  group('Timeline helpers', () {
+    test('newest-first index order ignores pinned chats and old history',
+        () async {
+      final old = await db.insertConversation(
+        title: 'Old',
+        createdAt: DateTime(2026, 1, 1),
+        updatedAt: DateTime(2026, 1, 1),
+      );
+      final middle = await db.insertConversation(
+        title: 'Middle',
+        createdAt: DateTime(2026, 2, 1),
+        updatedAt: DateTime(2026, 2, 1),
+      );
+      final recent = await db.insertConversation(
+        title: 'Recent',
+        createdAt: DateTime(2026, 3, 1),
+        updatedAt: DateTime(2026, 3, 1),
+      );
+      await db.setConversationPinned(old, true);
+
+      final newestFirst = await db.getAllConversationsNewestFirst();
+      expect(newestFirst.map((c) => c.id), [recent, middle, old]);
+      final exportOrder = await db.getAllConversations();
+      expect(exportOrder.map((c) => c.id), [old, middle, recent]);
+    });
+  });
 }

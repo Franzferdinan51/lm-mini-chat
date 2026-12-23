@@ -31,4 +31,13 @@ void main() {
     final lastYear = DateTime(2025, 3, 4, 9, 0);
     expect(formatRelativeTime(lastYear, now: now), 'Mar 4, 2025');
   });
+
+  test('message timestamps show clock today and a date when older', () {
+    expect(formatMessageTime(DateTime(2026, 12, 20, 9, 5), now: now),
+        '9:05 AM');
+    expect(formatMessageTime(DateTime(2026, 3, 4, 14, 7), now: now),
+        'Mar 4, 2:07 PM');
+    expect(formatMessageTime(DateTime(2025, 3, 4, 14, 7), now: now),
+        'Mar 4, 2025, 2:07 PM');
+  });
 }

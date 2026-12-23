@@ -178,7 +178,12 @@ class EmbeddingService {
         'The embedding request failed (HTTP ${response.statusCode}).',
       );
     }
-    final decoded = jsonDecode(response.body);
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(response.body);
+    } on FormatException {
+      throw const InferenceException('The server sent an unreadable embedding reply.');
+    }
     final data = decoded is Map ? decoded['data'] : null;
     if (data is! List) {
       throw const InferenceException('The server sent an unreadable embedding reply.');
@@ -189,6 +194,7 @@ class EmbeddingService {
       if (entry is! Map) continue;
       final rawIndex = entry['index'];
       final index = rawIndex is num ? rawIndex.toInt() : i;
+      if (index < 0 || index >= inputs.length) continue;
       final vector = entry['embedding'];
       if (vector is List) {
         byIndex[index] = [

@@ -166,5 +166,42 @@ void main() {
         throwsA(isA<InferenceException>()),
       );
     });
+
+    test('malformed JSON and out-of-range indices fail safely', () async {
+      final malformed = EmbeddingService(
+        client: StubHttpClient(
+          (request) async => streamedResponse(
+            [utf8.encode('not json')],
+            headers: const {'content-type': 'application/json'},
+          ),
+        ),
+      );
+      await expectLater(
+        malformed.embed(
+          baseUrl: 'http://host:1234/v1',
+          model: 'm',
+          inputs: ['x'],
+        ),
+        throwsA(isA<InferenceException>()),
+      );
+
+      final badIndex = EmbeddingService(
+        client: StubHttpClient((request) async {
+          return jsonResponse({
+            'data': [
+              {'index': 5, 'embedding': [1.0]},
+            ],
+          });
+        }),
+      );
+      await expectLater(
+        badIndex.embed(
+          baseUrl: 'http://host:1234/v1',
+          model: 'm',
+          inputs: ['x'],
+        ),
+        throwsA(isA<InferenceException>()),
+      );
+    });
   });
 }

@@ -92,14 +92,16 @@ class ServerDiscoveryService {
     final results = <DiscoveredServer>[];
     final seen = <String>{};
 
-    // 1. Local / emulator candidates first (fast and deterministic).
-    final locals = await Future.wait(
-      loopbackCandidates.map(
-        (c) => _probe(c.baseUrl, c.source, apiKey),
-      ),
-    );
-    for (final hit in locals) {
-      if (hit != null && seen.add(hit.baseUrl)) results.add(hit);
+    // 1. Local / emulator candidates first (fast and deterministic). Probe
+    // them in order and stop at the first hit: 127.0.0.1 and localhost are
+    // the same local server, so showing both just duplicates the row.
+    for (final candidate in loopbackCandidates) {
+      if (isCancelled?.call() ?? false) return results;
+      final hit = await _probe(candidate.baseUrl, candidate.source, apiKey);
+      if (hit != null) {
+        if (seen.add(hit.baseUrl)) results.add(hit);
+        break;
+      }
     }
     if (isCancelled?.call() ?? false) {
       return results;

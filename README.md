@@ -34,6 +34,8 @@ Privacy-first mobile chat client for **LM Studio**. Connects to your LM Studio s
 - **Built-in tools (shown as tool calls)**: the model can call `web_search` (when a search provider is configured), `fetch` (read a public URL), `current_time`, `calculator`, `search_chat_history`, and `memory` (when persistent memory is on). They use the same approval prompt, per-tool switch, and collapsible “Tool used” card as MCP connectors. Web search is now model-invoked by default; turn off “Call web_search as a tool” in Settings → Web search to restore automatic pre-search
 - **Resilient MCP tool-call parsing**: tool calls are recognized as fenced ```mcp/```json/```tool blocks (server/tool, name/arguments, top-level arguments), native `<|start|>assistant to=mcp|builtin|functions` tokens, named-tool forms, `<tool_call>`/`<|tool_call|>` tags, and `<atem:function_calls>` XML emitted by models like Muse Glimmer, with balanced-brace JSON parsing and XML parameter decoding; tool failures are fed back to the model so it can explain or recover, and repeated identical calls are stopped
 - **Recent chats on the home screen**: the 5 most recent conversations are listed with one-tap reopen (plus the full History & search sheet)
+- **Per-chat composer drafts**: unsent text follows each conversation while you switch chats or start a new one, and is cleared once a message is accepted
+- **Explainable server discovery**: loopback and LAN results are de-duplicated, and a local server no longer hides the LM Studio instance on your Wi-Fi network
 - **Custom app icon**: a midnight aurora icon with a glowing chat bubble and sparkle (adaptive Android + iOS icon set)
 - **Per-chat model memory**: reopening a conversation restores the model it was using when that model is still offered by the server
 - **Rename a conversation** or **copy it as Markdown** from the History sheet
@@ -143,7 +145,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full breakdown.
 ## Known MVP limitations
 
 - Reasoning models: reasoning-content deltas are surfaced in a collapsible "Thinking" view above the reply (live while streaming, collapsed once content starts). Reasoning is stored with the message but is not sent back to the server in later turns.
-- One saved endpoint for now; multiple endpoints are on the Should list.
+- Semantic search needs an embedding model exposed by your server; without one the History search falls back to keyword matching.
+- Voice dictation and read-aloud use the phone's platform speech and TTS services, so availability and voices vary by device.
 
 ## Development
 

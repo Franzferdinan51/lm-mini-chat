@@ -38,6 +38,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   final _systemPrompt = TextEditingController();
   final _scroll = ScrollController();
 
+  /// Unsent composer text per conversation for this session, so switching
+  /// chats (or starting a new one) never drops what the user typed.
+  final Map<String, String> _drafts = {};
+  String _draftKey = 'new';
+  bool _sending = false;
+
+  String _draftKeyFor(int? conversationId, bool incognito) =>
+      conversationId == null
+          ? (incognito ? 'new-incognito' : 'new')
+          : 'chat-$conversationId';
+
+  void _saveCurrentDraft() {
+    final text = _composer.text;
+    if (text.isEmpty) {
+      _drafts.remove(_draftKey);
+    } else {
+      _drafts[_draftKey] = text;
+    }
+  }
+
+  void _setComposerText(String text) {
+    if (_composer.text == text) return;
+    _composer.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
   /// Attachments staged for the next outgoing message.
   final List<ChatAttachment> _attachments = [];
 
@@ -115,6 +143,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     WidgetsBinding.instance.addObserver(this);
     _scroll.addListener(_onScroll);
     _systemPrompt.text = ref.read(chatControllerProvider).systemPrompt;
+    final initialChat = ref.read(chatControllerProvider);
+    _draftKey = _draftKeyFor(initialChat.conversationId, initialChat.incognito);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ref.read(chatControllerProvider.notifier).toolApprovalHandler =
@@ -291,14 +321,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         );
       });
     }
+    _sending = true;
     final accepted = await ref
         .read(chatControllerProvider.notifier)
         .send(outgoing, attachments: staged);
+    _sending = false;
     if (!mounted) return;
     if (accepted) {
       // Only clear the draft once accepted, and only if the user has not
       // already typed/changed something new in the meantime.
-      if (_composer.text == text) _composer.clear();
+      if (_composer.text == text) {
+        _composer.clear();
+        _drafts.remove(_draftKey);
+      }
     } else if (staged.isNotEmpty || pendingDoc != null) {
       // Send was rejected (e.g. no model selected): put the picks back so
       // the user can retry without re-picking them.
@@ -561,6 +596,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   void _startNewChat() {
     _clearStagedAttachments();
+    final chat = ref.read(chatControllerProvider);
+    if (chat.conversationId == null) {
+      // Already in an unsaved chat: tapping New chat starts it blank.
+      _drafts.remove(_draftKeyFor(null, chat.incognito));
+      _setComposerText('');
+    }
     ref.read(chatControllerProvider.notifier).newConversation();
     _systemPrompt.text = ref.read(chatControllerProvider).systemPrompt;
   }
@@ -606,9 +647,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       },
     );
     ref.listen(
-      chatControllerProvider.select((s) => s.conversationId),
+      chatControllerProvider.select(
+        (s) => (s.conversationId, s.incognito),
+      ),
       (previous, next) {
-        if (previous != next) _clearStagedAttachments();
+        if (previous == null || previous == next) return;
+        _clearStagedAttachments();
+        final nextKey = _draftKeyFor(next.$1, next.$2);
+        // A send from a brand-new chat turns the temporary chat into a
+        // saved conversation: the text on screen is the outgoing message,
+        // not a draft to restore later.
+        final createdBySend =
+            _sending && previous.$1 == null && next.$1 != null;
+        if (createdBySend) {
+          _drafts.remove(_draftKey);
+        } else {
+          _saveCurrentDraft();
+          _setComposerText(_drafts[nextKey] ?? '');
+        }
+        _draftKey = nextKey;
       },
     );
 

@@ -595,6 +595,69 @@ void main() {
     });
   });
 
+  group('composer drafts', () {
+    testWidgets('keeps a separate unsent draft per conversation',
+        (tester) async {
+      final db = memoryDb();
+      final cid = await db.insertConversation(title: 'Saved chat');
+      await db.insertMessage(
+        conversationId: cid,
+        role: 'user',
+        content: 'first question',
+      );
+      await pumpChatScreen(tester, db: db);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'new chat draft');
+      await tester.pump();
+
+      await tester.tap(find.byTooltip('History & search'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Saved chat').last);
+      await tester.pumpAndSettle();
+      var field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, isEmpty);
+
+      await tester.enterText(find.byType(TextField), 'saved chat draft');
+      await tester.pump();
+
+      await tester.tap(find.byTooltip('New chat'));
+      await tester.pumpAndSettle();
+      field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, 'new chat draft');
+
+      // New chat again on the blank unsaved chat starts it empty.
+      await tester.tap(find.byTooltip('New chat'));
+      await tester.pumpAndSettle();
+      field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, isEmpty);
+
+      await tester.tap(find.byTooltip('History & search'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Saved chat').last);
+      await tester.pumpAndSettle();
+      field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, 'saved chat draft');
+    });
+
+    testWidgets('sending from a new chat does not resurrect the sent text',
+        (tester) async {
+      final engine = FakeEngine();
+      await pumpChatScreen(tester, engine: engine);
+      await tester.enterText(find.byType(TextField), 'Hello there');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await settle(tester);
+      await engine.finish();
+      await settle(tester);
+
+      await tester.tap(find.byTooltip('New chat'));
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, isEmpty);
+    });
+  });
+
   group('new chat', () {
     testWidgets('clears the current conversation', (tester) async {
       final engine = FakeEngine();

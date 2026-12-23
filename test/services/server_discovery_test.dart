@@ -63,6 +63,7 @@ void main() {
 
     final results = await discovery.discover();
     expect(lanCalled, isTrue);
+    // 127.0.0.1 wins over localhost, so the local server appears once.
     expect(results, hasLength(2));
     final server = results.first;
     expect(server.baseUrl, 'http://127.0.0.1:1234/v1');

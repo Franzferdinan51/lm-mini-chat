@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -23,6 +24,16 @@ const int maxNotebookSearchResults = 50;
 
 final _datePattern = RegExp(r'^\d{4}-\d{2}-\d{2}$');
 final _slugPattern = RegExp(r'^[a-z0-9][a-z0-9-]*$');
+final _reminderDuePattern = RegExp(
+  r'\s+@(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})\b',
+);
+final _reminderChecklistPattern = RegExp(r'^\s*-\s*\[([ xX])\]\s+(.*)$');
+final _reminderPrefixPattern = RegExp(r'^(\s*-\s*\[[ xX]\]\s+)');
+final _reminderLabelPattern = RegExp(
+  r'\s+\(due:\s*([^)]*)\)\s*$',
+  caseSensitive: false,
+);
+const int maxReminderSnoozeMinutes = 10080;
 
 String notebookDateString(DateTime date) {
   final year = date.year.toString().padLeft(4, '0');
@@ -130,6 +141,250 @@ class NotebookSearchMatch {
   final String text;
 }
 
+class ReminderWriteResult {
+  const ReminderWriteResult({required this.file, required this.entry});
+
+  final String file;
+  final String entry;
+}
+
+class NotebookReminder {
+  const NotebookReminder({
+    required this.lineIndex,
+    required this.rawLine,
+    required this.task,
+    required this.done,
+    this.dueAt,
+    this.dueLabel,
+  });
+
+  final int lineIndex;
+  final String rawLine;
+  final String task;
+  final bool done;
+  final DateTime? dueAt;
+
+  /// Formatted as `YYYY-MM-DD HH:MM` when a structured due time is present.
+  final String? dueLabel;
+
+  bool isDue(DateTime now) => !done && dueAt != null && !dueAt!.isAfter(now);
+
+  String get notifiedKey =>
+      '${dueAt?.toIso8601String() ?? 'none'}|${task.toLowerCase()}';
+}
+
+enum ReminderMutationStatus {
+  updated,
+  unchanged,
+  snoozed,
+  removed,
+  notFound,
+  ambiguous,
+}
+
+class ReminderMutationResult {
+  const ReminderMutationResult({
+    required this.status,
+    required this.file,
+    this.entry = '',
+    this.matches = const [],
+    this.dueLabel,
+  });
+
+  final ReminderMutationStatus status;
+  final String file;
+  final String entry;
+  final List<String> matches;
+  final String? dueLabel;
+}
+
+/// Parse checklist lines in REMINDERS.md. Plain bullets are ignored here but
+/// remain editable through the tool matching helpers.
+List<NotebookReminder> parseNotebookReminders(String rawContent) {
+  final result = <NotebookReminder>[];
+  final lines = rawContent.replaceAll('\r\n', '\n').split('\n');
+  for (var i = 0; i < lines.length; i++) {
+    final match = _reminderChecklistPattern.firstMatch(lines[i]);
+    if (match == null) continue;
+    final body = match.group(2)!.trim();
+    if (body.isEmpty) continue;
+    final dueMatch = _reminderDuePattern.firstMatch(body);
+    final labelMatch = _reminderLabelPattern.firstMatch(body);
+    DateTime? dueAt;
+    String? dueLabel;
+    if (labelMatch != null) {
+      final label = labelMatch.group(1)!.trim();
+      if (label.isNotEmpty) dueLabel = label;
+    }
+    if (dueMatch != null) {
+      final year = int.parse(dueMatch.group(1)!);
+      final month = int.parse(dueMatch.group(2)!);
+      final day = int.parse(dueMatch.group(3)!);
+      final hour = int.parse(dueMatch.group(4)!);
+      final minute = int.parse(dueMatch.group(5)!);
+      if (month >= 1 &&
+          month <= 12 &&
+          day >= 1 &&
+          day <= 31 &&
+          hour >= 0 &&
+          hour <= 23 &&
+          minute >= 0 &&
+          minute <= 59) {
+        final parsed = DateTime(year, month, day, hour, minute);
+        if (parsed.year == year && parsed.month == month && parsed.day == day) {
+          dueAt = parsed;
+          dueLabel = _formatReminderDue(parsed);
+        }
+      }
+    }
+    final task = _stripReminderDueSuffix(body);
+    result.add(
+      NotebookReminder(
+        lineIndex: i,
+        rawLine: lines[i],
+        task: task,
+        done: match.group(1)!.toLowerCase() == 'x',
+        dueAt: dueAt,
+        dueLabel: dueLabel,
+      ),
+    );
+  }
+  return result;
+}
+
+String _formatReminderDue(DateTime date) =>
+    '${notebookDateString(date)} ${_timeString(date)}';
+
+DateTime? _parseReminderTimestamp(String value) {
+  final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})$')
+      .firstMatch(value.trim());
+  if (match == null) return null;
+  final year = int.parse(match.group(1)!);
+  final month = int.parse(match.group(2)!);
+  final day = int.parse(match.group(3)!);
+  final hour = int.parse(match.group(4)!);
+  final minute = int.parse(match.group(5)!);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  final parsed = DateTime(year, month, day, hour, minute);
+  if (parsed.year != year || parsed.month != month || parsed.day != day) {
+    return null;
+  }
+  return parsed;
+}
+
+class _ReminderLineCandidate {
+  const _ReminderLineCandidate({
+    required this.index,
+    required this.rawLine,
+    required this.body,
+    this.checked,
+  });
+
+  final int index;
+  final String rawLine;
+  final String body;
+  final bool? checked;
+}
+
+_ReminderLineCandidate? _parseReminderCandidate(String line, int index) {
+  final checklist = _reminderChecklistPattern.firstMatch(line);
+  if (checklist != null) {
+    return _ReminderLineCandidate(
+      index: index,
+      rawLine: line,
+      body: checklist.group(2)!.trim(),
+      checked: checklist.group(1)!.toLowerCase() == 'x',
+    );
+  }
+  final bullet = RegExp(r'^\s*-\s+(.+)$').firstMatch(line);
+  if (bullet != null) {
+    return _ReminderLineCandidate(
+      index: index,
+      rawLine: line,
+      body: bullet.group(1)!.trim(),
+    );
+  }
+  return null;
+}
+
+String _stripReminderEntryPrefix(String query) =>
+    query.trim().replaceFirst(RegExp(r'^(?:-\s*\[[ xX]\]\s*|-\s+)'), '').trim();
+
+String _stripReminderDueSuffix(String text) => text
+    .replaceAll(_reminderDuePattern, '')
+    .replaceFirst(RegExp(r'\s+\(due:\s*[^)]+\)$', caseSensitive: false), '')
+    .trim();
+
+class _ReminderResolution {
+  const _ReminderResolution._({
+    required this.kind,
+    this.match,
+    this.matches = const [],
+  });
+
+  final int kind; // 0 none, 1 found, 2 ambiguous
+  final _ReminderLineCandidate? match;
+  final List<_ReminderLineCandidate> matches;
+}
+
+_ReminderResolution _resolveReminderLine(
+  List<String> lines,
+  String query, {
+  required bool checklistOnly,
+  bool activeOnly = false,
+  bool? preferredDone,
+}) {
+  final rawNeedle = query.trim().toLowerCase();
+  final strippedNeedle = _stripReminderEntryPrefix(query).toLowerCase();
+  if (rawNeedle.isEmpty && strippedNeedle.isEmpty) {
+    return const _ReminderResolution._(kind: 0);
+  }
+  final entries = <_ReminderLineCandidate>[];
+  for (var i = 0; i < lines.length; i++) {
+    final parsed = _parseReminderCandidate(lines[i], i);
+    if (parsed == null) continue;
+    if (checklistOnly && parsed.checked == null) continue;
+    if (activeOnly && parsed.checked != false) continue;
+    entries.add(parsed);
+  }
+  final matches = entries.where((entry) {
+    final bodyLower = entry.body.toLowerCase();
+    return bodyLower.contains(rawNeedle) ||
+        (strippedNeedle.isNotEmpty && bodyLower.contains(strippedNeedle));
+  }).toList();
+  if (matches.isEmpty) return const _ReminderResolution._(kind: 0);
+
+  var candidates = matches;
+  if (candidates.length > 1 && preferredDone != null) {
+    final stateMatches = candidates
+        .where((entry) => entry.checked == preferredDone)
+        .toList();
+    if (stateMatches.isNotEmpty) candidates = stateMatches;
+  }
+  final exactMatches = candidates.where((entry) {
+    final bodyLower = entry.body.toLowerCase();
+    final withoutDueLower = _stripReminderDueSuffix(entry.body).toLowerCase();
+    return bodyLower == rawNeedle ||
+        bodyLower == strippedNeedle ||
+        withoutDueLower == rawNeedle ||
+        withoutDueLower == strippedNeedle;
+  }).toList();
+  if (exactMatches.isNotEmpty) candidates = exactMatches;
+  if (candidates.length > 1) {
+    return _ReminderResolution._(kind: 2, matches: candidates);
+  }
+  return _ReminderResolution._(kind: 1, match: candidates.single);
+}
+
+String _serializeReminderLines(List<String> lines) {
+  final joined = lines
+      .join('\n')
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .trimRight();
+  return joined.isEmpty ? '' : '$joined\n';
+}
+
 /// Plain Markdown notebook stored under `<app documents>/notebook/`:
 ///
 ///   notes/YYYY-MM-DD.md
@@ -214,6 +469,53 @@ class NotebookService {
     );
   }
 
+  /// Append a titled Markdown section (with a local time stamp) to a daily
+  /// note. Used by Reflect & Save so reflections keep their structure instead
+  /// of being flattened into one-line entries.
+  Future<NoteWriteResult> appendNoteSection(
+    String heading, {
+    required List<String> lines,
+    String? date,
+    DateTime? at,
+  }) async {
+    final cleanHeading = heading.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (cleanHeading.isEmpty) {
+      throw const NotebookException('Section heading is empty.');
+    }
+    final entries = lines
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList(growable: false);
+    if (entries.isEmpty) {
+      throw const NotebookException('Section has no content.');
+    }
+    final targetDate = date == null || date.trim().isEmpty
+        ? notebookDateString(_now())
+        : _checkedDate(date, hint: 'Use YYYY-MM-DD.');
+    final root = await _root();
+    final notesDir = await _notesDirectory(root);
+    final file = File(p.join(notesDir.path, '$targetDate.md'));
+    final existing = await file.exists() ? await file.readAsString() : '';
+    final stamp = _timeString(at ?? _now());
+    final section = '## $cleanHeading — $stamp\n\n${entries.join('\n')}\n';
+    String prefix;
+    if (existing.trim().isEmpty) {
+      prefix = '# Notes for $targetDate\n\n';
+    } else if (existing.endsWith('\n\n')) {
+      prefix = existing;
+    } else if (existing.endsWith('\n')) {
+      prefix = '$existing\n';
+    } else {
+      prefix = '$existing\n\n';
+    }
+    await file.writeAsString('$prefix$section', flush: true);
+    return NoteWriteResult(
+      date: targetDate,
+      file: 'notes/$targetDate.md',
+      entry: '## $cleanHeading — $stamp',
+    );
+  }
+
   Future<NoteDocument> readNote(String target) async {
     final date = resolveNoteDate(target);
     final root = await _root();
@@ -275,7 +577,7 @@ class NotebookService {
       var preview = '';
       for (final line in raw.split('\n')) {
         final trimmed = line.trim();
-        if (trimmed.isEmpty || trimmed.startsWith('# ')) continue;
+        if (trimmed.isEmpty || trimmed.startsWith('#')) continue;
         preview = trimmed.replaceFirst(RegExp(r'^- \[[0-9:]+\]\s*'), '');
         break;
       }
@@ -290,6 +592,304 @@ class NotebookService {
       );
     }
     return result;
+  }
+
+  /// Append a Markdown checklist reminder to REMINDERS.md. A structured due
+  /// value (`YYYY-MM-DD HH:MM`, optional leading @) gets a due suffix that
+  /// drives due alerts; any other label is kept as `(due: ...)`.
+  Future<ReminderWriteResult> appendReminder(String task, {String? due}) async {
+    final cleanTask = task.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (cleanTask.isEmpty) {
+      throw const NotebookException('Reminder text is empty.');
+    }
+    var dueSuffix = '';
+    final trimmedDue = due?.trim() ?? '';
+    if (trimmedDue.isNotEmpty) {
+      final cleanDue = trimmedDue.replaceFirst(RegExp(r'^@'), '').trim();
+      if (RegExp(r'^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}$').hasMatch(cleanDue)) {
+        final parsed = _parseReminderTimestamp(cleanDue);
+        if (parsed == null) {
+          throw NotebookException(
+            'Invalid due time "$trimmedDue". Use YYYY-MM-DD HH:MM.',
+          );
+        }
+        dueSuffix = ' @${_formatReminderDue(parsed)}';
+      } else {
+        dueSuffix = ' (due: $trimmedDue)';
+      }
+    }
+    final line = '- [ ] $cleanTask$dueSuffix';
+    final root = await _root();
+    final file = File(p.join(root.path, 'REMINDERS.md'));
+    final existing = await file.exists() ? await file.readAsString() : '';
+    final prefix = existing.trim().isEmpty
+        ? '# Reminders\n\n'
+        : (existing.endsWith('\n') ? existing : '$existing\n');
+    await file.writeAsString('$prefix$line\n', flush: true);
+    return ReminderWriteResult(file: 'REMINDERS.md', entry: line);
+  }
+
+  Future<String> _readRemindersText() async {
+    final root = await _root();
+    final file = File(p.join(root.path, 'REMINDERS.md'));
+    return await file.exists() ? await file.readAsString() : '';
+  }
+
+  /// Raw REMINDERS.md content (empty when the file does not exist yet).
+  Future<String> readRemindersDocument() => _readRemindersText();
+
+  Future<void> _writeRemindersLines(List<String> lines) async {
+    final root = await _root();
+    final file = File(p.join(root.path, 'REMINDERS.md'));
+    final content = _serializeReminderLines(lines);
+    if (content.isEmpty) {
+      if (await file.exists()) await file.delete();
+      return;
+    }
+    final temp = File(p.join(root.path, '.REMINDERS.md.tmp'));
+    await temp.writeAsString(content, flush: true);
+    await temp.rename(file.path);
+  }
+
+  /// All checklist reminders, active first and soonest due first.
+  Future<List<NotebookReminder>> listReminders() async {
+    final reminders = parseNotebookReminders(await _readRemindersText());
+    reminders.sort((a, b) {
+      if (a.done != b.done) return a.done ? 1 : -1;
+      final aDue = a.dueAt;
+      final bDue = b.dueAt;
+      if (aDue != null && bDue != null) {
+        final byDue = aDue.compareTo(bDue);
+        if (byDue != 0) return byDue;
+      } else if (aDue != null) {
+        return -1;
+      } else if (bDue != null) {
+        return 1;
+      }
+      return a.lineIndex.compareTo(b.lineIndex);
+    });
+    return reminders;
+  }
+
+  /// Mark a uniquely matched reminder done or not done.
+  Future<ReminderMutationResult> setReminderCompleted(
+    String query, {
+    bool done = true,
+  }) async {
+    final lines = (await _readRemindersText()).split('\n');
+    final resolution = _resolveReminderLine(
+      lines,
+      query,
+      checklistOnly: true,
+      preferredDone: !done,
+    );
+    if (resolution.kind == 0) {
+      return const ReminderMutationResult(
+        status: ReminderMutationStatus.notFound,
+        file: 'REMINDERS.md',
+      );
+    }
+    if (resolution.kind == 2) {
+      return ReminderMutationResult(
+        status: ReminderMutationStatus.ambiguous,
+        file: 'REMINDERS.md',
+        matches: resolution.matches
+            .map((entry) => entry.rawLine.trim())
+            .toList(growable: false),
+      );
+    }
+    final target = resolution.match!;
+    if (target.checked == done) {
+      return ReminderMutationResult(
+        status: ReminderMutationStatus.unchanged,
+        file: 'REMINDERS.md',
+        entry: target.rawLine.trim(),
+      );
+    }
+    final updated = target.rawLine.replaceFirstMapped(
+      RegExp(r'^(\s*-\s*\[)[ xX](\]\s+)'),
+      (match) => '${match.group(1)}${done ? 'x' : ' '}${match.group(2)}',
+    );
+    lines[target.index] = updated;
+    await _writeRemindersLines(lines);
+    return ReminderMutationResult(
+      status: ReminderMutationStatus.updated,
+      file: 'REMINDERS.md',
+      entry: updated.trim(),
+    );
+  }
+
+  /// Push one active reminder forward by [minutes] from max(now, due time).
+  Future<ReminderMutationResult> snoozeReminder(
+    String query, {
+    int minutes = 15,
+    DateTime? now,
+  }) async {
+    final refNow = now ?? _now();
+    final clamped = minutes.clamp(1, maxReminderSnoozeMinutes).toInt();
+    final lines = (await _readRemindersText()).split('\n');
+    final resolution = _resolveReminderLine(
+      lines,
+      query,
+      checklistOnly: true,
+      activeOnly: true,
+    );
+    if (resolution.kind == 0) {
+      return const ReminderMutationResult(
+        status: ReminderMutationStatus.notFound,
+        file: 'REMINDERS.md',
+      );
+    }
+    if (resolution.kind == 2) {
+      return ReminderMutationResult(
+        status: ReminderMutationStatus.ambiguous,
+        file: 'REMINDERS.md',
+        matches: resolution.matches
+            .map((entry) => entry.rawLine.trim())
+            .toList(growable: false),
+      );
+    }
+    final target = resolution.match!;
+    final prefixMatch = _reminderPrefixPattern.firstMatch(target.rawLine);
+    final prefix = prefixMatch?.group(0) ?? '- [ ] ';
+    final body = target.rawLine.substring(prefix.length);
+    final parsedList = parseNotebookReminders(target.rawLine);
+    final existingDue = parsedList.isNotEmpty ? parsedList.first.dueAt : null;
+    final base = existingDue != null && existingDue.isAfter(refNow)
+        ? existingDue
+        : refNow;
+    final next = base.add(Duration(minutes: clamped));
+    final newBody = _stripReminderDueSuffix(body);
+    final updated = '$prefix$newBody @${_formatReminderDue(next)}';
+    lines[target.index] = updated;
+    await _writeRemindersLines(lines);
+    return ReminderMutationResult(
+      status: ReminderMutationStatus.snoozed,
+      file: 'REMINDERS.md',
+      entry: updated.trim(),
+      dueLabel: _formatReminderDue(next),
+    );
+  }
+
+  /// Remove a uniquely matched reminder line. Ambiguous matches are reported
+  /// without changing the file.
+  Future<ReminderMutationResult> removeReminder(String query) async {
+    final lines = (await _readRemindersText()).split('\n');
+    final resolution = _resolveReminderLine(lines, query, checklistOnly: false);
+    if (resolution.kind == 0) {
+      return const ReminderMutationResult(
+        status: ReminderMutationStatus.notFound,
+        file: 'REMINDERS.md',
+      );
+    }
+    if (resolution.kind == 2) {
+      return ReminderMutationResult(
+        status: ReminderMutationStatus.ambiguous,
+        file: 'REMINDERS.md',
+        matches: resolution.matches
+            .map((entry) => entry.rawLine.trim())
+            .toList(growable: false),
+      );
+    }
+    final target = resolution.match!;
+    final removed = target.rawLine.trim();
+    lines.removeAt(target.index);
+    await _writeRemindersLines(lines);
+    return ReminderMutationResult(
+      status: ReminderMutationStatus.removed,
+      file: 'REMINDERS.md',
+      entry: removed,
+    );
+  }
+
+  Future<int> clearCompletedReminders() async {
+    final lines = (await _readRemindersText()).split('\n');
+    final remaining = <String>[];
+    var removed = 0;
+    for (final line in lines) {
+      if (RegExp(r'^\s*-\s*\[[xX]\](?:\s+.*)?$').hasMatch(line)) {
+        removed++;
+      } else {
+        remaining.add(line);
+      }
+    }
+    if (removed > 0) await _writeRemindersLines(remaining);
+    return removed;
+  }
+
+  Future<List<NotebookReminder>> dueReminders([DateTime? now]) async {
+    final refNow = now ?? _now();
+    return (await listReminders())
+        .where((reminder) => reminder.isDue(refNow))
+        .toList(growable: false);
+  }
+
+  /// Return due reminders that have not been announced yet, and remember
+  /// them in `.reminder-state.json` so the same due alert fires once.
+  Future<List<NotebookReminder>> takeNewlyDueReminders(DateTime now) async {
+    final root = await _root();
+    final stateFile = File(p.join(root.path, '.reminder-state.json'));
+    final state = <String, dynamic>{};
+    if (await stateFile.exists()) {
+      try {
+        final decoded = jsonDecode(await stateFile.readAsString());
+        if (decoded is Map<String, dynamic>) {
+          for (final entry in decoded.entries) {
+            if (entry.value is String) state[entry.key] = entry.value;
+          }
+        }
+      } catch (_) {
+        // A corrupt notification state should not suppress reminders.
+      }
+    }
+    final due = await dueReminders(now);
+    final fresh = <NotebookReminder>[];
+    final nextState = <String, dynamic>{};
+    for (final reminder in due) {
+      final key = reminder.notifiedKey;
+      if (!state.containsKey(key)) fresh.add(reminder);
+      nextState[key] = state[key] ?? now.toIso8601String();
+    }
+    final encoded = jsonEncode(nextState);
+    final previous = await stateFile.exists()
+        ? await stateFile.readAsString()
+        : '';
+    if (encoded != previous) {
+      if (nextState.isEmpty) {
+        if (await stateFile.exists()) await stateFile.delete();
+      } else {
+        await stateFile.writeAsString(encoded, flush: true);
+      }
+    }
+    return fresh;
+  }
+
+  /// Open reminders block for the chat system prompt.
+  Future<String> remindersPrompt({DateTime? now}) async {
+    final refNow = now ?? _now();
+    final active = (await listReminders())
+        .where((reminder) => !reminder.done)
+        .toList(growable: false);
+    if (active.isEmpty) return '';
+    final buffer = StringBuffer()
+      ..writeln('## Reminders (REMINDERS.md)')
+      ..writeln(
+        'Use add_reminder (with a due time when the user gives one), '
+        'complete_reminder, snooze_reminder, or remove_reminder to manage '
+        'these. If a tool reports an ambiguous match, ask which reminder the '
+        'user means instead of guessing.',
+      );
+    for (final reminder in active.take(20)) {
+      final dueText = reminder.dueAt == null
+          ? ''
+          : ' (due ${reminder.dueLabel}'
+                '${reminder.isDue(refNow) ? ', overdue' : ''})';
+      buffer.writeln('- ${reminder.task}$dueText');
+    }
+    if (active.length > 20) {
+      buffer.writeln('...and ${active.length - 20} more open reminders.');
+    }
+    return buffer.toString().trim();
   }
 
   Future<List<NotebookSkill>> listSkills() async {
@@ -450,6 +1050,21 @@ class NotebookService {
         if (matches.length >= max) break;
       }
     }
+    final remindersFile = File(p.join(root.path, 'REMINDERS.md'));
+    if (matches.length < max && await remindersFile.exists()) {
+      final reminderLines = (await remindersFile.readAsString()).split('\n');
+      for (var i = 0; i < reminderLines.length; i++) {
+        if (!reminderLines[i].toLowerCase().contains(needle)) continue;
+        matches.add(
+          NotebookSearchMatch(
+            file: 'REMINDERS.md',
+            line: i + 1,
+            text: reminderLines[i].trim(),
+          ),
+        );
+        if (matches.length >= max) break;
+      }
+    }
     for (final skill in await listSkills()) {
       if (matches.length >= max) break;
       final haystack = '${skill.name} ${skill.description}'.toLowerCase();
@@ -575,5 +1190,76 @@ When the user pastes rough meeting notes or asks to structure a meeting:
 1. Extract 3 concise sections: **Summary**, **Decisions**, and **Action items** (with owner and date if mentioned).
 2. Ask before saving the summary to today's note with `jot_note`.
 3. Keep the tone direct and avoid inventing owners or deadlines that were not stated.''',
+  ),
+  NotebookSkill(
+    slug: 'morning-brief',
+    name: 'morning-brief',
+    description: 'Build a short morning brief from today\'s note, open reminders, and recent notes.',
+    body: '''# Morning Brief
+
+1. Read today's note with `read_notes` (`target: "today"`) and list open reminders with `read_notes` (`target: "reminders"`).
+2. If the note is empty, check yesterday's note with `read_notes` and `list_notes` for open loops.
+3. Give a brief with three headings: **Top priorities** (up to 3), **Open reminders** (due ones first), and **One thing to remember**.
+4. Be concise, do not invent events, and offer to add a reminder when something clearly needs a due time.''',
+  ),
+  NotebookSkill(
+    slug: 'weekly-review',
+    name: 'weekly-review',
+    description: 'Review the week from recent daily notes: wins, blockers, and next week\'s focus.',
+    body: '''# Weekly Review
+
+1. Call `list_notes` and read the last seven daily notes with `read_notes`.
+2. Summarize under **Wins**, **What slipped**, and **Patterns or blockers**.
+3. Pick up to three priorities for next week and turn each into a concrete first action.
+4. Offer to save the review to today's note with `jot_note` and to add reminders for dated commitments with `add_reminder`.''',
+  ),
+  NotebookSkill(
+    slug: 'research-brief',
+    name: 'research-brief',
+    description: 'Research a question with current sources and return a cited, decision-ready brief.',
+    body: '''# Research Brief
+
+When the user asks you to research a topic:
+1. Clarify the decision or question in one sentence and note the constraints.
+2. Use `web_search` and open the strongest sources; prefer primary sources and current dates.
+3. Return: **Bottom line**, **Key evidence** (with inline source URLs), **Tradeoffs or uncertainty**, and **Recommended next step**.
+4. Do not fill gaps with guesses. If sources disagree, say so plainly.
+5. Offer to save the brief with `jot_note` and to add a follow-up reminder.''',
+  ),
+  NotebookSkill(
+    slug: 'trip-planner',
+    name: 'trip-planner',
+    description: 'Plan a trip day by day with logistics, open questions, and reminder hooks.',
+    body: '''# Trip Planner
+
+1. Collect destination, dates, travelers, budget, pace, and must-do items before planning.
+2. Ask only for missing details that block a plan; otherwise state assumptions clearly.
+3. Use `web_search` when hours, transport, or current conditions matter, and cite the source.
+4. Return a day-by-day outline with a morning, afternoon, and evening anchor, plus a **Before you go** checklist.
+5. Never invent exact prices or opening hours. Offer to add reminders for bookings and departure tasks with `add_reminder`.''',
+  ),
+  NotebookSkill(
+    slug: 'decision-log',
+    name: 'decision-log',
+    description: 'Record an important decision, the options weighed, and when to revisit it.',
+    body: '''# Decision Log
+
+When the user makes or debates an important choice:
+1. Capture: **Decision**, **Options considered**, **Why this one**, **Risks to watch**, and **When to review**.
+2. Separate facts from assumptions and flag anything still unknown.
+3. Save the entry to today's note with `jot_note` only after confirming the wording.
+4. If the user names a review date, offer to add a reminder with `add_reminder` and a due time.''',
+  ),
+  NotebookSkill(
+    slug: 'study-plan',
+    name: 'study-plan',
+    description: 'Turn a topic into a realistic study plan with active recall and review reminders.',
+    body: '''# Study Plan
+
+1. Ask for the goal, deadline, current level, and daily time available.
+2. Break the topic into 4-8 checkpoints from fundamentals to application.
+3. For each session include: focus, a short learning activity, and a recall check (questions or flashcards).
+4. Keep sessions realistic and schedule review points; use `add_reminder` only if the user wants timed check-ins.
+5. Offer to save the plan with `jot_note`. Adjust if the user misses a session instead of shaming them.''',
   ),
 ];

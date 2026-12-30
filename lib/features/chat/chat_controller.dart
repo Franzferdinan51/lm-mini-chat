@@ -14,6 +14,7 @@ import '../../services/mcp_tools.dart';
 import '../../services/model_service.dart';
 import '../../services/notebook_service.dart';
 import '../../services/pending_generation_store.dart';
+import '../../services/reflection_service.dart';
 import '../../services/system_profiles.dart';
 import '../../services/web_search_service.dart';
 import '../../state/mcp_provider.dart';
@@ -1689,6 +1690,10 @@ Commands run on this device only.''';
     'list_notes',
     'search_notes',
     'load_skill',
+    'add_reminder',
+    'complete_reminder',
+    'snooze_reminder',
+    'remove_reminder',
   };
 
   bool _isNotebookToolName(String name) => _notebookToolNames.contains(name);
@@ -1714,9 +1719,16 @@ Commands run on this device only.''';
           );
           return 'Saved note entry in ${result.file}: ${result.entry}';
         case 'read_notes':
-          final doc = await service.readNote(
-            (arguments['target'] ?? 'today').toString(),
-          );
+          final target = (arguments['target'] ?? 'today').toString().trim();
+          final targetLower = target.toLowerCase();
+          if (targetLower == 'reminders' || targetLower == 'reminders.md') {
+            final content = await service.readRemindersDocument();
+            if (content.trim().isEmpty) {
+              return 'REMINDERS.md does not exist yet or is empty.';
+            }
+            return 'Contents of REMINDERS.md:\n\n${content.trim()}';
+          }
+          final doc = await service.readNote(target);
           if (doc.isEmpty) {
             return '${doc.file} does not exist yet or is empty.';
           }
@@ -1772,12 +1784,257 @@ Commands run on this device only.''';
                 : 'Skill "$requested" was not found. Available skills: $names.';
           }
           return '# Skill: ${skill.name}\n\n${skill.body}';
+        case 'add_reminder':
+          final task = (arguments['task'] ?? '').toString().trim();
+          if (task.isEmpty) {
+            throw const BuiltinToolException('add_reminder needs a task.');
+          }
+          final saved = await service.appendReminder(
+            task,
+            due: arguments['due']?.toString(),
+          );
+          return 'Added reminder to ${saved.file}: ${saved.entry}';
+        case 'complete_reminder':
+          final query = (arguments['query'] ?? '').toString().trim();
+          if (query.isEmpty) {
+            throw const BuiltinToolException(
+              'complete_reminder needs a reminder query.',
+            );
+          }
+          final rawDone = arguments['done'];
+          final done = rawDone is bool
+              ? rawDone
+              : rawDone?.toString().toLowerCase() != 'false';
+          final result = await service.setReminderCompleted(query, done: done);
+          switch (result.status) {
+            case ReminderMutationStatus.notFound:
+              return 'No reminder matching "$query" found in ${result.file}.';
+            case ReminderMutationStatus.ambiguous:
+              return 'Ambiguous reminder match: ${result.matches.length} '
+                  'reminders match "$query". No changes were made. Do not call '
+                  'complete_reminder again in this turn; ask the user which '
+                  'specific reminder to update:\n${result.matches.join('\n')}';
+            case ReminderMutationStatus.unchanged:
+              return 'Reminder in ${result.file} is already marked '
+                  '${done ? 'done' : 'not done'}: ${result.entry}';
+            case ReminderMutationStatus.updated:
+              return 'Marked reminder as ${done ? 'done' : 'not done'} in '
+                  '${result.file}: ${result.entry}';
+            case ReminderMutationStatus.snoozed:
+            case ReminderMutationStatus.removed:
+              return 'Unexpected reminder result in ${result.file}.';
+          }
+        case 'snooze_reminder':
+          final query = (arguments['query'] ?? '').toString().trim();
+          if (query.isEmpty) {
+            throw const BuiltinToolException(
+              'snooze_reminder needs a reminder query.',
+            );
+          }
+          final rawMinutes = arguments['minutes'];
+          final minutes = rawMinutes is num
+              ? rawMinutes.round()
+              : int.tryParse(rawMinutes?.toString() ?? '') ?? 15;
+          final result = await service.snoozeReminder(query, minutes: minutes);
+          switch (result.status) {
+            case ReminderMutationStatus.notFound:
+              return 'No active reminder matching "$query" found in '
+                  '${result.file}.';
+            case ReminderMutationStatus.ambiguous:
+              return 'Ambiguous reminder match: ${result.matches.length} '
+                  'reminders match "$query". No changes were made. Do not call '
+                  'snooze_reminder again in this turn; ask the user which '
+                  'specific reminder to snooze:\n${result.matches.join('\n')}';
+            case ReminderMutationStatus.snoozed:
+              return 'Snoozed reminder in ${result.file} to @${result.dueLabel}: '
+                  '${result.entry}';
+            case ReminderMutationStatus.updated:
+            case ReminderMutationStatus.unchanged:
+            case ReminderMutationStatus.removed:
+              return 'Unexpected reminder result in ${result.file}.';
+          }
+        case 'remove_reminder':
+          final query = (arguments['query'] ?? '').toString().trim();
+          if (query.isEmpty) {
+            throw const BuiltinToolException(
+              'remove_reminder needs a reminder query.',
+            );
+          }
+          final result = await service.removeReminder(query);
+          switch (result.status) {
+            case ReminderMutationStatus.notFound:
+              return 'No reminder matching "$query" found in ${result.file}.';
+            case ReminderMutationStatus.ambiguous:
+              return 'Ambiguous reminder match: ${result.matches.length} '
+                  'reminders match "$query". No changes were made. Do not call '
+                  'remove_reminder again in this turn; ask the user which '
+                  'specific reminder to remove:\n${result.matches.join('\n')}';
+            case ReminderMutationStatus.removed:
+              return 'Removed reminder from ${result.file}: ${result.entry}';
+            case ReminderMutationStatus.updated:
+            case ReminderMutationStatus.unchanged:
+            case ReminderMutationStatus.snoozed:
+              return 'Unexpected reminder result in ${result.file}.';
+          }
         default:
           throw BuiltinToolException('Unknown notebook tool "$name".');
       }
     } on NotebookException catch (e) {
       throw BuiltinToolException(e.message);
     }
+  }
+
+  /// Build a reflection proposal for the current conversation. Uses the
+  /// active model when available and falls back to a deterministic local
+  /// summary if the model is offline, errors, times out, or returns bad JSON.
+  Future<ReflectionProposal> buildReflection({
+    Duration timeout = const Duration(seconds: 35),
+  }) async {
+    final settings = _ref.read(settingsProvider);
+    if (!settings.notebookEnabled || state.incognito) {
+      throw const ReflectionException(
+        'Notes are turned off for this chat (or it is incognito).',
+      );
+    }
+    final turns = state.messages
+        .where(
+          (message) =>
+              !message.isStreaming && message.content.trim().isNotEmpty,
+        )
+        .map(
+          (message) => ReflectionMessage(
+            role: message.role == ChatRole.user ? 'user' : 'assistant',
+            content: message.content,
+          ),
+        )
+        .toList(growable: false);
+    if (turns.isEmpty) {
+      throw const ReflectionException(
+        'There is no conversation to reflect on yet.',
+      );
+    }
+    final memory = _ref.read(assistantMemoryProvider);
+    final activeModel = _ref.read(serverModelsProvider).activeModel;
+    if (activeModel != null) {
+      try {
+        final engine = _ref.read(engineProvider);
+        final request = ChatRequest(
+          messages: [
+            const ChatMessage(
+              role: ChatRole.system,
+              content: reflectionSystemPrompt,
+            ),
+            ChatMessage(
+              role: ChatRole.user,
+              content: buildReflectionUserPrompt(
+                messages: turns,
+                existingMemory: memory.memory,
+                existingProfile: memory.userProfile,
+              ),
+            ),
+          ],
+          params: const GenerationParams(temperature: 0.2, maxTokens: 700),
+        );
+        final raw = await _collectReflection(engine, request, timeout);
+        final parsed = parseReflectionResponse(
+          raw,
+          existingMemory: memory.memory,
+          existingProfile: memory.userProfile,
+        );
+        if (parsed != null) return parsed;
+      } catch (_) {
+        // Offline, slow, or malformed model output falls back locally.
+      }
+    }
+    return buildDeterministicReflection(turns);
+  }
+
+  Future<String> _collectReflection(
+    InferenceEngine engine,
+    ChatRequest request,
+    Duration timeout,
+  ) async {
+    final buffer = StringBuffer();
+    final completer = Completer<void>();
+    late final StreamSubscription<EngineEvent> subscription;
+    subscription = engine
+        .generate(request)
+        .listen(
+          (event) {
+            if (event is ContentEvent) buffer.write(event.text);
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!completer.isCompleted)
+              completer.completeError(error, stackTrace);
+          },
+          onDone: () {
+            if (!completer.isCompleted) completer.complete();
+          },
+          cancelOnError: true,
+        );
+    try {
+      await completer.future.timeout(timeout);
+    } finally {
+      await subscription.cancel();
+    }
+    return buffer.toString();
+  }
+
+  /// Append a confirmed reflection to today's daily note and apply the
+  /// selected memory facts / profile cues. The note is saved even if a
+  /// memory limit blocks some entries; the warning reports what was skipped.
+  Future<ReflectionSaveResult> saveReflection(
+    ReflectionProposal proposal, {
+    List<String> memoryFacts = const [],
+    List<String> profileCues = const [],
+    DateTime? at,
+  }) async {
+    final settings = _ref.read(settingsProvider);
+    if (!settings.notebookEnabled || state.incognito) {
+      throw const ReflectionException(
+        'Notes are turned off for this chat (or it is incognito).',
+      );
+    }
+    if (proposal.summary.isEmpty) {
+      throw const ReflectionException('The reflection has nothing to save.');
+    }
+    final entries = proposal.summary
+        .map((line) => '- ${line.trim()}')
+        .where((line) => line.trim().length > 2)
+        .toList(growable: false);
+    final saved = await _ref
+        .read(notebookServiceProvider)
+        .appendNoteSection('Reflection', lines: entries, at: at);
+    final memoryController = _ref.read(assistantMemoryProvider.notifier);
+    var memoryAdded = 0;
+    var profileAdded = 0;
+    String? warning;
+    for (final fact in memoryFacts) {
+      try {
+        await memoryController.addEntry(MemoryTarget.memory, fact);
+        memoryAdded++;
+      } on MemoryException catch (e) {
+        warning ??= e.message;
+      } catch (e) {
+        warning ??= 'Could not save a memory fact: $e';
+      }
+    }
+    for (final cue in profileCues) {
+      try {
+        await memoryController.addEntry(MemoryTarget.user, cue);
+        profileAdded++;
+      } on MemoryException catch (e) {
+        warning ??= e.message;
+      } catch (e) {
+        warning ??= 'Could not save a profile note: $e';
+      }
+    }
+    return ReflectionSaveResult(
+      file: saved.file,
+      memoryAdded: memoryAdded,
+      profileAdded: profileAdded,
+      warning: warning,
+    );
   }
 
   ServerModel? _requireActiveModel() {
@@ -1965,15 +2222,23 @@ Commands run on this device only.''';
     }
 
     if (settings.notebookEnabled && !state.incognito) {
+      final notebookService = _ref.read(notebookServiceProvider);
+      final contextParts = <String>[];
       try {
-        final catalog = await _ref
-            .read(notebookServiceProvider)
-            .skillCatalogPrompt();
-        if (catalog.trim().isNotEmpty) {
-          requestHistory = _withSkillCatalog(requestHistory, catalog.trim());
-        }
+        final catalog = await notebookService.skillCatalogPrompt();
+        if (catalog.trim().isNotEmpty) contextParts.add(catalog.trim());
       } catch (_) {
         // A missing or unreadable notebook must never block chatting.
+      }
+      try {
+        final reminders = await notebookService.remindersPrompt();
+        if (reminders.trim().isNotEmpty) contextParts.add(reminders.trim());
+      } catch (_) {
+        // Reminder context is optional too.
+      }
+      final notebookContext = contextParts.join('\n\n').trim();
+      if (notebookContext.isNotEmpty) {
+        requestHistory = _withSkillCatalog(requestHistory, notebookContext);
       }
       if (!mounted || op != _opId) return;
     }

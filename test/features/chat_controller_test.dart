@@ -1813,6 +1813,104 @@ void main() {
       },
     );
 
+    test('reminder tools update REMINDERS.md and inject due context', () async {
+      final tempDir = await Directory.systemTemp.createTemp('lm_chat_rem_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final notebook = NotebookService(
+        directoryProvider: () async => tempDir,
+        now: () => DateTime(2026, 12, 30, 14, 5),
+      );
+      make(overrides: [notebookServiceProvider.overrideWithValue(notebook)]);
+
+      expect(await controller.send('Remind me to call the dentist'), isTrue);
+      final system = engine.requests.single.messages.first.content;
+      expect(system, contains('tool="add_reminder"'));
+      expect(system, contains('tool="complete_reminder"'));
+      expect(system, contains('tool="snooze_reminder"'));
+      engine.emitContent(
+        '```mcp\n{"server":"builtin","tool":"add_reminder","arguments":'
+        '{"task":"Call the dentist","due":"2026-12-30 15:00"}}\n```',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      expect(
+        engine.requests.last.messages.last.content,
+        contains('Added reminder to REMINDERS.md'),
+      );
+      final raw = await File(
+        '${tempDir.path}/notebook/REMINDERS.md',
+      ).readAsString();
+      expect(raw, contains('- [ ] Call the dentist @2026-12-30 15:00'));
+
+      engine.emitContent('Added it for 3pm.');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      await controller.send('What are my reminders?');
+      final nextSystem = engine.requests.last.messages.first.content;
+      expect(nextSystem, contains('## Reminders (REMINDERS.md)'));
+      expect(nextSystem, contains('- Call the dentist (due 2026-12-30 15:00)'));
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+    });
+
+    test(
+      'buildReflection uses model JSON and saves note plus memory',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('lm_chat_ref_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        final notebook = NotebookService(
+          directoryProvider: () async => tempDir,
+          now: () => DateTime(2026, 12, 30, 14, 5),
+        );
+        make(overrides: [notebookServiceProvider.overrideWithValue(notebook)]);
+
+        expect(await controller.send('Plan my week'), isTrue);
+        engine.emitContent('Here is a simple plan.');
+        await engine.finish();
+        await pumpEventQueue(times: 40);
+
+        final pending = controller.buildReflection();
+        await pumpEventQueue(times: 5);
+        expect(
+          engine.requests.last.messages.first.content,
+          contains('dailySummary'),
+        );
+        engine.emitContent(
+          '{"dailySummary":["Planned the week"],'
+          '"memoryFacts":["User plans week on Monday"],"profileCues":[]}',
+        );
+        await engine.finish();
+        final proposal = await pending;
+        expect(proposal.usedFallback, isFalse);
+        expect(proposal.summary, ['Planned the week']);
+        expect(proposal.memoryFacts, ['User plans week on Monday']);
+
+        final saved = await controller.saveReflection(
+          proposal,
+          memoryFacts: proposal.memoryFacts,
+          at: DateTime(2026, 12, 30, 14, 5),
+        );
+        expect(saved.file, 'notes/2026-12-30.md');
+        expect(saved.memoryAdded, 1);
+        final note = await File('${tempDir.path}/notebook/notes/2026-12-30.md')
+            .readAsString();
+        expect(note, contains('## Reflection — 14:05'));
+        expect(note, contains('- Planned the week'));
+        expect(
+          container.read(assistantMemoryProvider).memory,
+          contains('User plans week on Monday'),
+        );
+
+        final fallbackPending = controller.buildReflection();
+        await pumpEventQueue(times: 5);
+        await engine.finish();
+        final fallback = await fallbackPending;
+        expect(fallback.usedFallback, isTrue);
+        expect(fallback.summary.first, contains('Plan my week'));
+      },
+    );
+
     test('slash /help replies locally without calling the model', () async {
       expect(await controller.send('/help'), isTrue);
       expect(engine.requests, isEmpty);

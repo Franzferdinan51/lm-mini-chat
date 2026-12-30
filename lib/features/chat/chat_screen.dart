@@ -15,12 +15,15 @@ import '../../services/embedding_service.dart';
 import '../../services/voice_service.dart';
 import '../../services/inference_engine.dart';
 import '../../services/mcp_tools.dart';
+import '../../services/notebook_service.dart';
 import '../../services/prompt_library.dart';
+import '../../services/reflection_service.dart';
 import '../../services/system_profiles.dart';
 import '../../state/mcp_provider.dart';
 import '../../state/providers.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/time_format.dart';
+import '../../widgets/reflection_dialog.dart';
 import '../../widgets/rich_message.dart';
 import '../../widgets/system_profile_sheets.dart';
 import 'chat_controller.dart';
@@ -43,6 +46,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   final Map<String, String> _drafts = {};
   String _draftKey = 'new';
   bool _sending = false;
+  bool _reflecting = false;
 
   String _draftKeyFor(int? conversationId, bool incognito) =>
       conversationId == null
@@ -625,9 +629,56 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
+  Future<void> _reflectAndSave() async {
+    if (_reflecting) return;
+    setState(() => _reflecting = true);
+    _showAttachmentMessage('Reflecting on this chat…');
+    try {
+      final controller = ref.read(chatControllerProvider.notifier);
+      final proposal = await controller.buildReflection();
+      if (!mounted) return;
+      final selection = await showDialog<ReflectionSelection>(
+        context: context,
+        builder: (_) => ReflectionDialog(proposal: proposal),
+      );
+      if (selection == null || !mounted) return;
+      final result = await controller.saveReflection(
+        proposal,
+        memoryFacts: selection.memoryFacts,
+        profileCues: selection.profileCues,
+      );
+      if (!mounted) return;
+      final extras = <String>[];
+      if (result.memoryAdded > 0) {
+        extras.add(
+          '${result.memoryAdded} memor${result.memoryAdded == 1 ? 'y' : 'ies'}',
+        );
+      }
+      if (result.profileAdded > 0) {
+        extras.add(
+          '${result.profileAdded} profile note${result.profileAdded == 1 ? '' : 's'}',
+        );
+      }
+      final message = 'Saved reflection to ${result.file}'
+          '${extras.isEmpty ? '' : ' (+${extras.join(', ')})'}.';
+      _showAttachmentMessage(
+        result.warning == null ? message : '$message ${result.warning}',
+      );
+    } on ReflectionException catch (e) {
+      if (mounted) _showAttachmentMessage(e.message);
+    } on NotebookException catch (e) {
+      if (mounted) _showAttachmentMessage(e.message);
+    } catch (e) {
+      if (mounted) _showAttachmentMessage('Could not reflect on this chat: $e');
+    } finally {
+      if (mounted) setState(() => _reflecting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(chatControllerProvider);
+    final settings = ref.watch(settingsProvider);
     final scheme = Theme.of(context).colorScheme;
 
     ref.listen(chatControllerProvider, (prev, next) {
@@ -922,6 +973,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                     !message.isStreaming &&
                                     message.content.trim().isNotEmpty
                                 ? () => _toggleSpeak(message)
+                                : null,
+                            onReflect: isLast &&
+                                    message.role == ChatRole.assistant &&
+                                    !message.isStreaming &&
+                                    message.content.trim().isNotEmpty &&
+                                    !state.isGenerating &&
+                                    !state.incognito &&
+                                    settings.notebookEnabled &&
+                                    !_reflecting
+                                ? _reflectAndSave
                                 : null,
                             isSpeaking: _speakingContent != null &&
                                 _speakingContent == message.content,
@@ -1891,6 +1952,7 @@ class _MessageBubble extends StatelessWidget {
     this.onDelete,
     this.onBranch,
     this.onSpeak,
+    this.onReflect,
     this.isSpeaking = false,
   });
 
@@ -1902,6 +1964,7 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback? onDelete;
   final VoidCallback? onBranch;
   final VoidCallback? onSpeak;
+  final VoidCallback? onReflect;
   final bool isSpeaking;
 
   @override
@@ -1921,6 +1984,7 @@ class _MessageBubble extends StatelessWidget {
             onDelete: onDelete,
             onBranch: onBranch,
             onSpeak: onSpeak,
+            onReflect: onReflect,
             isSpeaking: isSpeaking,
           );
   }
@@ -2081,6 +2145,7 @@ class _AssistantBubble extends StatelessWidget {
     this.onDelete,
     this.onBranch,
     this.onSpeak,
+    this.onReflect,
     this.isSpeaking = false,
   });
 
@@ -2090,6 +2155,7 @@ class _AssistantBubble extends StatelessWidget {
   final VoidCallback? onDelete;
   final VoidCallback? onBranch;
   final VoidCallback? onSpeak;
+  final VoidCallback? onReflect;
   final bool isSpeaking;
 
   @override
@@ -2202,6 +2268,12 @@ class _AssistantBubble extends StatelessWidget {
                           tooltip: 'Copy reply',
                           onPressed: () => _copyText(context, message.content),
                         ),
+                        if (onReflect != null)
+                          _MiniAction(
+                            icon: Icons.auto_awesome_rounded,
+                            tooltip: 'Reflect & save to notes',
+                            onPressed: onReflect!,
+                          ),
                         if (onSpeak != null)
                           _MiniAction(
                             icon: isSpeaking

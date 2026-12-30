@@ -7,7 +7,10 @@ import '../state/providers.dart';
 /// Phone-friendly editor for the local Markdown notebook and on-demand
 /// skills, adapted from My Marimo's local-first data model.
 class NotebookSheet extends ConsumerStatefulWidget {
-  const NotebookSheet({super.key});
+  const NotebookSheet({super.key, this.initialTab = 0});
+
+  /// 0 = Notes, 1 = Reminders, 2 = Skills.
+  final int initialTab;
 
   @override
   ConsumerState<NotebookSheet> createState() => _NotebookSheetState();
@@ -15,10 +18,11 @@ class NotebookSheet extends ConsumerStatefulWidget {
 
 class _NotebookSheetState extends ConsumerState<NotebookSheet> {
   bool _loading = true;
-  bool _showSkills = false;
+  late int _tab = widget.initialTab.clamp(0, 2);
   String? _error;
   List<NoteSummary> _notes = const [];
   List<NotebookSkill> _skills = const [];
+  List<NotebookReminder> _reminders = const [];
 
   NotebookService get _service => ref.read(notebookServiceProvider);
 
@@ -32,10 +36,12 @@ class _NotebookSheetState extends ConsumerState<NotebookSheet> {
     try {
       final notes = await _service.listNotes();
       final skills = await _service.listSkills();
+      final reminders = await _service.listReminders();
       if (!mounted) return;
       setState(() {
         _notes = notes;
         _skills = skills;
+        _reminders = reminders;
         _error = null;
         _loading = false;
       });
@@ -104,6 +110,104 @@ class _NotebookSheetState extends ConsumerState<NotebookSheet> {
       await _service.deleteNote(note.date);
       await _load();
       if (mounted) _toast('Deleted notes/${note.date}.md');
+    } on NotebookException catch (e) {
+      if (mounted) _toast(e.message);
+    }
+  }
+
+  Future<void> _addReminder() async {
+    final draft = await showDialog<({String task, String? due})>(
+      context: context,
+      builder: (_) => const _ReminderEditorDialog(),
+    );
+    if (draft == null || !mounted) return;
+    try {
+      await _service.appendReminder(draft.task, due: draft.due);
+      await _load();
+      if (mounted) _toast('Reminder saved.');
+    } on NotebookException catch (e) {
+      if (mounted) _toast(e.message);
+    }
+  }
+
+  Future<void> _toggleReminder(NotebookReminder reminder) async {
+    try {
+      final result = await _service.setReminderCompleted(
+        reminder.task,
+        done: !reminder.done,
+      );
+      if (result.status == ReminderMutationStatus.ambiguous && mounted) {
+        _toast('More than one reminder matches. Match it by a unique name.');
+        return;
+      }
+      await _load();
+    } on NotebookException catch (e) {
+      if (mounted) _toast(e.message);
+    }
+  }
+
+  Future<void> _snoozeReminder(NotebookReminder reminder) async {
+    try {
+      final result = await _service.snoozeReminder(reminder.task, minutes: 15);
+      if (result.status == ReminderMutationStatus.ambiguous) {
+        if (mounted) {
+          _toast('More than one reminder matches. Match it by a unique name.');
+        }
+        return;
+      }
+      await _load();
+      if (mounted && result.dueLabel != null) {
+        _toast('Snoozed until ${result.dueLabel}.');
+      }
+    } on NotebookException catch (e) {
+      if (mounted) _toast(e.message);
+    }
+  }
+
+  Future<void> _deleteReminder(NotebookReminder reminder) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete reminder?'),
+        content: Text('Remove "${reminder.task}" from REMINDERS.md?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final result = await _service.removeReminder(reminder.rawLine);
+      if (result.status == ReminderMutationStatus.ambiguous) {
+        if (mounted) {
+          _toast('More than one reminder matches. Match it by a unique name.');
+        }
+        return;
+      }
+      await _load();
+      if (mounted) _toast('Reminder removed.');
+    } on NotebookException catch (e) {
+      if (mounted) _toast(e.message);
+    }
+  }
+
+  Future<void> _clearCompletedReminders() async {
+    try {
+      final removed = await _service.clearCompletedReminders();
+      await _load();
+      if (!mounted) return;
+      _toast(
+        removed == 0
+            ? 'No completed reminders to clear.'
+            : 'Cleared $removed completed reminder${removed == 1 ? '' : 's'}.',
+      );
     } on NotebookException catch (e) {
       if (mounted) _toast(e.message);
     }
@@ -210,22 +314,28 @@ class _NotebookSheetState extends ConsumerState<NotebookSheet> {
                 ],
               ),
               const SizedBox(height: 4),
-              SegmentedButton<bool>(
+              SegmentedButton<int>(
+                showSelectedIcon: false,
                 segments: const [
-                  ButtonSegment<bool>(
-                    value: false,
+                  ButtonSegment<int>(
+                    value: 0,
                     icon: Icon(Icons.edit_note_rounded),
                     label: Text('Notes'),
                   ),
-                  ButtonSegment<bool>(
-                    value: true,
+                  ButtonSegment<int>(
+                    value: 1,
+                    icon: Icon(Icons.checklist_rounded),
+                    label: Text('Reminders'),
+                  ),
+                  ButtonSegment<int>(
+                    value: 2,
                     icon: Icon(Icons.auto_awesome_rounded),
                     label: Text('Skills'),
                   ),
                 ],
-                selected: {_showSkills},
+                selected: {_tab},
                 onSelectionChanged: (selection) {
-                  setState(() => _showSkills = selection.first);
+                  setState(() => _tab = selection.first);
                 },
               ),
               const SizedBox(height: 10),
@@ -237,9 +347,11 @@ class _NotebookSheetState extends ConsumerState<NotebookSheet> {
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
-                    : (_showSkills
-                          ? _buildSkills(context)
-                          : _buildNotes(context)),
+                    : switch (_tab) {
+                        1 => _buildReminders(context),
+                        2 => _buildSkills(context),
+                        _ => _buildNotes(context),
+                      },
               ),
             ],
           ),
@@ -308,6 +420,141 @@ class _NotebookSheetState extends ConsumerState<NotebookSheet> {
     );
   }
 
+  Widget _buildReminders(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final now = DateTime.now();
+    final active = _reminders.where((r) => !r.done).toList(growable: false);
+    final completed = _reminders.where((r) => r.done).toList(growable: false);
+    return ListView(
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                'A plain Markdown checklist in REMINDERS.md. Due times trigger '
+                'a local alert in the app; ask the model to add, finish, '
+                'snooze, or remove reminders.',
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.icon(
+              onPressed: _addReminder,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Add reminder'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (active.isEmpty && completed.isEmpty)
+          Card(
+            child: ListTile(
+              leading: Icon(Icons.checklist_rounded, color: scheme.primary),
+              title: const Text('No reminders yet'),
+              subtitle: const Text(
+                'Tap Add reminder, or ask the model to remind you with the '
+                'add_reminder tool. Include a time to get a due alert.',
+              ),
+            ),
+          )
+        else ...[
+          if (active.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Text(
+                'All caught up.',
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            )
+          else
+            for (final reminder in active)
+              Card(
+                child: ListTile(
+                  leading: Checkbox(
+                    value: false,
+                    onChanged: (_) => _toggleReminder(reminder),
+                  ),
+                  title: Text(reminder.task),
+                  subtitle: Text(
+                    reminder.dueLabel == null
+                        ? 'No due time'
+                        : 'Due ${reminder.dueLabel}'
+                              '${reminder.isDue(now) ? ' · overdue' : ''}',
+                    style: reminder.isDue(now)
+                        ? TextStyle(
+                            color: scheme.error,
+                            fontWeight: FontWeight.w600,
+                          )
+                        : null,
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'Snooze 15 minutes',
+                        onPressed: () => _snoozeReminder(reminder),
+                        icon: const Icon(Icons.snooze_rounded),
+                      ),
+                      IconButton(
+                        tooltip: 'Delete reminder',
+                        onPressed: () => _deleteReminder(reminder),
+                        icon: const Icon(Icons.delete_outline_rounded),
+                      ),
+                    ],
+                  ),
+                  onTap: () => _toggleReminder(reminder),
+                ),
+              ),
+          if (completed.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Completed (${completed.length})',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: _clearCompletedReminders,
+                  icon: const Icon(Icons.clear_all_rounded, size: 18),
+                  label: const Text('Clear completed'),
+                ),
+              ],
+            ),
+            for (final reminder in completed)
+              Card(
+                child: ListTile(
+                  leading: Checkbox(
+                    value: true,
+                    onChanged: (_) => _toggleReminder(reminder),
+                  ),
+                  title: Text(
+                    reminder.task,
+                    style: const TextStyle(
+                      decoration: TextDecoration.lineThrough,
+                    ),
+                  ),
+                  subtitle: reminder.dueLabel == null
+                      ? null
+                      : Text('Was due ${reminder.dueLabel}'),
+                  trailing: IconButton(
+                    tooltip: 'Delete reminder',
+                    onPressed: () => _deleteReminder(reminder),
+                    icon: const Icon(Icons.delete_outline_rounded),
+                  ),
+                  onTap: () => _toggleReminder(reminder),
+                ),
+              ),
+          ],
+        ],
+      ],
+    );
+  }
+
   Widget _buildSkills(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return ListView(
@@ -345,8 +592,9 @@ class _NotebookSheetState extends ConsumerState<NotebookSheet> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Add your own workflow, or start with the daily-review '
-                    'and meeting-notes examples from My Marimo.',
+                    'Add your own workflow, or start with the built-in '
+                    'examples: daily review, meeting notes, morning brief, '
+                    'research brief, trip planner, and more.',
                     style: Theme.of(context).textTheme.bodySmall
                         ?.copyWith(color: scheme.onSurfaceVariant),
                   ),
@@ -590,6 +838,124 @@ class _SkillEditorDialogState extends State<_SkillEditorDialog> {
         FilledButton(
           onPressed: _saving ? null : _save,
           child: Text(_saving ? 'Saving…' : 'Save'),
+        ),
+      ],
+    );
+  }
+}
+
+String _reminderDueText(DateTime date) {
+  final year = date.year.toString().padLeft(4, '0');
+  final month = date.month.toString().padLeft(2, '0');
+  final day = date.day.toString().padLeft(2, '0');
+  final hour = date.hour.toString().padLeft(2, '0');
+  final minute = date.minute.toString().padLeft(2, '0');
+  return '$year-$month-$day $hour:$minute';
+}
+
+class _ReminderEditorDialog extends StatefulWidget {
+  const _ReminderEditorDialog();
+
+  @override
+  State<_ReminderEditorDialog> createState() => _ReminderEditorDialogState();
+}
+
+class _ReminderEditorDialogState extends State<_ReminderEditorDialog> {
+  final _task = TextEditingController();
+  final _due = TextEditingController();
+
+  @override
+  void dispose() {
+    _task.dispose();
+    _due.dispose();
+    super.dispose();
+  }
+
+  void _setDue(DateTime date) {
+    _due.text = _reminderDueText(date);
+    setState(() {});
+  }
+
+  void _submit() {
+    final task = _task.text.trim();
+    if (task.isEmpty) return;
+    final due = _due.text.trim();
+    Navigator.of(context).pop((task: task, due: due.isEmpty ? null : due));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final tomorrowMorning = DateTime(now.year, now.month, now.day + 1, 9);
+    final evening = DateTime(now.year, now.month, now.day, 18);
+    final tonight = evening.isAfter(now)
+        ? evening
+        : DateTime(now.year, now.month, now.day + 1, 18);
+    return AlertDialog(
+      title: const Text('Add reminder'),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _task,
+                autofocus: true,
+                textInputAction: TextInputAction.next,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(
+                  labelText: 'Reminder',
+                  hintText: 'e.g. Call the supplier',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _due,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _submit(),
+                decoration: const InputDecoration(
+                  labelText: 'Due time (optional)',
+                  hintText: 'YYYY-MM-DD HH:MM',
+                  helperText:
+                      'A structured due time triggers a local alert while the '
+                      'app is open. Other labels stay as notes.',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  ActionChip(
+                    label: const Text('In 1 hour'),
+                    onPressed: () => _setDue(now.add(const Duration(hours: 1))),
+                  ),
+                  ActionChip(
+                    label: const Text('Tomorrow 9:00'),
+                    onPressed: () => _setDue(tomorrowMorning),
+                  ),
+                  ActionChip(
+                    label: const Text('Evening 18:00'),
+                    onPressed: () => _setDue(tonight),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _task.text.trim().isEmpty ? null : _submit,
+          child: const Text('Add'),
         ),
       ],
     );

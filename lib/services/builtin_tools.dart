@@ -168,14 +168,15 @@ List<McpTool> builtinTools({
       serverId: builtinServerId,
       name: 'read_notes',
       description:
-          'Read a local daily notebook note. target is "today" (default) '
-          'or a YYYY-MM-DD date.',
+          'Read a local daily notebook note or the reminders list. target is '
+          '"today" (default), "reminders", or a YYYY-MM-DD date.',
       inputSchema: {
         'type': 'object',
         'properties': {
           'target': {
             'type': 'string',
-            'description': '"today" or YYYY-MM-DD (default today).',
+            'description':
+                '"today", "reminders", or YYYY-MM-DD (default today).',
           },
         },
       },
@@ -200,8 +201,8 @@ List<McpTool> builtinTools({
       serverId: builtinServerId,
       name: 'search_notes',
       description:
-          'Keyword search across local daily notes and saved skills. Use '
-          'search_chat_history for earlier chat messages.',
+          'Keyword search across local daily notes, REMINDERS.md, and saved '
+          'skills. Use search_chat_history for earlier chat messages.',
       inputSchema: {
         'type': 'object',
         'properties': {
@@ -230,6 +231,82 @@ List<McpTool> builtinTools({
           },
         },
         'required': ['name'],
+      },
+    ),
+    McpTool(
+      serverId: builtinServerId,
+      name: 'add_reminder',
+      description:
+          'Add a checklist reminder to local REMINDERS.md. Include a due time '
+          'when the user asks to be reminded at a specific time; reminders '
+          'with a due time trigger a local due alert in the app.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'task': {'type': 'string', 'description': 'Reminder task.'},
+          'due': {
+            'type': 'string',
+            'description':
+                'Optional "YYYY-MM-DD HH:MM" due time, or a short label.',
+          },
+        },
+        'required': ['task'],
+      },
+    ),
+    McpTool(
+      serverId: builtinServerId,
+      name: 'complete_reminder',
+      description:
+          'Mark one local REMINDERS.md item done or undone. If multiple '
+          'reminders match, ask the user which one instead of guessing.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'query': {
+            'type': 'string',
+            'description': 'Unique reminder text match.',
+          },
+          'done': {
+            'type': 'boolean',
+            'description': 'True for done (default), false to reopen.',
+          },
+        },
+        'required': ['query'],
+      },
+    ),
+    McpTool(
+      serverId: builtinServerId,
+      name: 'snooze_reminder',
+      description:
+          'Snooze one active local reminder forward from now or its due time. '
+          'If multiple reminders match, ask the user which one.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'query': {
+            'type': 'string',
+            'description': 'Unique reminder text match.',
+          },
+          'minutes': {
+            'type': 'number',
+            'description': 'Minutes to snooze, 1-10080 (default 15).',
+          },
+        },
+        'required': ['query'],
+      },
+    ),
+    McpTool(
+      serverId: builtinServerId,
+      name: 'remove_reminder',
+      description:
+          'Remove a uniquely matched item from local REMINDERS.md. If '
+          'multiple reminders match, ask the user which one.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'query': {'type': 'string', 'description': 'Reminder text match.'},
+        },
+        'required': ['query'],
       },
     ),
   ],

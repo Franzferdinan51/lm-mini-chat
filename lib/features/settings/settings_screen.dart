@@ -123,12 +123,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Future<void> _openNotebook() async {
+  Future<void> _openNotebook({int initialTab = 0}) async {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => const NotebookSheet(),
+      builder: (_) => NotebookSheet(initialTab: initialTab),
     );
   }
 
@@ -575,21 +575,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   contentPadding: EdgeInsets.zero,
                   value: settings.notebookEnabled,
                   onChanged: (value) => controller.setNotebookEnabled(value),
-                  title: const Text('Notes & skills'),
+                  title: const Text('Notes, reminders & skills'),
                   subtitle: const Text(
-                    'Let the model save daily notes and load personal skills '
-                    'from this device. Incognito chats always skip them.',
+                    'Let the model save daily notes, keep reminders, and load '
+                    'personal skills from this device. Incognito chats always '
+                    'skip them.',
                   ),
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.edit_note_rounded),
-                  title: const Text('Notebook & skills'),
+                  title: const Text('Notebook, reminders & skills'),
                   subtitle: const Text(
-                    'Write Markdown daily notes and manage on-demand skills.',
+                    'Write Markdown daily notes, manage reminders, and edit '
+                    'on-demand skills.',
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: _openNotebook,
+                  onTap: () => _openNotebook(),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.checklist_rounded),
+                  title: const Text('Reminders'),
+                  subtitle: const Text(
+                    'Check off tasks, snooze 15 minutes, and see due reminders.',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _openNotebook(initialTab: 1),
                 ),
                 const SizedBox(height: 8),
                 Text(

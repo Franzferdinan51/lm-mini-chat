@@ -9,6 +9,7 @@ import 'features/settings/settings_screen.dart';
 import 'state/providers.dart';
 import 'theme/app_theme.dart';
 import 'widgets/app_lock.dart';
+import 'widgets/reminder_watcher.dart';
 
 /// Root widget: theme from [settingsProvider], four-tab shell
 /// (Chat / Models / Connectors / Settings) with an [IndexedStack] so each tab
@@ -35,8 +36,8 @@ class LmMiniChatApp extends ConsumerWidget {
         child: !settings.loaded
             ? const _BootSplash()
             : settings.onboardingComplete
-                ? _HomeShell(initialIndex: initialIndex)
-                : const OnboardingScreen(),
+            ? _HomeShell(initialIndex: initialIndex)
+            : const OnboardingScreen(),
       ),
     );
   }
@@ -71,8 +72,9 @@ class _BootSplash extends StatelessWidget {
             const SizedBox(height: 14),
             Text(
               'LM Mini Chat',
-              style: theme.textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w800),
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
             ),
             const SizedBox(height: 16),
             const SizedBox(
@@ -109,7 +111,9 @@ class _HomeShellState extends State<_HomeShell> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: IndexedStack(index: _index, children: _pages),
+      body: ReminderWatcher(
+        child: IndexedStack(index: _index, children: _pages),
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (i) => setState(() => _index = i),

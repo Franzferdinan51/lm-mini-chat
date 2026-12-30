@@ -224,7 +224,13 @@ class McpClient {
       <String, dynamic>{'name': toolName, 'arguments': arguments},
       sessionId: sessionId,
     );
-    return _flattenResult(result);
+    final text = _flattenResult(result);
+    if (result['isError'] == true) {
+      throw McpException(
+        text.isEmpty ? '${server.name}/$toolName reported an error.' : text,
+      );
+    }
+    return text;
   }
 
   Future<String?> _initialize(McpServerConfig server) async {
@@ -435,9 +441,8 @@ class McpClient {
     }
     if (out.isEmpty) out.write(jsonEncode(result));
     final text = out.toString().trim();
-    final prefixed = result['isError'] == true ? 'Error: $text' : text;
-    return prefixed.length > 12000
-        ? '${prefixed.substring(0, 12000)}…'
-        : prefixed;
+    return text.length > 12000
+        ? '${text.substring(0, 12000)}…'
+        : text;
   }
 }

@@ -135,4 +135,51 @@ void main() {
       ),
     );
   });
+
+  test('callTool treats an isError result as a failed tool call', () async {
+    final client = MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      switch (body['method']) {
+        case 'initialize':
+          return http.Response(
+            jsonEncode({
+              'jsonrpc': '2.0',
+              'id': body['id'],
+              'result': <String, dynamic>{},
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        case 'notifications/initialized':
+          return http.Response('', 202);
+        case 'tools/call':
+          return http.Response(
+            jsonEncode({
+              'jsonrpc': '2.0',
+              'id': body['id'],
+              'result': {
+                'isError': true,
+                'content': [
+                  {'type': 'text', 'text': 'Repository not found'}
+                ],
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        default:
+          return http.Response('bad', 500);
+      }
+    });
+    await expectLater(
+      McpClient(client: client).callTool(server, 'search_repos', {'q': 'x'}),
+      throwsA(
+        isA<McpException>().having(
+          (e) => e.message,
+          'message',
+          contains('Repository not found'),
+        ),
+      ),
+    );
+  });
 }

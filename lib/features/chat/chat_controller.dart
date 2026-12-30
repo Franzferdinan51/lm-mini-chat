@@ -2199,6 +2199,8 @@ Commands run on this device only.''';
                     BuiltinToolException(:final message) => message,
                     _ => 'Tool failed: $e',
                   };
+                  final rateLimited =
+                      e is BuiltinToolException && e.rateLimited;
                   toolTraces.add(McpToolTrace(
                     serverId: toolCall.serverId,
                     toolName: toolCall.toolName,
@@ -2206,16 +2208,28 @@ Commands run on this device only.''';
                     error: message,
                   ));
                   // Give the model the error so it can explain the failure or
-                  // try another tool instead of abandoning the reply.
+                  // try another tool instead of abandoning the reply. A rate
+                  // limit is terminal for this turn: retrying just burns more
+                  // requests and produces more failed tool cards.
                   requestHistory = [
                     ...requestHistory,
                     ChatMessage(role: ChatRole.assistant, content: content),
                     ChatMessage(
                       role: ChatRole.user,
-                      content: 'Tool call ${toolCall.serverId}/'
-                          '${toolCall.toolName} failed: $message\n\n'
-                          'Explain the failure to the user, or try a different '
-                          'tool or arguments. Do not repeat the exact same call.',
+                      content: rateLimited
+                          ? 'Tool call ${toolCall.serverId}/'
+                              '${toolCall.toolName} was rate limited: '
+                              '$message\n\n'
+                              'The provider is temporarily refusing requests. '
+                              'Do not call web_search again in this turn. '
+                              'Answer using the information and results you '
+                              'already have, or tell the user the search limit '
+                              'was reached and when to try again.'
+                          : 'Tool call ${toolCall.serverId}/'
+                              '${toolCall.toolName} failed: $message\n\n'
+                              'Explain the failure to the user, or try a '
+                              'different tool or arguments. Do not repeat the '
+                              'exact same call.',
                     ),
                   ];
                   final reset = [...state.messages];

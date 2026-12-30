@@ -567,7 +567,9 @@ final webSearchServiceProvider = Provider<WebSearchService>((ref) {
 });
 
 final builtinToolExecutorProvider = Provider<BuiltinToolExecutor>((ref) {
-  final executor = BuiltinToolExecutor();
+  final executor = BuiltinToolExecutor(
+    searchService: ref.watch(webSearchServiceProvider),
+  );
   ref.onDispose(executor.dispose);
   return executor;
 });

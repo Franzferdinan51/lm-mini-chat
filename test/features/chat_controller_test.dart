@@ -1295,6 +1295,57 @@ void main() {
       await pumpEventQueue(times: 40);
       expect(s().messages.last.content, 'Here is the latest.');
     });
+
+    test('web_search rate limit stops the model retrying in the same turn',
+        () async {
+      final stub = StubHttpClient((request) async {
+        return streamedResponse(
+          [
+            utf8.encode(jsonEncode({
+              'detail': {'error': 'Too many requests'},
+            })),
+          ],
+          statusCode: 429,
+          headers: const {
+            'content-type': 'application/json',
+            'retry-after': '30',
+          },
+        );
+      });
+      final search = WebSearchService(client: stub);
+      make(overrides: [
+        webSearchServiceProvider.overrideWithValue(search),
+        builtinToolExecutorProvider.overrideWithValue(
+          BuiltinToolExecutor(searchService: search),
+        ),
+      ]);
+      final notifier = container.read(settingsProvider.notifier);
+      await notifier.setSearchProvider(WebSearchProvider.searxng);
+      await notifier.setSearxngUrl('http://searx.local');
+
+      expect(await controller.send('search news'), isTrue);
+      engine.emitContent(
+        '```mcp\n'
+        '{"server":"builtin","tool":"web_search",'
+        '"arguments":{"query":"news"}}'
+        '\n```',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      expect(stub.requests, hasLength(1));
+      expect(engine.requests, hasLength(2));
+      expect(engine.requests.last.messages.last.content,
+          contains('was rate limited'));
+      expect(engine.requests.last.messages.last.content,
+          contains('Do not call web_search again'));
+      expect(s().messages.last.toolCalls.single.failed, isTrue);
+
+      engine.emitContent('Search is rate limited; try again in 30 seconds.');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      expect(s().messages.last.content, contains('rate limited'));
+    });
   });
 
   group('MCP tool calling', () {

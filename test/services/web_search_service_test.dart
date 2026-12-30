@@ -295,6 +295,150 @@ void main() {
     });
   });
 
+  group('WebSearchService rate limits and caching', () {
+    test('retries once after a short Retry-After and then succeeds', () async {
+      var calls = 0;
+      final waits = <Duration>[];
+      final stub = StubHttpClient((request) async {
+        calls += 1;
+        if (calls == 1) {
+          return streamedResponse(
+            [
+              utf8.encode(jsonEncode({
+                'detail': {'error': 'Too many requests'},
+              })),
+            ],
+            statusCode: 429,
+            headers: const {
+              'content-type': 'application/json',
+              'retry-after': '1',
+            },
+          );
+        }
+        return jsonResponse({
+          'results': [
+            {
+              'title': 'Recovered',
+              'url': 'https://ok.example',
+              'content': 'Back online',
+            },
+          ],
+        });
+      });
+      final service = WebSearchService(
+        client: stub,
+        sleep: (d) async => waits.add(d),
+      );
+      final results = await service.search(
+        provider: WebSearchProvider.tavily,
+        query: 'latest news',
+        apiKey: 'tvly-test-key',
+      );
+      expect(calls, 2);
+      expect(waits, [const Duration(seconds: 1)]);
+      expect(results.single.title, 'Recovered');
+    });
+
+    test('caches identical searches briefly', () async {
+      var calls = 0;
+      final stub = StubHttpClient((_) async {
+        calls += 1;
+        return jsonResponse({
+          'results': [
+            {
+              'title': 'Result',
+              'url': 'https://result.example',
+              'content': 'Snippet',
+            },
+          ],
+        });
+      });
+      final now = DateTime(2026, 1, 1, 12);
+      final service = WebSearchService(client: stub, now: () => now);
+      final first = await service.search(
+        provider: WebSearchProvider.tavily,
+        query: 'same query',
+        apiKey: 'tvly-test-key',
+      );
+      final second = await service.search(
+        provider: WebSearchProvider.tavily,
+        query: '  SAME   query ',
+        apiKey: 'tvly-test-key',
+      );
+      expect(calls, 1);
+      expect(second.single.url, first.single.url);
+    });
+
+    test('respects Retry-After and cools down before making another request',
+        () async {
+      var calls = 0;
+      var now = DateTime(2026, 1, 1, 12);
+      final stub = StubHttpClient((_) async {
+        calls += 1;
+        if (calls == 1) {
+          return streamedResponse(
+            [
+              utf8.encode(jsonEncode({
+                'error': {'message': 'Monthly quota exceeded'},
+              })),
+            ],
+            statusCode: 429,
+            headers: const {
+              'content-type': 'application/json',
+              'retry-after': '60',
+            },
+          );
+        }
+        return jsonResponse({'query': 'second query'});
+      });
+      final service = WebSearchService(
+        client: stub,
+        now: () => now,
+        sleep: (_) async {},
+      );
+      await expectLater(
+        service.search(
+          provider: WebSearchProvider.brave,
+          query: 'first query',
+          apiKey: 'brave-test-key',
+        ),
+        throwsA(
+          isA<WebSearchRateLimitException>()
+              .having((e) => e.message, 'message', contains('Monthly quota exceeded'))
+              .having((e) => e.message, 'message', contains('1 minute'))
+              .having((e) => e.retryAfter, 'retryAfter',
+                  const Duration(seconds: 60)),
+        ),
+      );
+      expect(calls, 1);
+
+      await expectLater(
+        service.search(
+          provider: WebSearchProvider.brave,
+          query: 'second query',
+          apiKey: 'brave-test-key',
+        ),
+        throwsA(
+          isA<WebSearchRateLimitException>().having(
+            (e) => e.message,
+            'message',
+            contains('rate limit reached'),
+          ),
+        ),
+      );
+      expect(calls, 1, reason: 'cooldown should block another request');
+
+      now = now.add(const Duration(seconds: 61));
+      final results = await service.search(
+        provider: WebSearchProvider.brave,
+        query: 'second query',
+        apiKey: 'brave-test-key',
+      );
+      expect(calls, 2);
+      expect(results, isEmpty);
+    });
+  });
+
   test('off returns no results and makes no request', () async {
     final stub = StubHttpClient((_) async {
       fail('no request expected');

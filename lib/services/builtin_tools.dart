@@ -16,9 +16,10 @@ import 'web_search_service.dart';
 const String builtinServerId = 'builtin';
 
 class BuiltinToolException implements Exception {
-  const BuiltinToolException(this.message);
+  const BuiltinToolException(this.message, {this.rateLimited = false});
 
   final String message;
+  final bool rateLimited;
 
   @override
   String toString() => message;
@@ -169,11 +170,13 @@ class BuiltinToolExecutor {
     WebSearchService? searchService,
   })  : _client = client ?? http.Client(),
         _ownsClient = client == null,
-        _search = searchService ?? WebSearchService();
+        _search = searchService ?? WebSearchService(),
+        _ownsSearch = searchService == null;
 
   final http.Client _client;
   final bool _ownsClient;
   final WebSearchService _search;
+  final bool _ownsSearch;
 
   static const Duration _timeout = Duration(seconds: 20);
   static const int _defaultMaxChars = 12000;
@@ -291,6 +294,8 @@ class BuiltinToolExecutor {
         }
       }
       return buffer.toString().trim();
+    } on WebSearchRateLimitException catch (e) {
+      throw BuiltinToolException(e.message, rateLimited: true);
     } on WebSearchException catch (e) {
       throw BuiltinToolException(e.message);
     } catch (e) {
@@ -323,7 +328,9 @@ class BuiltinToolExecutor {
       final request = http.Request('GET', uri)
         ..headers.addAll(const {
           'Accept': 'text/html,application/json,text/plain;q=0.9,*/*;q=0.8',
-          'User-Agent': 'LM Mini Chat (Flutter)',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
+              '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
         });
       response = await _client.send(request).timeout(_timeout);
     } on TimeoutException {
@@ -331,6 +338,16 @@ class BuiltinToolExecutor {
           'Fetch timed out after ${_timeout.inSeconds}s.');
     } catch (e) {
       throw BuiltinToolException('Could not fetch $rawUrl: $e');
+    }
+    if (response.statusCode == 429) {
+      await response.stream.drain<void>().catchError((_) {});
+      final retry = response.headers['retry-after']?.trim() ?? '';
+      final seconds = int.tryParse(retry);
+      throw BuiltinToolException(
+        'Fetch was rate limited (HTTP 429) for $rawUrl. '
+        '${seconds == null ? 'Try again shortly.' : 'Try again in $seconds seconds.'}',
+        rateLimited: true,
+      );
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       await response.stream.drain<void>().catchError((_) {});
@@ -430,7 +447,7 @@ class BuiltinToolExecutor {
 
   void dispose() {
     if (_ownsClient) _client.close();
-    _search.dispose();
+    if (_ownsSearch) _search.dispose();
   }
 }
 

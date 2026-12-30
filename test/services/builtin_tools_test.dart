@@ -12,38 +12,60 @@ void main() {
         .map((t) => '${t.serverId}/${t.name}')
         .toList();
     expect(
-        withSearch,
-        containsAll(<String>[
-          'builtin/fetch',
-          'builtin/web_search',
-          'builtin/current_time',
-          'builtin/search_chat_history',
-          'builtin/calculator',
-        ]));
+      withSearch,
+      containsAll(<String>[
+        'builtin/fetch',
+        'builtin/web_search',
+        'builtin/current_time',
+        'builtin/search_chat_history',
+        'builtin/calculator',
+      ]),
+    );
 
-    final noSearch =
-        builtinTools(webSearchEnabled: false).map((t) => t.name).toList();
+    final noSearch = builtinTools(webSearchEnabled: false)
+        .map((t) => t.name)
+        .toList();
     expect(noSearch, contains('fetch'));
     expect(noSearch, isNot(contains('web_search')));
     expect(noSearch, isNot(contains('memory')));
     expect(
-      builtinTools(webSearchEnabled: false, memoryEnabled: true)
-          .map((t) => t.name),
+      builtinTools(
+        webSearchEnabled: false,
+        memoryEnabled: true,
+      ).map((t) => t.name),
       contains('memory'),
+    );
+    final plain = builtinTools(webSearchEnabled: false).map((t) => t.name);
+    expect(plain, isNot(contains('jot_note')));
+    final notebook = builtinTools(
+      webSearchEnabled: false,
+      notebookEnabled: true,
+    ).map((t) => t.name);
+    expect(
+      notebook,
+      containsAll(<String>[
+        'jot_note',
+        'read_notes',
+        'list_notes',
+        'search_notes',
+        'load_skill',
+      ]),
     );
   });
 
   test('fetch strips HTML/script content and returns readable text', () async {
-    final stub = StubHttpClient((_) async => streamedResponse(
-          [
-            utf8.encode(
-              '<html><head><title>T</title><script>alert(1)</script></head>'
-              '<body><h1>Hello</h1><p>World &amp; friends</p>'
-              '<style>.x{}</style></body></html>',
-            ),
-          ],
-          headers: const {'content-type': 'text/html; charset=utf-8'},
-        ));
+    final stub = StubHttpClient(
+      (_) async => streamedResponse(
+        [
+          utf8.encode(
+            '<html><head><title>T</title><script>alert(1)</script></head>'
+            '<body><h1>Hello</h1><p>World &amp; friends</p>'
+            '<style>.x{}</style></body></html>',
+          ),
+        ],
+        headers: const {'content-type': 'text/html; charset=utf-8'},
+      ),
+    );
     final executor = BuiltinToolExecutor(client: stub);
     final text = await executor.execute(
       name: 'fetch',
@@ -59,26 +81,31 @@ void main() {
     executor.dispose();
   });
 
-  test('fetch detects HTML without content-type and decodes entities',
-      () async {
-    final stub = StubHttpClient((_) async => streamedResponse(
+  test(
+    'fetch detects HTML without content-type and decodes entities',
+    () async {
+      final stub = StubHttpClient(
+        (_) async => streamedResponse(
           [
             utf8.encode(
-                '<html><body><p>Tom &#x27;n&#39; Jerry&#x2014;</p></body></html>')
+              '<html><body><p>Tom &#x27;n&#39; Jerry&#x2014;</p></body></html>',
+            ),
           ],
           headers: const {'content-type': 'application/octet-stream'},
-        ));
-    final executor = BuiltinToolExecutor(client: stub);
-    final text = await executor.execute(
-      name: 'fetch',
-      arguments: const {'url': 'https://example.com/noctype'},
-      searchProvider: WebSearchProvider.off,
-      searxngUrl: '',
-    );
-    expect(text, contains("Tom 'n' Jerry—"));
-    expect(text, isNot(contains('<html>')));
-    executor.dispose();
-  });
+        ),
+      );
+      final executor = BuiltinToolExecutor(client: stub);
+      final text = await executor.execute(
+        name: 'fetch',
+        arguments: const {'url': 'https://example.com/noctype'},
+        searchProvider: WebSearchProvider.off,
+        searxngUrl: '',
+      );
+      expect(text, contains("Tom 'n' Jerry—"));
+      expect(text, isNot(contains('<html>')));
+      executor.dispose();
+    },
+  );
 
   test('fetch rejects non-http URLs without a network call', () async {
     final stub = StubHttpClient((_) async {
@@ -103,15 +130,17 @@ void main() {
       expect(request.url.host, 'searx.local');
       return streamedResponse(
         [
-          utf8.encode(jsonEncode({
-            'results': [
-              {
-                'title': 'Result One',
-                'url': 'https://one.example',
-                'content': 'Fact one',
-              },
-            ],
-          })),
+          utf8.encode(
+            jsonEncode({
+              'results': [
+                {
+                  'title': 'Result One',
+                  'url': 'https://one.example',
+                  'content': 'Fact one',
+                },
+              ],
+            }),
+          ),
         ],
         headers: const {'content-type': 'application/json'},
       );
@@ -181,8 +210,9 @@ void main() {
           searchProvider: WebSearchProvider.off,
           searxngUrl: '',
         )
-        .catchError((Object e) =>
-            'error: ${e is BuiltinToolException ? e.message : e}');
+        .catchError(
+          (Object e) => 'error: ${e is BuiltinToolException ? e.message : e}',
+        );
     expect(bad, contains('error:'));
     executor.dispose();
   });
@@ -199,9 +229,11 @@ void main() {
     executor.dispose();
   });
 
-  test('fetch decodes escaped entities exactly once and ignores bad ones',
-      () async {
-    final stub = StubHttpClient((_) async => streamedResponse(
+  test(
+    'fetch decodes escaped entities exactly once and ignores bad ones',
+    () async {
+      final stub = StubHttpClient(
+        (_) async => streamedResponse(
           [
             utf8.encode(
               '<html><body><p>&amp;lt; &#999999999; &#x110000; ok</p>'
@@ -209,26 +241,30 @@ void main() {
             ),
           ],
           headers: const {'content-type': 'text/html; charset=utf-8'},
-        ));
-    final executor = BuiltinToolExecutor(client: stub);
-    final text = await executor.execute(
-      name: 'fetch',
-      arguments: const {'url': 'https://example.com/entities'},
-      searchProvider: WebSearchProvider.off,
-      searxngUrl: '',
-    );
-    expect(text, contains('&lt;'));
-    expect(text, isNot(contains('< ok')));
-    expect(text, contains('ok'));
-    executor.dispose();
-  });
+        ),
+      );
+      final executor = BuiltinToolExecutor(client: stub);
+      final text = await executor.execute(
+        name: 'fetch',
+        arguments: const {'url': 'https://example.com/entities'},
+        searchProvider: WebSearchProvider.off,
+        searxngUrl: '',
+      );
+      expect(text, contains('&lt;'));
+      expect(text, isNot(contains('< ok')));
+      expect(text, contains('ok'));
+      executor.dispose();
+    },
+  );
 
   test('fetch caps large response bodies before decoding', () async {
     final big = '<html><body><p>${'a' * (3 * 1024 * 1024)}</p></body></html>';
-    final stub = StubHttpClient((_) async => streamedResponse(
-          [utf8.encode(big)],
-          headers: const {'content-type': 'text/html; charset=utf-8'},
-        ));
+    final stub = StubHttpClient(
+      (_) async => streamedResponse(
+        [utf8.encode(big)],
+        headers: const {'content-type': 'text/html; charset=utf-8'},
+      ),
+    );
     final executor = BuiltinToolExecutor(client: stub);
     final text = await executor.execute(
       name: 'fetch',

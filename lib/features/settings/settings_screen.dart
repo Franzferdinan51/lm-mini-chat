@@ -12,6 +12,7 @@ import '../../services/server_profiles.dart';
 import '../../services/web_search_service.dart';
 import '../../state/providers.dart';
 import '../../widgets/memory_sheet.dart';
+import '../../widgets/notebook_sheet.dart';
 import '../../widgets/server_discovery_sheet.dart';
 import '../onboarding/onboarding_screen.dart';
 
@@ -119,6 +120,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       isScrollControlled: true,
       showDragHandle: true,
       builder: (_) => const MemorySheet(),
+    );
+  }
+
+  Future<void> _openNotebook() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const NotebookSheet(),
     );
   }
 
@@ -278,10 +288,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     await _flushKey();
     final settings = ref.read(settingsProvider);
     final stopwatch = Stopwatch()..start();
-    final ok = await ref.read(modelServiceProvider).ping(
-          baseUrl: settings.baseUrl,
-          apiKey: settings.apiKey,
-        );
+    final ok = await ref
+        .read(modelServiceProvider)
+        .ping(baseUrl: settings.baseUrl, apiKey: settings.apiKey);
     stopwatch.stop();
     if (!mounted) return;
     var modelCount = 0;
@@ -328,7 +337,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final controller = ref.read(settingsProvider.notifier);
     final scheme = Theme.of(context).colorScheme;
     final urlInvalid = _urlTouched && !_isValidUrl(_baseUrl.text);
-    final isDefaultParams = params.temperature == 0.7 &&
+    final isDefaultParams =
+        params.temperature == 0.7 &&
         params.topP == 0.95 &&
         params.topK == 40 &&
         params.maxTokens == 2048;
@@ -369,8 +379,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               children: [
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading:
-                      Icon(Icons.auto_awesome_rounded, color: scheme.primary),
+                  leading: Icon(
+                    Icons.auto_awesome_rounded,
+                    color: scheme.primary,
+                  ),
                   title: const Text('Setup wizard'),
                   subtitle: const Text(
                     'Find a server, pick a model and choose your assistant',
@@ -398,7 +410,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     errorText: urlInvalid
                         ? 'Enter a valid http:// or https:// URL'
                         : null,
-                    helperText: 'Your LM Studio / LM Link / LocalAI base URL, '
+                    helperText:
+                        'Your LM Studio / LM Link / LocalAI base URL, '
                         'including /v1.',
                     helperMaxLines: 2,
                     prefixIcon: const Icon(Icons.link_rounded),
@@ -481,11 +494,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               size: 16,
                               color: _testOk!
                                   ? Theme.of(context)
-                                      .colorScheme
-                                      .onPrimaryContainer
+                                        .colorScheme
+                                        .onPrimaryContainer
                                   : Theme.of(context)
-                                      .colorScheme
-                                      .onErrorContainer,
+                                        .colorScheme
+                                        .onErrorContainer,
                             ),
                             const SizedBox(width: 6),
                             Text(
@@ -503,8 +516,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Text(
                   'Changes are saved automatically on this device.',
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),
@@ -558,6 +571,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: _openMemory,
                 ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: settings.notebookEnabled,
+                  onChanged: (value) => controller.setNotebookEnabled(value),
+                  title: const Text('Notes & skills'),
+                  subtitle: const Text(
+                    'Let the model save daily notes and load personal skills '
+                    'from this device. Incognito chats always skip them.',
+                  ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.edit_note_rounded),
+                  title: const Text('Notebook & skills'),
+                  subtitle: const Text(
+                    'Write Markdown daily notes and manage on-demand skills.',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _openNotebook,
+                ),
                 const SizedBox(height: 8),
                 Text(
                   'Tool call limit',
@@ -567,9 +600,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Text(
                   'How many tool rounds one reply may run before it must '
                   'answer. 0 means Unlimited.',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
                 ),
                 const SizedBox(height: 8),
                 Wrap(
@@ -609,7 +641,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               accent: scheme.primary,
               icon: Icons.travel_explore_rounded,
               title: 'Web search',
-              subtitle: 'Optional tool: let the model search the web when it '
+              subtitle:
+                  'Optional tool: let the model search the web when it '
                   'needs current information.',
               children: [
                 Wrap(
@@ -641,9 +674,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   Text(
                     'Off — the model answers from its own knowledge. Pick a '
                     'provider to give it fresh web results with each message.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
                   )
                 else if (settings.searchProvider == WebSearchProvider.searxng)
                   TextField(
@@ -661,12 +693,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       floatingLabelBehavior: FloatingLabelBehavior.always,
                       contentPadding: const EdgeInsets.fromLTRB(16, 22, 16, 12),
                       hintText: 'http://192.168.1.50:8080',
-                      errorText: _searxngTouched &&
+                      errorText:
+                          _searxngTouched &&
                               _searxngUrl.text.trim().isNotEmpty &&
                               !_isValidUrl(_searxngUrl.text)
                           ? 'Enter a valid http:// or https:// URL'
                           : null,
-                      helperText: 'Your own SearXNG instance. The app calls '
+                      helperText:
+                          'Your own SearXNG instance. The app calls '
                           '{url}/search?q=…&format=json, so JSON must be '
                           'enabled on the instance (search.formats: '
                           '[html, json]).',
@@ -689,7 +723,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       labelText: 'Tavily API key',
                       floatingLabelBehavior: FloatingLabelBehavior.always,
                       contentPadding: const EdgeInsets.fromLTRB(16, 22, 16, 12),
-                      helperText: 'Sent only to api.tavily.com. Stored in the '
+                      helperText:
+                          'Sent only to api.tavily.com. Stored in the '
                           'device secure store.',
                       helperMaxLines: 2,
                       prefixIcon: const Icon(Icons.key_rounded),
@@ -699,8 +734,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               ? Icons.visibility_outlined
                               : Icons.visibility_off_outlined,
                         ),
-                        tooltip:
-                            _obscureTavily ? 'Show API key' : 'Hide API key',
+                        tooltip: _obscureTavily
+                            ? 'Show API key'
+                            : 'Hide API key',
                         onPressed: () =>
                             setState(() => _obscureTavily = !_obscureTavily),
                       ),
@@ -721,7 +757,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       labelText: 'Brave Search API key',
                       floatingLabelBehavior: FloatingLabelBehavior.always,
                       contentPadding: const EdgeInsets.fromLTRB(16, 22, 16, 12),
-                      helperText: 'Sent only to api.search.brave.com. Stored '
+                      helperText:
+                          'Sent only to api.search.brave.com. Stored '
                           'in the device secure store.',
                       helperMaxLines: 2,
                       prefixIcon: const Icon(Icons.key_rounded),
@@ -731,8 +768,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               ? Icons.visibility_outlined
                               : Icons.visibility_off_outlined,
                         ),
-                        tooltip:
-                            _obscureBrave ? 'Show API key' : 'Hide API key',
+                        tooltip: _obscureBrave
+                            ? 'Show API key'
+                            : 'Hide API key',
                         onPressed: () =>
                             setState(() => _obscureBrave = !_obscureBrave),
                       ),
@@ -742,9 +780,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Text(
                   'Queries go only to the provider you pick — never to this '
                   'app or anyone else.',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
                 ),
               ],
             ),
@@ -799,8 +836,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   max: 8192,
                   divisions: 63,
                   display: '${params.maxTokens}',
-                  onChanged: (v) => controller
-                      .setParams(params.copyWith(maxTokens: v.round())),
+                  onChanged: (v) => controller.setParams(
+                    params.copyWith(maxTokens: v.round()),
+                  ),
                 ),
               ],
             ),
@@ -887,12 +925,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             'is stored only on this phone. Prompts go only to the '
                             'endpoint above; web-search queries go only to the '
                             'search provider you select.',
-                            style:
-                                Theme.of(context).textTheme.bodySmall?.copyWith(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurfaceVariant,
-                                    ),
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
                           ),
                         ],
                       ),
@@ -906,8 +944,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               child: Text(
                 'LM Mini Chat · 0.3.0',
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           ],
@@ -1257,7 +1295,10 @@ class _ServerProfilesSheet extends ConsumerWidget {
   const _ServerProfilesSheet();
 
   Future<void> _editProfile(
-      BuildContext context, WidgetRef ref, ServerProfile? existing) async {
+    BuildContext context,
+    WidgetRef ref,
+    ServerProfile? existing,
+  ) async {
     final result = await showDialog<ServerProfile>(
       context: context,
       builder: (context) => _ProfileEditDialog(existing: existing),
@@ -1295,9 +1336,8 @@ class _ServerProfilesSheet extends ConsumerWidget {
             Text(
               'Tap a profile to switch servers. The fleet presets start '
               'empty — edit one to add its address.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 8),
             for (final profile in settings.serverProfiles)
@@ -1390,14 +1430,12 @@ class _BackupSheetState extends ConsumerState<_BackupSheet> {
     try {
       final backup = await buildChatBackup(ref.read(chatDbProvider));
       await SharePlus.instance.share(
-        ShareParams(
-          text: backup.encode(),
-          subject: 'LM Mini Chat backup',
-        ),
+        ShareParams(text: backup.encode(), subject: 'LM Mini Chat backup'),
       );
       if (!mounted) return;
       setState(() {
-        _status = 'Exported ' +
+        _status =
+            'Exported ' +
             backup.conversations.length.toString() +
             ' chats (' +
             backup.messageCount.toString() +
@@ -1433,8 +1471,7 @@ class _BackupSheetState extends ConsumerState<_BackupSheet> {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () =>
-                Navigator.of(dialogContext).pop(controller.text),
+            onPressed: () => Navigator.of(dialogContext).pop(controller.text),
             child: const Text('Import'),
           ),
         ],
@@ -1447,11 +1484,11 @@ class _BackupSheetState extends ConsumerState<_BackupSheet> {
     });
     try {
       final backup = ChatBackup.parse(text);
-      final count =
-          await importChatBackup(ref.read(chatDbProvider), backup);
+      final count = await importChatBackup(ref.read(chatDbProvider), backup);
       if (!mounted) return;
       setState(() {
-        _status = 'Imported ' +
+        _status =
+            'Imported ' +
             count.toString() +
             ' chats (' +
             backup.messageCount.toString() +
@@ -1503,10 +1540,7 @@ class _BackupSheetState extends ConsumerState<_BackupSheet> {
             onTap: _busy ? null : _import,
           ),
           if (_busy) const LinearProgressIndicator(),
-          if (_status != null) ...[
-            const SizedBox(height: 8),
-            Text(_status!),
-          ],
+          if (_status != null) ...[const SizedBox(height: 8), Text(_status!)],
         ],
       ),
     );

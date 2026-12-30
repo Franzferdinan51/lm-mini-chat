@@ -24,6 +24,7 @@ List<Override> screenOverrides({
       serverModelsProvider.overrideWith(
         (ref) => FakeModelsController(ref, initial: models),
       ),
+      notebookServiceProvider.overrideWithValue(testNotebookService()),
       ...extra,
     ];
 
@@ -115,5 +116,6 @@ Future<ProviderContainer> pumpSettingsScreen(
     ),
   );
   await tester.pump();
+  await tester.pump(const Duration(milliseconds: 50));
   return container;
 }

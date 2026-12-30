@@ -18,6 +18,7 @@ import '../services/remote_engine.dart';
 import '../services/server_discovery.dart';
 import '../services/server_profiles.dart';
 import '../services/web_search_service.dart';
+import '../services/notebook_service.dart';
 
 /// Placeholder default — the user's own LM Studio address on a dev machine.
 /// Users replace it in Settings (LM Link URL or LAN address). Not a real
@@ -42,6 +43,7 @@ class SettingsState {
     this.genUiEnabled = true,
     this.timeToolEnabled = true,
     this.memoryEnabled = true,
+    this.notebookEnabled = true,
     this.toolCallLimit = 10,
     this.favoriteModels = const {},
     this.appLockEnabled = false,
@@ -76,6 +78,10 @@ class SettingsState {
   /// Inject persistent memory and offer the memory tool. On by default;
   /// incognito chats always skip it.
   final bool memoryEnabled;
+
+  /// Offer the local Markdown notebook and on-demand skills tools. On by
+  /// default; incognito chats always skip them.
+  final bool notebookEnabled;
 
   /// Maximum tool-call rounds per reply. 0 means unlimited.
   final int toolCallLimit;
@@ -122,6 +128,7 @@ class SettingsState {
     bool? genUiEnabled,
     bool? timeToolEnabled,
     bool? memoryEnabled,
+    bool? notebookEnabled,
     int? toolCallLimit,
     Set<String>? favoriteModels,
     bool? appLockEnabled,
@@ -137,12 +144,14 @@ class SettingsState {
       searchProvider: searchProvider ?? this.searchProvider,
       webSearchAsTool: webSearchAsTool ?? this.webSearchAsTool,
       searxngUrl: searxngUrl ?? this.searxngUrl,
-      tavilyApiKey:
-          clearTavilyApiKey ? null : (tavilyApiKey ?? this.tavilyApiKey),
+      tavilyApiKey: clearTavilyApiKey
+          ? null
+          : (tavilyApiKey ?? this.tavilyApiKey),
       braveApiKey: clearBraveApiKey ? null : (braveApiKey ?? this.braveApiKey),
       genUiEnabled: genUiEnabled ?? this.genUiEnabled,
       timeToolEnabled: timeToolEnabled ?? this.timeToolEnabled,
       memoryEnabled: memoryEnabled ?? this.memoryEnabled,
+      notebookEnabled: notebookEnabled ?? this.notebookEnabled,
       toolCallLimit: toolCallLimit ?? this.toolCallLimit,
       favoriteModels: favoriteModels ?? this.favoriteModels,
       appLockEnabled: appLockEnabled ?? this.appLockEnabled,
@@ -157,8 +166,8 @@ class SettingsState {
 /// Nothing here ever leaves the device except to the configured server.
 class SettingsController extends StateNotifier<SettingsState> {
   SettingsController([FlutterSecureStorage? storage])
-      : _storage = storage ?? const FlutterSecureStorage(),
-        super(const SettingsState()) {
+    : _storage = storage ?? const FlutterSecureStorage(),
+      super(const SettingsState()) {
     _load();
   }
 
@@ -176,6 +185,7 @@ class SettingsController extends StateNotifier<SettingsState> {
   static const _kGenUi = 'settings.genUiEnabled';
   static const _kTimeTool = 'settings.timeToolEnabled';
   static const _kMemory = 'settings.memoryEnabled.v1';
+  static const _kNotebook = 'settings.notebookEnabled.v1';
   static const _kToolCallLimit = 'settings.toolCallLimit.v1';
   static const _kFavorites = 'settings.favoriteModels.v1';
   static const _kAppLock = 'settings.appLock.v1';
@@ -199,6 +209,7 @@ class SettingsController extends StateNotifier<SettingsState> {
       final genUiStored = await _storage.read(key: _kGenUi);
       final timeToolStored = await _storage.read(key: _kTimeTool);
       final memoryStored = await _storage.read(key: _kMemory);
+      final notebookStored = await _storage.read(key: _kNotebook);
       final toolCallLimitStored = await _storage.read(key: _kToolCallLimit);
       final favoritesStored = await _storage.read(key: _kFavorites);
       final appLockStored = await _storage.read(key: _kAppLock);
@@ -217,7 +228,8 @@ class SettingsController extends StateNotifier<SettingsState> {
         appLockStored,
         savedActiveModel,
       ].any((value) => value != null && value.isNotEmpty);
-      final onboardingComplete = onboardingStored == 'true' ||
+      final onboardingComplete =
+          onboardingStored == 'true' ||
           (onboardingStored == null && hasPriorSettings);
       var loadedFavorites = <String>{};
       if (favoritesStored != null && favoritesStored.isNotEmpty) {
@@ -233,7 +245,8 @@ class SettingsController extends StateNotifier<SettingsState> {
       if (paramsJson != null) {
         try {
           loadedParams = GenerationParams.fromJson(
-              jsonDecode(paramsJson) as Map<String, dynamic>);
+            jsonDecode(paramsJson) as Map<String, dynamic>,
+          );
         } catch (_) {
           // Corrupt stored params: fall back to defaults, keep loading.
           loadedParams = const GenerationParams();
@@ -251,8 +264,9 @@ class SettingsController extends StateNotifier<SettingsState> {
             : (baseUrl ?? kDefaultBaseUrl),
         apiKey: cur.apiKey != start.apiKey ? cur.apiKey : apiKey,
         params: identical(cur.params, start.params) ? loadedParams : cur.params,
-        themeMode:
-            cur.themeMode != start.themeMode ? cur.themeMode : loadedTheme,
+        themeMode: cur.themeMode != start.themeMode
+            ? cur.themeMode
+            : loadedTheme,
         searchProvider: cur.searchProvider != start.searchProvider
             ? cur.searchProvider
             : WebSearchProvider.fromStorage(searchProvider),
@@ -262,8 +276,9 @@ class SettingsController extends StateNotifier<SettingsState> {
         tavilyApiKey: cur.tavilyApiKey != start.tavilyApiKey
             ? cur.tavilyApiKey
             : tavilyKey,
-        braveApiKey:
-            cur.braveApiKey != start.braveApiKey ? cur.braveApiKey : braveKey,
+        braveApiKey: cur.braveApiKey != start.braveApiKey
+            ? cur.braveApiKey
+            : braveKey,
       );
       final genUi = cur.genUiEnabled != start.genUiEnabled
           ? cur.genUiEnabled
@@ -274,6 +289,9 @@ class SettingsController extends StateNotifier<SettingsState> {
       final memory = cur.memoryEnabled != start.memoryEnabled
           ? cur.memoryEnabled
           : (memoryStored != 'false');
+      final notebook = cur.notebookEnabled != start.notebookEnabled
+          ? cur.notebookEnabled
+          : (notebookStored != 'false');
       final webSearchAsTool = cur.webSearchAsTool != start.webSearchAsTool
           ? cur.webSearchAsTool
           : (webSearchAsToolStored != 'false');
@@ -290,12 +308,15 @@ class SettingsController extends StateNotifier<SettingsState> {
         genUiEnabled: genUi,
         timeToolEnabled: timeTool,
         memoryEnabled: memory,
+        notebookEnabled: notebook,
         toolCallLimit: toolCallLimit,
         webSearchAsTool: webSearchAsTool,
-        serverProfiles:
-            cur.serverProfiles.isNotEmpty ? cur.serverProfiles : loadedProfiles,
-        favoriteModels:
-            cur.favoriteModels.isEmpty ? loadedFavorites : cur.favoriteModels,
+        serverProfiles: cur.serverProfiles.isNotEmpty
+            ? cur.serverProfiles
+            : loadedProfiles,
+        favoriteModels: cur.favoriteModels.isEmpty
+            ? loadedFavorites
+            : cur.favoriteModels,
         appLockEnabled: cur.appLockEnabled != start.appLockEnabled
             ? cur.appLockEnabled
             : appLockStored == 'true',
@@ -384,8 +405,7 @@ class SettingsController extends StateNotifier<SettingsState> {
 
   Future<void> deleteServerProfile(String id) async {
     state = state.copyWith(
-      serverProfiles:
-          state.serverProfiles.where((p) => p.id != id).toList(),
+      serverProfiles: state.serverProfiles.where((p) => p.id != id).toList(),
     );
     await _persistProfiles();
   }
@@ -492,6 +512,13 @@ class SettingsController extends StateNotifier<SettingsState> {
     } catch (_) {}
   }
 
+  Future<void> setNotebookEnabled(bool enabled) async {
+    state = state.copyWith(notebookEnabled: enabled);
+    try {
+      await _storage.write(key: _kNotebook, value: enabled ? 'true' : 'false');
+    } catch (_) {}
+  }
+
   Future<void> setToolCallLimit(int limit) async {
     final normalized = limit < 0 ? 0 : limit;
     state = state.copyWith(toolCallLimit: normalized);
@@ -521,8 +548,8 @@ class SettingsController extends StateNotifier<SettingsState> {
 
 final settingsProvider =
     StateNotifierProvider<SettingsController, SettingsState>(
-  (ref) => SettingsController(),
-);
+      (ref) => SettingsController(),
+    );
 
 // ---------------------------------------------------------------------------
 // Engine + model service
@@ -538,8 +565,10 @@ final settingsProvider =
 /// finishes against the server it started with.
 final engineProvider = Provider<InferenceEngine>((ref) {
   final settings = ref.read(settingsProvider);
-  final engine =
-      RemoteEngine(baseUrl: settings.baseUrl, apiKey: settings.apiKey);
+  final engine = RemoteEngine(
+    baseUrl: settings.baseUrl,
+    apiKey: settings.apiKey,
+  );
   ref.listen(
     settingsProvider.select((s) => (s.baseUrl, s.apiKey)),
     (_, next) => engine.configure(baseUrl: next.$1, apiKey: next.$2),
@@ -558,6 +587,10 @@ final serverDiscoveryProvider = Provider<ServerDiscoveryService>((ref) {
   final discovery = ServerDiscoveryService();
   ref.onDispose(discovery.dispose);
   return discovery;
+});
+
+final notebookServiceProvider = Provider<NotebookService>((ref) {
+  return NotebookService();
 });
 
 final webSearchServiceProvider = Provider<WebSearchService>((ref) {
@@ -589,9 +622,7 @@ final embeddingServiceProvider = Provider<EmbeddingService>((ref) {
 });
 
 final attachmentServiceProvider = Provider<AttachmentService>((ref) {
-  return AttachmentService(
-    videoFrameExtractor: deviceVideoFrames,
-  );
+  return AttachmentService(videoFrameExtractor: deviceVideoFrames);
 });
 
 // ---------------------------------------------------------------------------
@@ -663,8 +694,9 @@ class ServerModelsState {
       models: models ?? this.models,
       isLoading: isLoading ?? this.isLoading,
       error: clearError ? null : (error ?? this.error),
-      activeModelId:
-          clearActiveModelId ? null : (activeModelId ?? this.activeModelId),
+      activeModelId: clearActiveModelId
+          ? null
+          : (activeModelId ?? this.activeModelId),
       loadingModelIds: loadingModelIds ?? this.loadingModelIds,
       loadedInstances: loadedInstances ?? this.loadedInstances,
       unloadingModelIds: unloadingModelIds ?? this.unloadingModelIds,
@@ -727,17 +759,18 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
     final seq = ++_refreshSeq;
     state = state.copyWith(isLoading: true, clearError: true);
     try {
-      final fetched = await _ref.read(modelServiceProvider).fetchModels(
-            baseUrl: settings.baseUrl,
-            apiKey: settings.apiKey,
-          );
+      final fetched = await _ref
+          .read(modelServiceProvider)
+          .fetchModels(baseUrl: settings.baseUrl, apiKey: settings.apiKey);
       if (!mounted || seq != _refreshSeq) return; // stale response
       // Decision models and speculative drafters cannot hold a chat
       // conversation: hide them from the list and the picker.
       final models = fetched.where((m) => !isUtilityModelId(m.id)).toList();
       // Loaded-instance state powers the Unload button; optional servers
       // return an empty map and simply never show it.
-      final loaded = await _ref.read(modelServiceProvider).fetchLoadedInstances(
+      final loaded = await _ref
+          .read(modelServiceProvider)
+          .fetchLoadedInstances(
             baseUrl: settings.baseUrl,
             apiKey: settings.apiKey,
           );
@@ -745,7 +778,9 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
       // F6: merge the native API's capability details (vision, tool use,
       // context limits, size…) when the server exposes them. Empty on
       // servers without the native API — models keep their plain fields.
-      final details = await _ref.read(modelServiceProvider).fetchModelDetails(
+      final details = await _ref
+          .read(modelServiceProvider)
+          .fetchModelDetails(
             baseUrl: settings.baseUrl,
             apiKey: settings.apiKey,
           );
@@ -767,11 +802,8 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
       final fallback = merged.isEmpty
           ? null
           : merged
-              .firstWhere(
-                (m) => !m.isEmbedding,
-                orElse: () => merged.first,
-              )
-              .id;
+                .firstWhere((m) => !m.isEmbedding, orElse: () => merged.first)
+                .id;
       final active = merged.any((m) => m.id == state.activeModelId)
           ? state.activeModelId
           : fallback;
@@ -813,7 +845,9 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
   Future<void> refreshLoaded() async {
     final epoch = _settingsEpoch;
     final settings = _ref.read(settingsProvider);
-    final loaded = await _ref.read(modelServiceProvider).fetchLoadedInstances(
+    final loaded = await _ref
+        .read(modelServiceProvider)
+        .fetchLoadedInstances(
           baseUrl: settings.baseUrl,
           apiKey: settings.apiKey,
         );
@@ -831,7 +865,9 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
       loadingModelIds: {...state.loadingModelIds, model.id},
     );
     try {
-      final ok = await _ref.read(modelServiceProvider).requestLoad(
+      final ok = await _ref
+          .read(modelServiceProvider)
+          .requestLoad(
             baseUrl: settings.baseUrl,
             apiKey: settings.apiKey,
             modelId: model.id,
@@ -859,13 +895,14 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
       loadingModelIds: {...state.loadingModelIds, model.id},
     );
     try {
-      final result =
-          await _ref.read(modelServiceProvider).requestLoadWithOptions(
-                baseUrl: settings.baseUrl,
-                apiKey: settings.apiKey,
-                modelId: model.id,
-                options: options,
-              );
+      final result = await _ref
+          .read(modelServiceProvider)
+          .requestLoadWithOptions(
+            baseUrl: settings.baseUrl,
+            apiKey: settings.apiKey,
+            modelId: model.id,
+            options: options,
+          );
       if (result.accepted && mounted && epoch == _settingsEpoch) {
         await refreshLoaded();
       }
@@ -934,8 +971,8 @@ class ServerModelsController extends StateNotifier<ServerModelsState> {
 
 final serverModelsProvider =
     StateNotifierProvider<ServerModelsController, ServerModelsState>(
-  (ref) => ServerModelsController(ref),
-);
+      (ref) => ServerModelsController(ref),
+    );
 
 // ---------------------------------------------------------------------------
 // Database

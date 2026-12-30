@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:lm_mini_chat/data/chat_db.dart';
 import 'package:lm_mini_chat/services/inference_engine.dart';
 import 'package:lm_mini_chat/services/model_service.dart';
+import 'package:lm_mini_chat/services/notebook_service.dart';
 import 'package:lm_mini_chat/state/providers.dart';
 
 /// Scriptable [InferenceEngine] used by controller and widget tests.
@@ -151,6 +152,12 @@ const defaultTestModels = ServerModelsState(
   activeModelId: 'test-model',
 );
 
+/// Notebook service that fails fast in widget tests so the chat controller
+/// never waits on a platform directory lookup.
+NotebookService testNotebookService() => NotebookService(
+      directoryProvider: () async => throw StateError('no notebook directory'),
+    );
+
 /// [ProviderContainer] wired with an in-memory DB, [FakeEngine] and a
 /// [FakeModelsController] holding [models].
 ProviderContainer testContainer({
@@ -166,6 +173,7 @@ ProviderContainer testContainer({
       serverModelsProvider.overrideWith(
         (ref) => FakeModelsController(ref, initial: models),
       ),
+      notebookServiceProvider.overrideWithValue(testNotebookService()),
       ...overrides,
     ],
   );

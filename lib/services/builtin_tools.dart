@@ -30,148 +30,237 @@ class BuiltinToolException implements Exception {
 List<McpTool> builtinTools({
   required bool webSearchEnabled,
   bool memoryEnabled = false,
-}) =>
-    [
-      const McpTool(
-        serverId: builtinServerId,
-        name: 'fetch',
-        description: 'Fetch a public http(s) URL and return its readable text. '
-            'Use for documentation, articles, release notes, or any page '
-            'the user asks you to read.',
-        inputSchema: {
-          'type': 'object',
-          'properties': {
-            'url': {'type': 'string', 'description': 'Full http(s) URL.'},
-            'max_chars': {
-              'type': 'integer',
-              'description': 'Maximum characters to return (default 12000).',
-            },
-          },
-          'required': ['url'],
+  bool notebookEnabled = false,
+}) => [
+  const McpTool(
+    serverId: builtinServerId,
+    name: 'fetch',
+    description:
+        'Fetch a public http(s) URL and return its readable text. '
+        'Use for documentation, articles, release notes, or any page '
+        'the user asks you to read.',
+    inputSchema: {
+      'type': 'object',
+      'properties': {
+        'url': {'type': 'string', 'description': 'Full http(s) URL.'},
+        'max_chars': {
+          'type': 'integer',
+          'description': 'Maximum characters to return (default 12000).',
         },
-      ),
-      if (webSearchEnabled)
-        const McpTool(
-          serverId: builtinServerId,
-          name: 'web_search',
-          description:
-              'Search the web with the provider configured in Settings and '
-              'return ranked results (title, URL, snippet). Use when the '
-              'answer depends on current or external information.',
-          inputSchema: {
-            'type': 'object',
-            'properties': {
-              'query': {'type': 'string'},
-              'limit': {
-                'type': 'integer',
-                'description': 'Number of results, 1-10 (default 5).',
-              },
-            },
-            'required': ['query'],
-          },
-        ),
-      const McpTool(
-        serverId: builtinServerId,
-        name: 'current_time',
-        description:
-            'Return the current date/time on this device. Optionally pass '
-            'timezone="utc" to get UTC.',
-        inputSchema: {
-          'type': 'object',
-          'properties': {
-            'timezone': {
-              'type': 'string',
-              'description': 'Either "local" (default) or "utc".',
-            },
+      },
+      'required': ['url'],
+    },
+  ),
+  if (webSearchEnabled)
+    const McpTool(
+      serverId: builtinServerId,
+      name: 'web_search',
+      description:
+          'Search the web with the provider configured in Settings and '
+          'return ranked results (title, URL, snippet). Use when the '
+          'answer depends on current or external information.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'query': {'type': 'string'},
+          'limit': {
+            'type': 'integer',
+            'description': 'Number of results, 1-10 (default 5).',
           },
         },
-      ),
-      const McpTool(
-        serverId: builtinServerId,
-        name: 'search_chat_history',
-        description:
-            'Search the user saved chat history for messages containing '
-            'the query. Use when the user refers to something from an '
-            'earlier conversation.',
-        inputSchema: {
-          'type': 'object',
-          'properties': {
-            'query': {'type': 'string'},
-            'limit': {
-              'type': 'integer',
-              'description': 'Maximum matches, 1-20 (default 8).',
-            },
-          },
-          'required': ['query'],
+        'required': ['query'],
+      },
+    ),
+  const McpTool(
+    serverId: builtinServerId,
+    name: 'current_time',
+    description:
+        'Return the current date/time on this device. Optionally pass '
+        'timezone="utc" to get UTC.',
+    inputSchema: {
+      'type': 'object',
+      'properties': {
+        'timezone': {
+          'type': 'string',
+          'description': 'Either "local" (default) or "utc".',
         },
-      ),
-      if (memoryEnabled)
-        const McpTool(
-          serverId: builtinServerId,
-          name: 'memory',
-          description:
-              'Read or update persistent memory carried across future chats. '
-              'Use only for durable facts: the user\'s preferences, role, '
-              'ongoing projects, or stable environment details. Never store '
-              'passwords, API keys, or temporary task state. Actions: view '
-              'returns both stores; add appends a new paragraph; patch '
-              'replaces old_text with content; remove deletes the paragraph '
-              'containing old_text. target '
-              'defaults to "memory" (your notes); use "user" for who the '
-              'user is.',
-          inputSchema: {
-            'type': 'object',
-            'properties': {
-              'action': {
-                'type': 'string',
-                'enum': ['view', 'add', 'patch', 'remove'],
-              },
-              'target': {
-                'type': 'string',
-                'enum': ['memory', 'user'],
-              },
-              'content': {
-                'type': 'string',
-                'description': 'New text for add or patch.',
-              },
-              'old_text': {
-                'type': 'string',
-                'description': 'Existing text to replace or remove.',
-              },
-            },
-            'required': ['action'],
-          },
-        ),
-      const McpTool(
-        serverId: builtinServerId,
-        name: 'calculator',
-        description:
-            'Evaluate an arithmetic expression exactly. Use for calculations '
-            'instead of doing mental math. Supports + - * / % ^, parentheses, '
-            'sqrt, abs, round, floor, ceil, sin, cos, tan, log and ln.',
-        inputSchema: {
-          'type': 'object',
-          'properties': {
-            'expression': {
-              'type': 'string',
-              'description': 'e.g. "(12.5 * 4) / 3 + sqrt(2)"',
-            },
-          },
-          'required': ['expression'],
+      },
+    },
+  ),
+  const McpTool(
+    serverId: builtinServerId,
+    name: 'search_chat_history',
+    description:
+        'Search the user saved chat history for messages containing '
+        'the query. Use when the user refers to something from an '
+        'earlier conversation.',
+    inputSchema: {
+      'type': 'object',
+      'properties': {
+        'query': {'type': 'string'},
+        'limit': {
+          'type': 'integer',
+          'description': 'Maximum matches, 1-20 (default 8).',
         },
-      ),
-    ];
+      },
+      'required': ['query'],
+    },
+  ),
+  if (memoryEnabled)
+    const McpTool(
+      serverId: builtinServerId,
+      name: 'memory',
+      description:
+          'Read or update persistent memory carried across future chats. '
+          'Use only for durable facts: the user\'s preferences, role, '
+          'ongoing projects, or stable environment details. Never store '
+          'passwords, API keys, or temporary task state. Actions: view '
+          'returns both stores; add appends a new paragraph; patch '
+          'replaces old_text with content; remove deletes the paragraph '
+          'containing old_text. target '
+          'defaults to "memory" (your notes); use "user" for who the '
+          'user is.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'action': {
+            'type': 'string',
+            'enum': ['view', 'add', 'patch', 'remove'],
+          },
+          'target': {
+            'type': 'string',
+            'enum': ['memory', 'user'],
+          },
+          'content': {
+            'type': 'string',
+            'description': 'New text for add or patch.',
+          },
+          'old_text': {
+            'type': 'string',
+            'description': 'Existing text to replace or remove.',
+          },
+        },
+        'required': ['action'],
+      },
+    ),
+  if (notebookEnabled) ...const [
+    McpTool(
+      serverId: builtinServerId,
+      name: 'jot_note',
+      description:
+          'Append a timestamped entry to the local daily notebook '
+          '(notes/YYYY-MM-DD.md). Use for journal entries, meeting notes, '
+          'and things the user wants to keep. Durable personal facts still '
+          'belong in the memory tool.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'text': {'type': 'string', 'description': 'The note text to save.'},
+          'date': {
+            'type': 'string',
+            'description': 'Optional date YYYY-MM-DD; defaults to today.',
+          },
+        },
+        'required': ['text'],
+      },
+    ),
+    McpTool(
+      serverId: builtinServerId,
+      name: 'read_notes',
+      description:
+          'Read a local daily notebook note. target is "today" (default) '
+          'or a YYYY-MM-DD date.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'target': {
+            'type': 'string',
+            'description': '"today" or YYYY-MM-DD (default today).',
+          },
+        },
+      },
+    ),
+    McpTool(
+      serverId: builtinServerId,
+      name: 'list_notes',
+      description:
+          'List recent local daily notebook notes, newest first, with '
+          'short previews.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'limit': {
+            'type': 'integer',
+            'description': 'Number of notes to list, 1-60 (default 14).',
+          },
+        },
+      },
+    ),
+    McpTool(
+      serverId: builtinServerId,
+      name: 'search_notes',
+      description:
+          'Keyword search across local daily notes and saved skills. Use '
+          'search_chat_history for earlier chat messages.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'query': {'type': 'string'},
+          'limit': {
+            'type': 'integer',
+            'description': 'Maximum matches, 1-50 (default 30).',
+          },
+        },
+        'required': ['query'],
+      },
+    ),
+    McpTool(
+      serverId: builtinServerId,
+      name: 'load_skill',
+      description:
+          'Load the full Markdown instructions for a saved skill. The '
+          'system prompt lists available skill names and descriptions; '
+          'call this only when the current task matches one.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'name': {
+            'type': 'string',
+            'description': 'Skill name from the Skills catalog.',
+          },
+        },
+        'required': ['name'],
+      },
+    ),
+  ],
+  const McpTool(
+    serverId: builtinServerId,
+    name: 'calculator',
+    description:
+        'Evaluate an arithmetic expression exactly. Use for calculations '
+        'instead of doing mental math. Supports + - * / % ^, parentheses, '
+        'sqrt, abs, round, floor, ceil, sin, cos, tan, log and ln.',
+    inputSchema: {
+      'type': 'object',
+      'properties': {
+        'expression': {
+          'type': 'string',
+          'description': 'e.g. "(12.5 * 4) / 3 + sqrt(2)"',
+        },
+      },
+      'required': ['expression'],
+    },
+  ),
+];
 
 /// Executes the built-in tools. Kept separate from [McpController] so unit
 /// tests can inject a fake HTTP client/search service.
 class BuiltinToolExecutor {
-  BuiltinToolExecutor({
-    http.Client? client,
-    WebSearchService? searchService,
-  })  : _client = client ?? http.Client(),
-        _ownsClient = client == null,
-        _search = searchService ?? WebSearchService(),
-        _ownsSearch = searchService == null;
+  BuiltinToolExecutor({http.Client? client, WebSearchService? searchService})
+    : _client = client ?? http.Client(),
+      _ownsClient = client == null,
+      _search = searchService ?? WebSearchService(),
+      _ownsSearch = searchService == null;
 
   final http.Client _client;
   final bool _ownsClient;
@@ -209,8 +298,10 @@ class BuiltinToolExecutor {
   }
 
   String _currentTime(Map<String, dynamic> arguments) {
-    final tz =
-        (arguments['timezone'] ?? 'local').toString().trim().toLowerCase();
+    final tz = (arguments['timezone'] ?? 'local')
+        .toString()
+        .trim()
+        .toLowerCase();
     final now = DateTime.now();
     if (tz == 'utc') {
       return 'Current UTC time: ${now.toUtc().toIso8601String()}';
@@ -237,9 +328,9 @@ class BuiltinToolExecutor {
       final formatted = value == value.roundToDouble()
           ? value.toInt().toString()
           : value
-              .toStringAsFixed(10)
-              .replaceFirst(RegExp(r'0+$'), '')
-              .replaceFirst(RegExp(r'\.$'), '');
+                .toStringAsFixed(10)
+                .replaceFirst(RegExp(r'0+$'), '')
+                .replaceFirst(RegExp(r'\.$'), '');
       return '$expression = $formatted';
     } on BuiltinToolException {
       rethrow;
@@ -329,13 +420,15 @@ class BuiltinToolExecutor {
         ..headers.addAll(const {
           'Accept': 'text/html,application/json,text/plain;q=0.9,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.9',
-          'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
+          'User-Agent':
+              'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
         });
       response = await _client.send(request).timeout(_timeout);
     } on TimeoutException {
       throw BuiltinToolException(
-          'Fetch timed out after ${_timeout.inSeconds}s.');
+        'Fetch timed out after ${_timeout.inSeconds}s.',
+      );
     } catch (e) {
       throw BuiltinToolException('Could not fetch $rawUrl: $e');
     }
@@ -361,7 +454,8 @@ class BuiltinToolExecutor {
       bodyBytes = await _readLimited(response.stream, _maxFetchBytes);
     } on TimeoutException {
       throw BuiltinToolException(
-          'Fetch timed out after ${_timeout.inSeconds}s.');
+        'Fetch timed out after ${_timeout.inSeconds}s.',
+      );
     } catch (e) {
       throw BuiltinToolException('Could not read $rawUrl: $e');
     }
@@ -369,7 +463,8 @@ class BuiltinToolExecutor {
     final prefix = utf8
         .decode(bodyBytes.take(256).toList(), allowMalformed: true)
         .toLowerCase();
-    final isHtml = contentType.toLowerCase().contains('html') ||
+    final isHtml =
+        contentType.toLowerCase().contains('html') ||
         prefix.contains('<html') ||
         prefix.contains('<!doctype html');
     var text = utf8.decode(bodyBytes, allowMalformed: true);
@@ -566,12 +661,14 @@ class _ExpressionParser {
       'sin' => math.sin(one()),
       'cos' => math.cos(one()),
       'tan' => math.tan(one()),
-      'log' => one() > 0
-          ? math.log(one()) / math.ln10
-          : throw const FormatException('log needs a positive argument'),
-      'ln' => one() > 0
-          ? math.log(one())
-          : throw const FormatException('ln needs a positive argument'),
+      'log' =>
+        one() > 0
+            ? math.log(one()) / math.ln10
+            : throw const FormatException('log needs a positive argument'),
+      'ln' =>
+        one() > 0
+            ? math.log(one())
+            : throw const FormatException('ln needs a positive argument'),
       _ => throw FormatException('Unknown function $name'),
     };
   }
@@ -598,8 +695,8 @@ class _ExpressionParser {
 
   String _parseIdentifier() {
     final start = _pos;
-    while (
-        _pos < _input.length && RegExp(r'[a-zA-Z_]').hasMatch(_input[_pos])) {
+    while (_pos < _input.length &&
+        RegExp(r'[a-zA-Z_]').hasMatch(_input[_pos])) {
       _pos++;
     }
     return _input.substring(start, _pos);

@@ -12,6 +12,7 @@ import '../../services/inference_engine.dart';
 import '../../services/mcp_client.dart';
 import '../../services/mcp_tools.dart';
 import '../../services/model_service.dart';
+import '../../services/notebook_service.dart';
 import '../../services/pending_generation_store.dart';
 import '../../services/system_profiles.dart';
 import '../../services/web_search_service.dart';
@@ -88,20 +89,19 @@ class UiMessage {
     int? completionTokens,
     int? elapsedMs,
     DateTime? createdAt,
-  }) =>
-      UiMessage(
-        id: id ?? this.id,
-        role: role,
-        content: content ?? this.content,
-        reasoning: reasoning ?? this.reasoning,
-        isStreaming: isStreaming ?? this.isStreaming,
-        attachments: attachments ?? this.attachments,
-        toolCalls: toolCalls ?? this.toolCalls,
-        promptTokens: promptTokens ?? this.promptTokens,
-        completionTokens: completionTokens ?? this.completionTokens,
-        elapsedMs: elapsedMs ?? this.elapsedMs,
-        createdAt: createdAt ?? this.createdAt,
-      );
+  }) => UiMessage(
+    id: id ?? this.id,
+    role: role,
+    content: content ?? this.content,
+    reasoning: reasoning ?? this.reasoning,
+    isStreaming: isStreaming ?? this.isStreaming,
+    attachments: attachments ?? this.attachments,
+    toolCalls: toolCalls ?? this.toolCalls,
+    promptTokens: promptTokens ?? this.promptTokens,
+    completionTokens: completionTokens ?? this.completionTokens,
+    elapsedMs: elapsedMs ?? this.elapsedMs,
+    createdAt: createdAt ?? this.createdAt,
+  );
 }
 
 /// A message the user composed while a reply was still streaming (F7).
@@ -119,11 +119,8 @@ class QueuedMessage {
   final String text;
   final List<ChatAttachment> attachments;
 
-  QueuedMessage copyWith({String? text}) => QueuedMessage(
-        id: id,
-        text: text ?? this.text,
-        attachments: attachments,
-      );
+  QueuedMessage copyWith({String? text}) =>
+      QueuedMessage(id: id, text: text ?? this.text, attachments: attachments);
 }
 
 class ChatState {
@@ -189,8 +186,9 @@ class ChatState {
     List<String>? followUpSuggestions,
   }) {
     return ChatState(
-      conversationId:
-          clearConversationId ? null : (conversationId ?? this.conversationId),
+      conversationId: clearConversationId
+          ? null
+          : (conversationId ?? this.conversationId),
       messages: messages ?? this.messages,
       systemPrompt: systemPrompt ?? this.systemPrompt,
       isGenerating: isGenerating ?? this.isGenerating,
@@ -211,9 +209,7 @@ String _toolCallSignature(McpToolCall call) {
   Object? canonical(Object? value) {
     if (value is Map) {
       final keys = value.keys.map((k) => k.toString()).toList()..sort();
-      return {
-        for (final key in keys) key: canonical(value[key]),
-      };
+      return {for (final key in keys) key: canonical(value[key])};
     }
     if (value is List) return value.map(canonical).toList();
     return value;
@@ -268,10 +264,9 @@ class ChatController extends StateNotifier<ChatState> {
   Future<bool> Function(McpToolApprovalRequest request)? toolApprovalHandler;
 
   Future<bool> _approveTool(McpToolApprovalRequest request) async {
-    if (_ref.read(mcpControllerProvider).isToolApproved(
-          request.serverId,
-          request.toolName,
-        )) {
+    if (_ref
+        .read(mcpControllerProvider)
+        .isToolApproved(request.serverId, request.toolName)) {
       return true;
     }
     final handler = toolApprovalHandler;
@@ -325,13 +320,17 @@ class ChatController extends StateNotifier<ChatState> {
 
   Future<void> _persistParamsOverride(int id, GenerationParams? value) async {
     try {
-      await _ref.read(chatDbProvider).setConversationParamsOverride(
+      await _ref
+          .read(chatDbProvider)
+          .setConversationParamsOverride(
             id,
             value == null ? null : jsonEncode(value.toJson()),
           );
     } catch (e) {
       if (mounted && state.conversationId == id) {
-        state = state.copyWith(error: 'Could not save chat settings: ' + e.toString());
+        state = state.copyWith(
+          error: 'Could not save chat settings: ' + e.toString(),
+        );
       }
     }
   }
@@ -351,9 +350,7 @@ class ChatController extends StateNotifier<ChatState> {
       await _deleteUnreferencedAttachments(message.attachments);
     } catch (e) {
       if (mounted) {
-        state = state.copyWith(
-          error: 'Could not delete the message: $e',
-        );
+        state = state.copyWith(error: 'Could not delete the message: $e');
       }
     }
   }
@@ -457,7 +454,9 @@ class ChatController extends StateNotifier<ChatState> {
       return state.conversationId == newId;
     } catch (e) {
       if (mounted) {
-        state = state.copyWith(error: 'Could not branch the chat: ' + e.toString());
+        state = state.copyWith(
+          error: 'Could not branch the chat: ' + e.toString(),
+        );
       }
       return false;
     }
@@ -543,8 +542,9 @@ class ChatController extends StateNotifier<ChatState> {
   /// the stream dropped mid-reply. HTTP status errors and local
   /// configuration errors are not retried — they would fail identically.
   static bool isTransientGenerationError(Object error) {
-    final message =
-        error is InferenceException ? error.message : error.toString();
+    final message = error is InferenceException
+        ? error.message
+        : error.toString();
     return message.contains('Could not reach the server') ||
         message.contains('Timed out waiting for the server') ||
         message.contains('closed the stream before the reply finished') ||
@@ -655,8 +655,9 @@ class ChatController extends StateNotifier<ChatState> {
 
   /// Open an existing conversation from the DB.
   Future<void> loadConversation(int id, {bool clearPending = true}) async {
-    final abandonedIncognito =
-        state.incognito ? List<UiMessage>.of(state.messages) : null;
+    final abandonedIncognito = state.incognito
+        ? List<UiMessage>.of(state.messages)
+        : null;
     final abandonedQueued = List<QueuedMessage>.of(state.queuedMessages);
     _abandonInFlight(clearPending: clearPending);
     final op = _opId;
@@ -666,9 +667,7 @@ class ChatController extends StateNotifier<ChatState> {
       final conversation = await db.getConversation(id);
       if (!mounted || op != _opId) return; // superseded while loading
       if (conversation == null) {
-        state = state.copyWith(
-          error: 'That conversation no longer exists.',
-        );
+        state = state.copyWith(error: 'That conversation no longer exists.');
         return;
       }
       GenerationParams? loadedOverride;
@@ -678,7 +677,8 @@ class ChatController extends StateNotifier<ChatState> {
           final decoded = jsonDecode(rawOverride);
           if (decoded is Map) {
             loadedOverride = GenerationParams.fromJson(
-                Map<String, dynamic>.from(decoded));
+              Map<String, dynamic>.from(decoded),
+            );
           }
         } catch (_) {
           loadedOverride = null; // a corrupt override never blocks opening
@@ -688,30 +688,33 @@ class ChatController extends StateNotifier<ChatState> {
       final loadedMessages = <UiMessage>[];
       for (final r in rows) {
         final role = ChatRoleWire.fromWire(r.role);
-        loadedMessages.add(UiMessage(
-          id: r.id,
-          role: role,
-          // Older builds could persist raw tool-call token markup after a
-          // stopped/malformed generation; hide it when reopening a chat.
-          content: role == ChatRole.assistant
-              ? stripToolCallMarkup(r.content)
-              : r.content,
-          reasoning: r.reasoning ?? '',
-          attachments: await service.resolveAttachments(
-            ChatAttachment.listFromJson(r.attachments),
+        loadedMessages.add(
+          UiMessage(
+            id: r.id,
+            role: role,
+            // Older builds could persist raw tool-call token markup after a
+            // stopped/malformed generation; hide it when reopening a chat.
+            content: role == ChatRole.assistant
+                ? stripToolCallMarkup(r.content)
+                : r.content,
+            reasoning: r.reasoning ?? '',
+            attachments: await service.resolveAttachments(
+              ChatAttachment.listFromJson(r.attachments),
+            ),
+            toolCalls: McpToolTrace.listFromJson(r.toolCalls),
+            promptTokens: r.promptTokens,
+            completionTokens: r.completionTokens,
+            elapsedMs: r.elapsedMs,
+            createdAt: r.createdAt,
           ),
-          toolCalls: McpToolTrace.listFromJson(r.toolCalls),
-          promptTokens: r.promptTokens,
-          completionTokens: r.completionTokens,
-          elapsedMs: r.elapsedMs,
-          createdAt: r.createdAt,
-        ));
+        );
       }
       state = ChatState(
         paramsOverride: loadedOverride,
         conversationId: id,
         messages: loadedMessages,
-        systemPrompt: conversation.systemPrompt ??
+        systemPrompt:
+            conversation.systemPrompt ??
             _ref.read(systemProfilesProvider).active.prompt,
       );
       if (abandonedIncognito != null) {
@@ -841,16 +844,18 @@ class ChatController extends StateNotifier<ChatState> {
         final fallbackTitle = attachments.isEmpty
             ? 'Attachment'
             : (attachments.first.name.isNotEmpty
-                ? attachments.first.name
-                : (attachments.first.isVideo ? 'Video' : 'Image'));
+                  ? attachments.first.name
+                  : (attachments.first.isVideo ? 'Video' : 'Image'));
         final title = text.isNotEmpty ? text : fallbackTitle;
         conversationId = incognito
             ? -1
             : await db.insertConversation(
-                title:
-                    title.length <= 60 ? title : '${title.substring(0, 60)}…',
-                systemPrompt:
-                    state.systemPrompt.isEmpty ? null : state.systemPrompt,
+                title: title.length <= 60
+                    ? title
+                    : '${title.substring(0, 60)}…',
+                systemPrompt: state.systemPrompt.isEmpty
+                    ? null
+                    : state.systemPrompt,
                 modelId: active.id,
                 paramsOverride: state.paramsOverride == null
                     ? null
@@ -933,7 +938,10 @@ class ChatController extends StateNotifier<ChatState> {
       messages: [
         ...state.messages,
         const UiMessage(
-            role: ChatRole.assistant, content: '', isStreaming: true),
+          role: ChatRole.assistant,
+          content: '',
+          isStreaming: true,
+        ),
       ],
     );
 
@@ -952,8 +960,7 @@ class ChatController extends StateNotifier<ChatState> {
       _discardAttachmentList(target.first.attachments);
     }
     state = state.copyWith(
-      queuedMessages:
-          state.queuedMessages.where((q) => q.id != id).toList(),
+      queuedMessages: state.queuedMessages.where((q) => q.id != id).toList(),
     );
   }
 
@@ -1006,9 +1013,7 @@ class ChatController extends StateNotifier<ChatState> {
 
   void _restoreQueuedMessage(QueuedMessage message) {
     if (state.queuedMessages.any((q) => q.id == message.id)) return;
-    state = state.copyWith(
-      queuedMessages: [message, ...state.queuedMessages],
-    );
+    state = state.copyWith(queuedMessages: [message, ...state.queuedMessages]);
   }
 
   /// Regenerate the most recent assistant reply (optionally re-running web
@@ -1021,8 +1026,9 @@ class ChatController extends StateNotifier<ChatState> {
     if (active == null) return false;
     final cid = state.conversationId;
     if (cid == null) return false;
-    final lastUser =
-        state.messages.lastIndexWhere((m) => m.role == ChatRole.user);
+    final lastUser = state.messages.lastIndexWhere(
+      (m) => m.role == ChatRole.user,
+    );
     if (lastUser < 0) return false;
     final query = state.messages[lastUser].content;
 
@@ -1036,7 +1042,8 @@ class ChatController extends StateNotifier<ChatState> {
       clearError: true,
     );
 
-    final hasAssistantReply = previous.length > lastUser + 1 &&
+    final hasAssistantReply =
+        previous.length > lastUser + 1 &&
         previous[lastUser + 1].role == ChatRole.assistant;
 
     final engine = _ref.read(engineProvider);
@@ -1077,7 +1084,10 @@ class ChatController extends StateNotifier<ChatState> {
       messages: [
         ...kept,
         const UiMessage(
-            role: ChatRole.assistant, content: '', isStreaming: true),
+          role: ChatRole.assistant,
+          content: '',
+          isStreaming: true,
+        ),
       ],
     );
 
@@ -1269,16 +1279,14 @@ class ChatController extends StateNotifier<ChatState> {
       messages: [
         ...kept,
         const UiMessage(
-            role: ChatRole.assistant, content: '', isStreaming: true),
+          role: ChatRole.assistant,
+          content: '',
+          isStreaming: true,
+        ),
       ],
     );
 
-    await _runGeneration(
-      op: op,
-      cid: cid,
-      history: history,
-      query: text,
-    );
+    await _runGeneration(op: op, cid: cid, history: history, query: text);
     return true;
   }
 
@@ -1405,8 +1413,9 @@ Commands run on this device only.''';
     final profiles = _ref.read(systemProfilesProvider);
     if (args.isEmpty) {
       final lines = profiles.profiles
-          .map((p) =>
-              '- ${p.name}${p.id == profiles.activeId ? ' (active)' : ''}')
+          .map(
+            (p) => '- ${p.name}${p.id == profiles.activeId ? ' (active)' : ''}',
+          )
           .join('\n');
       return _replyLocally(
         command,
@@ -1416,8 +1425,9 @@ Commands run on this device only.''';
     }
     final needle = args.toLowerCase();
     var matches = profiles.profiles
-        .where((p) =>
-            p.id.toLowerCase() == needle || p.name.toLowerCase() == needle)
+        .where(
+          (p) => p.id.toLowerCase() == needle || p.name.toLowerCase() == needle,
+        )
         .toList(growable: false);
     if (matches.isEmpty) {
       matches = profiles.profiles
@@ -1441,19 +1451,18 @@ Commands run on this device only.''';
     final messages = state.messages
         .where((m) => !m.isStreaming && m.content.trim().isNotEmpty)
         .toList(growable: false);
-    final textChars = messages.fold<int>(
-      0,
-      (sum, m) => sum + m.content.length,
-    );
+    final textChars = messages.fold<int>(0, (sum, m) => sum + m.content.length);
     final systemChars = _effectiveSystemPrompt().length;
     final totalChars = textChars + systemChars;
     final approxTokens = (totalChars / 4).ceil();
     final active = _ref.read(serverModelsProvider).activeModel;
-    final fillPercent =
-        (approxTokens / historyTokenBudget * 100).round().clamp(0, 999);
+    final fillPercent = (approxTokens / historyTokenBudget * 100).round().clamp(
+      0,
+      999,
+    );
     final trimmedNote = state.trimmedMessageCount > 0
         ? '\n- Older messages trimmed to fit: ${state.trimmedMessageCount} '
-            '(the full history is still saved on this device)'
+              '(the full history is still saved on this device)'
         : '';
     return _replyLocally(
       command,
@@ -1566,12 +1575,14 @@ Commands run on this device only.''';
           conversationId = -1;
         } else {
           final clean = command.replaceAll(RegExp(r'\s+'), ' ').trim();
-          final title =
-              clean.length <= 60 ? clean : '${clean.substring(0, 60)}…';
+          final title = clean.length <= 60
+              ? clean
+              : '${clean.substring(0, 60)}…';
           conversationId = await db.insertConversation(
             title: title.isEmpty ? 'Command' : title,
-            systemPrompt:
-                state.systemPrompt.isEmpty ? null : state.systemPrompt,
+            systemPrompt: state.systemPrompt.isEmpty
+                ? null
+                : state.systemPrompt,
           );
         }
       }
@@ -1627,8 +1638,10 @@ Commands run on this device only.''';
     final controller = _ref.read(assistantMemoryProvider.notifier);
     await controller.ready;
     final action = (arguments['action'] ?? '').toString().trim().toLowerCase();
-    final targetRaw =
-        (arguments['target'] ?? 'memory').toString().trim().toLowerCase();
+    final targetRaw = (arguments['target'] ?? 'memory')
+        .toString()
+        .trim()
+        .toLowerCase();
     final MemoryTarget target;
     if (targetRaw == 'memory') {
       target = MemoryTarget.memory;
@@ -1670,12 +1683,110 @@ Commands run on this device only.''';
         '$used/$limit characters).';
   }
 
+  static const Set<String> _notebookToolNames = {
+    'jot_note',
+    'read_notes',
+    'list_notes',
+    'search_notes',
+    'load_skill',
+  };
+
+  bool _isNotebookToolName(String name) => _notebookToolNames.contains(name);
+
+  /// Runs the local Markdown notebook + on-demand skill tools.
+  Future<String> _executeNotebookTool(
+    String name,
+    Map<String, dynamic> arguments,
+  ) async {
+    final settings = _ref.read(settingsProvider);
+    if (!settings.notebookEnabled || state.incognito) {
+      throw const BuiltinToolException(
+        'Notes and skills are turned off for this chat.',
+      );
+    }
+    final service = _ref.read(notebookServiceProvider);
+    try {
+      switch (name) {
+        case 'jot_note':
+          final result = await service.appendNote(
+            (arguments['text'] ?? '').toString(),
+            date: arguments['date']?.toString(),
+          );
+          return 'Saved note entry in ${result.file}: ${result.entry}';
+        case 'read_notes':
+          final doc = await service.readNote(
+            (arguments['target'] ?? 'today').toString(),
+          );
+          if (doc.isEmpty) {
+            return '${doc.file} does not exist yet or is empty.';
+          }
+          return 'Contents of ${doc.file}:\n\n${doc.content.trim()}';
+        case 'list_notes':
+          final rawLimit = arguments['limit'];
+          final limit = rawLimit is num
+              ? rawLimit.toInt()
+              : int.tryParse(rawLimit?.toString() ?? '') ?? 14;
+          final notes = await service.listNotes(limit: limit);
+          if (notes.isEmpty) return 'No saved daily notes yet.';
+          final buffer = StringBuffer('Recent daily notes (newest first):\n');
+          for (final note in notes) {
+            final preview = note.preview.isEmpty ? '(empty)' : note.preview;
+            buffer.writeln('- ${note.file}: $preview');
+          }
+          return buffer.toString().trim();
+        case 'search_notes':
+          final query = (arguments['query'] ?? '').toString();
+          if (query.trim().isEmpty) {
+            throw const BuiltinToolException(
+              'search_notes needs a query string.',
+            );
+          }
+          final rawLimit = arguments['limit'];
+          final limit = rawLimit is num
+              ? rawLimit.toInt()
+              : int.tryParse(rawLimit?.toString() ?? '') ?? 30;
+          final matches = await service.searchNotes(query, limit: limit);
+          if (matches.isEmpty) {
+            return 'No notebook notes or skills matched "$query".';
+          }
+          final buffer = StringBuffer('Notebook matches for "$query":\n');
+          for (final match in matches) {
+            if (match.line > 0) {
+              buffer.writeln('- ${match.file}:${match.line}: ${match.text}');
+            } else {
+              buffer.writeln('- ${match.file}: ${match.text}');
+            }
+          }
+          return buffer.toString().trim();
+        case 'load_skill':
+          final requested = (arguments['name'] ?? '').toString().trim();
+          if (requested.isEmpty) {
+            throw const BuiltinToolException('load_skill needs a skill name.');
+          }
+          final skill = await service.loadSkill(requested);
+          if (skill == null) {
+            final skills = await service.listSkills();
+            final names = skills.map((skill) => skill.name).join(', ');
+            return names.isEmpty
+                ? 'No skills are saved yet.'
+                : 'Skill "$requested" was not found. Available skills: $names.';
+          }
+          return '# Skill: ${skill.name}\n\n${skill.body}';
+        default:
+          throw BuiltinToolException('Unknown notebook tool "$name".');
+      }
+    } on NotebookException catch (e) {
+      throw BuiltinToolException(e.message);
+    }
+  }
+
   ServerModel? _requireActiveModel() {
     final models = _ref.read(serverModelsProvider);
     final active = models.activeModel;
     if (active == null) {
       state = state.copyWith(
-        error: 'No server model selected. Open the Models tab, make sure '
+        error:
+            'No server model selected. Open the Models tab, make sure '
             'your server is reachable, and pick a model.',
       );
       return null;
@@ -1688,8 +1799,11 @@ Commands run on this device only.''';
   String _effectiveSystemPrompt() {
     final settings = _ref.read(settingsProvider);
     final typed = state.systemPrompt.trim();
-    final activeProfile =
-        _ref.read(systemProfilesProvider).active.prompt.trim();
+    final activeProfile = _ref
+        .read(systemProfilesProvider)
+        .active
+        .prompt
+        .trim();
     final custom = typed.isNotEmpty ? typed : activeProfile;
     final hasGenUiBlock = RegExp(r'```genui\b[\s\S]*?```').hasMatch(custom);
     final memory = _ref.read(assistantMemoryProvider);
@@ -1748,10 +1862,9 @@ Commands run on this device only.''';
     }
     if (total <= budgetTokens) return history;
 
-    final system =
-        history.isNotEmpty && history.first.role == ChatRole.system
-            ? history.first
-            : null;
+    final system = history.isNotEmpty && history.first.role == ChatRole.system
+        ? history.first
+        : null;
     final rest = system == null ? history : history.sublist(1);
     var restBudget =
         budgetTokens - (system == null ? 0 : estimateMessageTokens(system));
@@ -1771,10 +1884,7 @@ Commands run on this device only.''';
     while (kept.length > 1 && kept.first.role == ChatRole.assistant) {
       kept.removeAt(0);
     }
-    return <ChatMessage>[
-      if (system != null) system,
-      ...kept,
-    ];
+    return <ChatMessage>[if (system != null) system, ...kept];
   }
 
   List<ChatMessage> _historyFrom(List<UiMessage> messages) {
@@ -1783,14 +1893,18 @@ Commands run on this device only.''';
       if (system.isNotEmpty)
         ChatMessage(role: ChatRole.system, content: system),
       ...messages
-          .where((m) =>
-              !m.isStreaming &&
-              (m.content.isNotEmpty || m.attachments.isNotEmpty))
-          .map((m) => ChatMessage(
-                role: m.role,
-                content: m.content,
-                attachments: m.attachments,
-              )),
+          .where(
+            (m) =>
+                !m.isStreaming &&
+                (m.content.isNotEmpty || m.attachments.isNotEmpty),
+          )
+          .map(
+            (m) => ChatMessage(
+              role: m.role,
+              content: m.content,
+              attachments: m.attachments,
+            ),
+          ),
     ];
     final trimmed = trimHistoryToBudget(full);
     // F2: remember how much was dropped so the UI can surface it. The
@@ -1825,7 +1939,9 @@ Commands run on this device only.''';
           WebSearchProvider.brave => settings.braveApiKey,
           _ => null,
         };
-        final results = await _ref.read(webSearchServiceProvider).search(
+        final results = await _ref
+            .read(webSearchServiceProvider)
+            .search(
               provider: settings.searchProvider,
               query: query,
               searxngUrl: settings.searxngUrl,
@@ -1848,12 +1964,28 @@ Commands run on this device only.''';
       state = state.copyWith(isSearching: false);
     }
 
+    if (settings.notebookEnabled && !state.incognito) {
+      try {
+        final catalog = await _ref
+            .read(notebookServiceProvider)
+            .skillCatalogPrompt();
+        if (catalog.trim().isNotEmpty) {
+          requestHistory = _withSkillCatalog(requestHistory, catalog.trim());
+        }
+      } catch (_) {
+        // A missing or unreadable notebook must never block chatting.
+      }
+      if (!mounted || op != _opId) return;
+    }
+
     final mcpTools = [
       ..._ref.read(mcpControllerProvider).enabledTools,
       ...builtinTools(
-        webSearchEnabled: settings.searchProvider != WebSearchProvider.off &&
+        webSearchEnabled:
+            settings.searchProvider != WebSearchProvider.off &&
             settings.webSearchAsTool,
         memoryEnabled: settings.memoryEnabled && !state.incognito,
+        notebookEnabled: settings.notebookEnabled && !state.incognito,
       ),
     ];
     if (mcpTools.isNotEmpty) {
@@ -1903,394 +2035,412 @@ Commands run on this device only.''';
         subscription = engine
             .generate(ChatRequest(messages: requestHistory, params: params))
             .listen(
-          (event) {
-            if (op != _opId) return;
-            switch (event) {
-              case ContentEvent(:final text):
-                contentBuffer.write(text);
-              case ReasoningEvent(:final text):
-                reasoningBuffer.write(text);
-              case UsageEvent():
-                // F1: capture the real server usage for this generation;
-                // it is persisted with the reply in _finishGeneration and
-                // shown on the bubble instead of the character estimate.
-                _activeUsage = event;
-            }
-            final messages = [...state.messages];
-            if (messages.isNotEmpty && messages.last.isStreaming) {
-              // Never flash raw tool-call token markup while streaming; the
-              // call is parsed and hidden when the assistant turn ends.
-              final visibleContent = stripToolCallMarkup(
-                contentBuffer.toString(),
-                streaming: true,
-              );
-              messages[messages.length - 1] = messages.last.copyWith(
-                content: visibleContent,
-                reasoning: reasoningBuffer.toString(),
-                promptTokens: _activeUsage?.promptTokens,
-                completionTokens: _activeUsage?.completionTokens,
-              );
-              state = state.copyWith(messages: messages);
-            }
-          },
-          onError: (Object e) {
-            // F3: one automatic retry with backoff on a transient
-            // transport failure — but only when nothing was streamed yet,
-            // so a retry can never duplicate partial text.
-            if (attempt == 0 &&
-                contentBuffer.toString() == prefix &&
-                reasoningBuffer.isEmpty &&
-                isTransientGenerationError(e)) {
-              unawaited(() async {
-                await Future<void>.delayed(transientRetryDelay);
-                if (!mounted || op != _opId) return;
-                await startStream(
-                  params,
-                  1,
-                  toolDepth: toolDepth,
-                  allowTools: allowTools,
-                );
-              }());
-              return;
-            }
-            unawaited(_finishGeneration(
-              op,
-              cid,
-              stripToolCallMarkup(contentBuffer.toString()),
-              reasoningBuffer.toString(),
-              error:
-                  e is InferenceException ? e.message : 'Generation failed: $e',
-            ));
-          },
-          onDone: () {
-            if (op != _opId) return;
-            final content = contentBuffer.toString();
-            final reasoning = reasoningBuffer.toString();
-            final parsedToolCall =
-                mcpTools.isNotEmpty ? parseMcpToolCall(content) : null;
-            final toolCall =
-                (mcpTools.isNotEmpty && allowTools) ? parsedToolCall : null;
-            if (!allowTools && parsedToolCall != null) {
-              unawaited(_finishGeneration(
-                op,
-                cid,
-                '',
-                '',
-                error: 'The model kept trying to call tools after the tool '
-                    'call limit (${toolLimit == 0 ? 'Unlimited' : toolLimit}) '
-                    'was reached.',
-              ));
-              return;
-            }
-            if (toolCall != null) {
-              final signature = _toolCallSignature(toolCall);
-              if (!seenToolCalls.add(signature)) {
-                repeatedToolCalls++;
-                if (repeatedToolCalls >= 2) {
-                  unawaited(_finishGeneration(
-                    op,
-                    cid,
-                    '',
-                    '',
-                    error: 'The model kept repeating the same tool call. '
-                        'Try rephrasing your request or pick a different model.',
-                  ));
-                  return;
+              (event) {
+                if (op != _opId) return;
+                switch (event) {
+                  case ContentEvent(:final text):
+                    contentBuffer.write(text);
+                  case ReasoningEvent(:final text):
+                    reasoningBuffer.write(text);
+                  case UsageEvent():
+                    // F1: capture the real server usage for this generation;
+                    // it is persisted with the reply in _finishGeneration and
+                    // shown on the bubble instead of the character estimate.
+                    _activeUsage = event;
                 }
-                unawaited(() async {
-                  requestHistory = [
-                    ...requestHistory,
-                    ChatMessage(role: ChatRole.assistant, content: content),
-                    const ChatMessage(
-                      role: ChatRole.user,
-                      content:
-                          'You already called that exact tool with the same '
-                          'arguments. Do not call it again. Use the result you '
-                          'already received and answer the user now.',
-                    ),
-                  ];
-                  final reset = [...state.messages];
-                  if (reset.isNotEmpty && reset.last.isStreaming) {
-                    reset[reset.length - 1] = UiMessage(
-                      role: ChatRole.assistant,
-                      content: '',
-                      isStreaming: true,
-                      toolCalls: List.of(toolTraces),
-                      createdAt: reset.last.createdAt,
-                    );
-                    state = state.copyWith(messages: reset);
-                  }
-                  _toolCallInFlight = false;
-                  await startStream(
-                    params,
-                    0,
-                    toolDepth: toolDepth + 1,
-                    allowTools: allowTools,
-                  );
-                }());
-                return;
-              }
-              if (toolLimit > 0 && toolDepth >= toolLimit) {
-                unawaited(() async {
-                  requestHistory = [
-                    ...requestHistory,
-                    ChatMessage(role: ChatRole.assistant, content: content),
-                    ChatMessage(
-                      role: ChatRole.user,
-                      content: 'The tool call limit of $toolLimit was reached. '
-                          'Answer the user now using the tool results you '
-                          'already have. Do not call another tool.',
-                    ),
-                  ];
-                  final reset = [...state.messages];
-                  if (reset.isNotEmpty && reset.last.isStreaming) {
-                    reset[reset.length - 1] = UiMessage(
-                      role: ChatRole.assistant,
-                      content: '',
-                      isStreaming: true,
-                      toolCalls: List.of(toolTraces),
-                      createdAt: reset.last.createdAt,
-                    );
-                    state = state.copyWith(messages: reset);
-                  }
-                  _toolCallInFlight = false;
-                  await startStream(
-                    params,
-                    0,
-                    toolDepth: toolDepth,
-                    allowTools: false,
-                  );
-                }());
-                return;
-              }
-              _toolCallInFlight = true;
-              unawaited(() async {
-                final executing = [...state.messages];
-                if (executing.isNotEmpty && executing.last.isStreaming) {
-                  executing[executing.length - 1] = executing.last.copyWith(
-                    content: '',
-                    toolCalls: [
-                      ...executing.last.toolCalls,
-                      McpToolTrace(
-                        serverId: toolCall.serverId,
-                        toolName: toolCall.toolName,
-                        arguments: toolCall.arguments,
-                      ),
-                    ],
-                  );
-                  state = state.copyWith(messages: executing);
-                }
-                final approvalRequest = McpToolApprovalRequest(
-                  serverId: toolCall.serverId,
-                  toolName: toolCall.toolName,
-                  arguments: toolCall.arguments,
-                );
-                final approved = await _approveTool(approvalRequest);
-                if (!mounted || op != _opId) return;
-                if (!approved) {
-                  final denied = McpToolTrace(
-                    serverId: toolCall.serverId,
-                    toolName: toolCall.toolName,
-                    arguments: toolCall.arguments,
-                    error: 'Denied by user',
-                  );
-                  toolTraces.add(denied);
-                  requestHistory = [
-                    ...requestHistory,
-                    ChatMessage(role: ChatRole.assistant, content: content),
-                    ChatMessage(
-                      role: ChatRole.user,
-                      content: 'MCP tool call ${toolCall.serverId}/'
-                          '${toolCall.toolName} was denied by the user. '
-                          'Tell the user you could not run it and answer '
-                          'without using that tool.',
-                    ),
-                  ];
-                  final reset = [...state.messages];
-                  if (reset.isNotEmpty && reset.last.isStreaming) {
-                    reset[reset.length - 1] = UiMessage(
-                      role: ChatRole.assistant,
-                      content: '',
-                      isStreaming: true,
-                      toolCalls: List.of(toolTraces),
-                      createdAt: reset.last.createdAt,
-                    );
-                    state = state.copyWith(messages: reset);
-                  }
-                  _toolCallInFlight = false;
-                  await startStream(
-                    params,
-                    0,
-                    toolDepth: toolDepth + 1,
-                  );
-                  return;
-                }
-                try {
-                  final result = toolCall.serverId == builtinServerId
-                      ? (toolCall.toolName == 'search_chat_history'
-                          ? await _searchChatHistory(toolCall.arguments)
-                          : toolCall.toolName == 'memory'
-                              ? await _executeMemoryTool(toolCall.arguments)
-                              : await _ref
-                                  .read(builtinToolExecutorProvider)
-                                  .execute(
-                                    name: toolCall.toolName,
-                                    arguments: toolCall.arguments,
-                                    searchProvider: settings.searchProvider,
-                                    searxngUrl: settings.searxngUrl,
-                                    searchApiKey: switch (
-                                        settings.searchProvider) {
-                                      WebSearchProvider.tavily =>
-                                        settings.tavilyApiKey,
-                                      WebSearchProvider.brave =>
-                                        settings.braveApiKey,
-                                      _ => null,
-                                    },
-                                  ))
-                      : await _ref
-                          .read(mcpControllerProvider.notifier)
-                          .callTool(
-                            toolCall.serverId,
-                            toolCall.toolName,
-                            toolCall.arguments,
-                          );
-                  if (!mounted || op != _opId) return;
-                  toolTraces.add(McpToolTrace(
-                    serverId: toolCall.serverId,
-                    toolName: toolCall.toolName,
-                    arguments: toolCall.arguments,
-                    result: result,
-                  ));
-                  requestHistory = [
-                    ...requestHistory,
-                    ChatMessage(role: ChatRole.assistant, content: content),
-                    ChatMessage(
-                      role: ChatRole.user,
-                      content: 'MCP tool result for ${toolCall.serverId}/'
-                          '${toolCall.toolName}:\n$result\n\n'
-                          'Continue answering the user using this result. '
-                          'If you still need another tool, call it now in '
-                          'a fenced mcp block instead of writing a progress '
-                          'message. Do not call the same tool with the same '
-                          'arguments again.',
-                    ),
-                  ];
-                  final reset = [...state.messages];
-                  if (reset.isNotEmpty && reset.last.isStreaming) {
-                    reset[reset.length - 1] = UiMessage(
-                      role: ChatRole.assistant,
-                      content: '',
-                      isStreaming: true,
-                      toolCalls: List.of(toolTraces),
-                      createdAt: reset.last.createdAt,
-                    );
-                    state = state.copyWith(messages: reset);
-                  }
-                  _toolCallInFlight = false;
-                  await startStream(
-                    params,
-                    0,
-                    toolDepth: toolDepth + 1,
-                  );
-                } catch (e) {
-                  _toolCallInFlight = false;
-                  final message = switch (e) {
-                    McpException(:final message) => message,
-                    BuiltinToolException(:final message) => message,
-                    _ => 'Tool failed: $e',
-                  };
-                  final rateLimited =
-                      e is BuiltinToolException && e.rateLimited;
-                  toolTraces.add(McpToolTrace(
-                    serverId: toolCall.serverId,
-                    toolName: toolCall.toolName,
-                    arguments: toolCall.arguments,
-                    error: message,
-                  ));
-                  // Give the model the error so it can explain the failure or
-                  // try another tool instead of abandoning the reply. A rate
-                  // limit is terminal for this turn: retrying just burns more
-                  // requests and produces more failed tool cards.
-                  requestHistory = [
-                    ...requestHistory,
-                    ChatMessage(role: ChatRole.assistant, content: content),
-                    ChatMessage(
-                      role: ChatRole.user,
-                      content: rateLimited
-                          ? 'Tool call ${toolCall.serverId}/'
-                              '${toolCall.toolName} was rate limited: '
-                              '$message\n\n'
-                              'The provider is temporarily refusing requests. '
-                              'Do not call web_search again in this turn. '
-                              'Answer using the information and results you '
-                              'already have, or tell the user the search limit '
-                              'was reached and when to try again.'
-                          : 'Tool call ${toolCall.serverId}/'
-                              '${toolCall.toolName} failed: $message\n\n'
-                              'Explain the failure to the user, or try a '
-                              'different tool or arguments. Do not repeat the '
-                              'exact same call.',
-                    ),
-                  ];
-                  final reset = [...state.messages];
-                  if (reset.isNotEmpty && reset.last.isStreaming) {
-                    reset[reset.length - 1] = UiMessage(
-                      role: ChatRole.assistant,
-                      content: '',
-                      isStreaming: true,
-                      toolCalls: List.of(toolTraces),
-                      createdAt: reset.last.createdAt,
-                    );
-                    state = state.copyWith(messages: reset);
-                  }
-                  _toolCallInFlight = false;
-                  await startStream(
-                    params,
-                    0,
-                    toolDepth: toolDepth + 1,
-                    allowTools: allowTools,
-                  );
-                }
-              }());
-              return;
-            }
-            if (content.isEmpty && reasoning.isNotEmpty && attempt == 0) {
-              final doubled = params.maxTokens * 2;
-              final nextTokens =
-                  doubled > 8192 ? 8192 : (doubled < 2048 ? 2048 : doubled);
-              if (nextTokens > params.maxTokens) {
-                // Reset the bubble to its "thinking" state for the retry.
                 final messages = [...state.messages];
                 if (messages.isNotEmpty && messages.last.isStreaming) {
-                  messages[messages.length - 1] = UiMessage(
-                    role: ChatRole.assistant,
-                    content: '',
-                    isStreaming: true,
-                    toolCalls: List.of(toolTraces),
-                    createdAt: messages.last.createdAt,
+                  // Never flash raw tool-call token markup while streaming; the
+                  // call is parsed and hidden when the assistant turn ends.
+                  final visibleContent = stripToolCallMarkup(
+                    contentBuffer.toString(),
+                    streaming: true,
+                  );
+                  messages[messages.length - 1] = messages.last.copyWith(
+                    content: visibleContent,
+                    reasoning: reasoningBuffer.toString(),
+                    promptTokens: _activeUsage?.promptTokens,
+                    completionTokens: _activeUsage?.completionTokens,
                   );
                   state = state.copyWith(messages: messages);
                 }
+              },
+              onError: (Object e) {
+                // F3: one automatic retry with backoff on a transient
+                // transport failure — but only when nothing was streamed yet,
+                // so a retry can never duplicate partial text.
+                if (attempt == 0 &&
+                    contentBuffer.toString() == prefix &&
+                    reasoningBuffer.isEmpty &&
+                    isTransientGenerationError(e)) {
+                  unawaited(() async {
+                    await Future<void>.delayed(transientRetryDelay);
+                    if (!mounted || op != _opId) return;
+                    await startStream(
+                      params,
+                      1,
+                      toolDepth: toolDepth,
+                      allowTools: allowTools,
+                    );
+                  }());
+                  return;
+                }
                 unawaited(
-                  startStream(
-                    params.copyWith(maxTokens: nextTokens),
-                    1,
-                    toolDepth: toolDepth,
-                    allowTools: allowTools,
+                  _finishGeneration(
+                    op,
+                    cid,
+                    stripToolCallMarkup(contentBuffer.toString()),
+                    reasoningBuffer.toString(),
+                    error: e is InferenceException
+                        ? e.message
+                        : 'Generation failed: $e',
                   ),
                 );
-                return;
-              }
-            }
-            unawaited(_finishGeneration(
-              op,
-              cid,
-              stripToolCallMarkup(content),
-              reasoning,
-            ));
-          },
-          cancelOnError: true,
-        );
+              },
+              onDone: () {
+                if (op != _opId) return;
+                final content = contentBuffer.toString();
+                final reasoning = reasoningBuffer.toString();
+                final parsedToolCall = mcpTools.isNotEmpty
+                    ? parseMcpToolCall(content)
+                    : null;
+                final toolCall = (mcpTools.isNotEmpty && allowTools)
+                    ? parsedToolCall
+                    : null;
+                if (!allowTools && parsedToolCall != null) {
+                  unawaited(
+                    _finishGeneration(
+                      op,
+                      cid,
+                      '',
+                      '',
+                      error:
+                          'The model kept trying to call tools after the tool '
+                          'call limit (${toolLimit == 0 ? 'Unlimited' : toolLimit}) '
+                          'was reached.',
+                    ),
+                  );
+                  return;
+                }
+                if (toolCall != null) {
+                  final signature = _toolCallSignature(toolCall);
+                  if (!seenToolCalls.add(signature)) {
+                    repeatedToolCalls++;
+                    if (repeatedToolCalls >= 2) {
+                      unawaited(
+                        _finishGeneration(
+                          op,
+                          cid,
+                          '',
+                          '',
+                          error:
+                              'The model kept repeating the same tool call. '
+                              'Try rephrasing your request or pick a different model.',
+                        ),
+                      );
+                      return;
+                    }
+                    unawaited(() async {
+                      requestHistory = [
+                        ...requestHistory,
+                        ChatMessage(role: ChatRole.assistant, content: content),
+                        const ChatMessage(
+                          role: ChatRole.user,
+                          content:
+                              'You already called that exact tool with the same '
+                              'arguments. Do not call it again. Use the result you '
+                              'already received and answer the user now.',
+                        ),
+                      ];
+                      final reset = [...state.messages];
+                      if (reset.isNotEmpty && reset.last.isStreaming) {
+                        reset[reset.length - 1] = UiMessage(
+                          role: ChatRole.assistant,
+                          content: '',
+                          isStreaming: true,
+                          toolCalls: List.of(toolTraces),
+                          createdAt: reset.last.createdAt,
+                        );
+                        state = state.copyWith(messages: reset);
+                      }
+                      _toolCallInFlight = false;
+                      await startStream(
+                        params,
+                        0,
+                        toolDepth: toolDepth + 1,
+                        allowTools: allowTools,
+                      );
+                    }());
+                    return;
+                  }
+                  if (toolLimit > 0 && toolDepth >= toolLimit) {
+                    unawaited(() async {
+                      requestHistory = [
+                        ...requestHistory,
+                        ChatMessage(role: ChatRole.assistant, content: content),
+                        ChatMessage(
+                          role: ChatRole.user,
+                          content:
+                              'The tool call limit of $toolLimit was reached. '
+                              'Answer the user now using the tool results you '
+                              'already have. Do not call another tool.',
+                        ),
+                      ];
+                      final reset = [...state.messages];
+                      if (reset.isNotEmpty && reset.last.isStreaming) {
+                        reset[reset.length - 1] = UiMessage(
+                          role: ChatRole.assistant,
+                          content: '',
+                          isStreaming: true,
+                          toolCalls: List.of(toolTraces),
+                          createdAt: reset.last.createdAt,
+                        );
+                        state = state.copyWith(messages: reset);
+                      }
+                      _toolCallInFlight = false;
+                      await startStream(
+                        params,
+                        0,
+                        toolDepth: toolDepth,
+                        allowTools: false,
+                      );
+                    }());
+                    return;
+                  }
+                  _toolCallInFlight = true;
+                  unawaited(() async {
+                    final executing = [...state.messages];
+                    if (executing.isNotEmpty && executing.last.isStreaming) {
+                      executing[executing.length - 1] = executing.last.copyWith(
+                        content: '',
+                        toolCalls: [
+                          ...executing.last.toolCalls,
+                          McpToolTrace(
+                            serverId: toolCall.serverId,
+                            toolName: toolCall.toolName,
+                            arguments: toolCall.arguments,
+                          ),
+                        ],
+                      );
+                      state = state.copyWith(messages: executing);
+                    }
+                    final approvalRequest = McpToolApprovalRequest(
+                      serverId: toolCall.serverId,
+                      toolName: toolCall.toolName,
+                      arguments: toolCall.arguments,
+                    );
+                    final approved = await _approveTool(approvalRequest);
+                    if (!mounted || op != _opId) return;
+                    if (!approved) {
+                      final denied = McpToolTrace(
+                        serverId: toolCall.serverId,
+                        toolName: toolCall.toolName,
+                        arguments: toolCall.arguments,
+                        error: 'Denied by user',
+                      );
+                      toolTraces.add(denied);
+                      requestHistory = [
+                        ...requestHistory,
+                        ChatMessage(role: ChatRole.assistant, content: content),
+                        ChatMessage(
+                          role: ChatRole.user,
+                          content:
+                              'MCP tool call ${toolCall.serverId}/'
+                              '${toolCall.toolName} was denied by the user. '
+                              'Tell the user you could not run it and answer '
+                              'without using that tool.',
+                        ),
+                      ];
+                      final reset = [...state.messages];
+                      if (reset.isNotEmpty && reset.last.isStreaming) {
+                        reset[reset.length - 1] = UiMessage(
+                          role: ChatRole.assistant,
+                          content: '',
+                          isStreaming: true,
+                          toolCalls: List.of(toolTraces),
+                          createdAt: reset.last.createdAt,
+                        );
+                        state = state.copyWith(messages: reset);
+                      }
+                      _toolCallInFlight = false;
+                      await startStream(params, 0, toolDepth: toolDepth + 1);
+                      return;
+                    }
+                    try {
+                      final result = toolCall.serverId == builtinServerId
+                          ? (toolCall.toolName == 'search_chat_history'
+                                ? await _searchChatHistory(toolCall.arguments)
+                                : toolCall.toolName == 'memory'
+                                ? await _executeMemoryTool(toolCall.arguments)
+                                : _isNotebookToolName(toolCall.toolName)
+                                ? await _executeNotebookTool(
+                                    toolCall.toolName,
+                                    toolCall.arguments,
+                                  )
+                                : await _ref
+                                      .read(builtinToolExecutorProvider)
+                                      .execute(
+                                        name: toolCall.toolName,
+                                        arguments: toolCall.arguments,
+                                        searchProvider: settings.searchProvider,
+                                        searxngUrl: settings.searxngUrl,
+                                        searchApiKey:
+                                            switch (settings.searchProvider) {
+                                              WebSearchProvider.tavily =>
+                                                settings.tavilyApiKey,
+                                              WebSearchProvider.brave =>
+                                                settings.braveApiKey,
+                                              _ => null,
+                                            },
+                                      ))
+                          : await _ref
+                                .read(mcpControllerProvider.notifier)
+                                .callTool(
+                                  toolCall.serverId,
+                                  toolCall.toolName,
+                                  toolCall.arguments,
+                                );
+                      if (!mounted || op != _opId) return;
+                      toolTraces.add(
+                        McpToolTrace(
+                          serverId: toolCall.serverId,
+                          toolName: toolCall.toolName,
+                          arguments: toolCall.arguments,
+                          result: result,
+                        ),
+                      );
+                      requestHistory = [
+                        ...requestHistory,
+                        ChatMessage(role: ChatRole.assistant, content: content),
+                        ChatMessage(
+                          role: ChatRole.user,
+                          content:
+                              'MCP tool result for ${toolCall.serverId}/'
+                              '${toolCall.toolName}:\n$result\n\n'
+                              'Continue answering the user using this result. '
+                              'If you still need another tool, call it now in '
+                              'a fenced mcp block instead of writing a progress '
+                              'message. Do not call the same tool with the same '
+                              'arguments again.',
+                        ),
+                      ];
+                      final reset = [...state.messages];
+                      if (reset.isNotEmpty && reset.last.isStreaming) {
+                        reset[reset.length - 1] = UiMessage(
+                          role: ChatRole.assistant,
+                          content: '',
+                          isStreaming: true,
+                          toolCalls: List.of(toolTraces),
+                          createdAt: reset.last.createdAt,
+                        );
+                        state = state.copyWith(messages: reset);
+                      }
+                      _toolCallInFlight = false;
+                      await startStream(params, 0, toolDepth: toolDepth + 1);
+                    } catch (e) {
+                      _toolCallInFlight = false;
+                      final message = switch (e) {
+                        McpException(:final message) => message,
+                        BuiltinToolException(:final message) => message,
+                        _ => 'Tool failed: $e',
+                      };
+                      final rateLimited =
+                          e is BuiltinToolException && e.rateLimited;
+                      toolTraces.add(
+                        McpToolTrace(
+                          serverId: toolCall.serverId,
+                          toolName: toolCall.toolName,
+                          arguments: toolCall.arguments,
+                          error: message,
+                        ),
+                      );
+                      // Give the model the error so it can explain the failure or
+                      // try another tool instead of abandoning the reply. A rate
+                      // limit is terminal for this turn: retrying just burns more
+                      // requests and produces more failed tool cards.
+                      requestHistory = [
+                        ...requestHistory,
+                        ChatMessage(role: ChatRole.assistant, content: content),
+                        ChatMessage(
+                          role: ChatRole.user,
+                          content: rateLimited
+                              ? 'Tool call ${toolCall.serverId}/'
+                                    '${toolCall.toolName} was rate limited: '
+                                    '$message\n\n'
+                                    'The provider is temporarily refusing requests. '
+                                    'Do not call web_search again in this turn. '
+                                    'Answer using the information and results you '
+                                    'already have, or tell the user the search limit '
+                                    'was reached and when to try again.'
+                              : 'Tool call ${toolCall.serverId}/'
+                                    '${toolCall.toolName} failed: $message\n\n'
+                                    'Explain the failure to the user, or try a '
+                                    'different tool or arguments. Do not repeat the '
+                                    'exact same call.',
+                        ),
+                      ];
+                      final reset = [...state.messages];
+                      if (reset.isNotEmpty && reset.last.isStreaming) {
+                        reset[reset.length - 1] = UiMessage(
+                          role: ChatRole.assistant,
+                          content: '',
+                          isStreaming: true,
+                          toolCalls: List.of(toolTraces),
+                          createdAt: reset.last.createdAt,
+                        );
+                        state = state.copyWith(messages: reset);
+                      }
+                      _toolCallInFlight = false;
+                      await startStream(
+                        params,
+                        0,
+                        toolDepth: toolDepth + 1,
+                        allowTools: allowTools,
+                      );
+                    }
+                  }());
+                  return;
+                }
+                if (content.isEmpty && reasoning.isNotEmpty && attempt == 0) {
+                  final doubled = params.maxTokens * 2;
+                  final nextTokens = doubled > 8192
+                      ? 8192
+                      : (doubled < 2048 ? 2048 : doubled);
+                  if (nextTokens > params.maxTokens) {
+                    // Reset the bubble to its "thinking" state for the retry.
+                    final messages = [...state.messages];
+                    if (messages.isNotEmpty && messages.last.isStreaming) {
+                      messages[messages.length - 1] = UiMessage(
+                        role: ChatRole.assistant,
+                        content: '',
+                        isStreaming: true,
+                        toolCalls: List.of(toolTraces),
+                        createdAt: messages.last.createdAt,
+                      );
+                      state = state.copyWith(messages: messages);
+                    }
+                    unawaited(
+                      startStream(
+                        params.copyWith(maxTokens: nextTokens),
+                        1,
+                        toolDepth: toolDepth,
+                        allowTools: allowTools,
+                      ),
+                    );
+                    return;
+                  }
+                }
+                unawaited(
+                  _finishGeneration(
+                    op,
+                    cid,
+                    stripToolCallMarkup(content),
+                    reasoning,
+                  ),
+                );
+              },
+              cancelOnError: true,
+            );
       } catch (e) {
         // F3: a synchronous transient failure gets the same one-retry
         // treatment as a streamed one (see onError above).
@@ -2357,19 +2507,39 @@ Commands run on this device only.''';
       String value => int.tryParse(value.trim())?.clamp(1, 20) ?? 8,
       _ => 8,
     };
-    final rows =
-        await _ref.read(chatDbProvider).searchMessages(query, limit: limit);
+    final rows = await _ref
+        .read(chatDbProvider)
+        .searchMessages(query, limit: limit);
     if (rows.isEmpty) return 'No saved chat messages matched "$query".';
     final buffer = StringBuffer('Saved chat matches for "$query":\n');
     for (final row in rows) {
       final content = row.content.replaceAll(RegExp(r'\s+'), ' ').trim();
-      final clipped =
-          content.length > 1200 ? '${content.substring(0, 1200)}…' : content;
+      final clipped = content.length > 1200
+          ? '${content.substring(0, 1200)}…'
+          : content;
       buffer
         ..writeln()
         ..writeln('[${row.role}] $clipped');
     }
     return buffer.toString().trim();
+  }
+
+  /// Merge the on-demand skill catalog into the leading system message.
+  List<ChatMessage> _withSkillCatalog(
+    List<ChatMessage> history,
+    String catalog,
+  ) {
+    if (catalog.isEmpty) return history;
+    if (history.isNotEmpty && history.first.role == ChatRole.system) {
+      return [
+        ChatMessage(
+          role: ChatRole.system,
+          content: '${history.first.content}\n\n$catalog',
+        ),
+        ...history.skip(1),
+      ];
+    }
+    return [ChatMessage(role: ChatRole.system, content: catalog), ...history];
   }
 
   /// Merge MCP tool instructions into the leading system message (or create
@@ -2401,13 +2571,17 @@ Commands run on this device only.''';
     required List<SearchResult> results,
   }) {
     final buffer = StringBuffer()
-      ..writeln('Web search results (${provider.shortName}) for the '
-          "user's latest message. Use them when relevant and cite sources "
-          'inline as [1], [2] with their URLs.')
+      ..writeln(
+        'Web search results (${provider.shortName}) for the '
+        "user's latest message. Use them when relevant and cite sources "
+        'inline as [1], [2] with their URLs.',
+      )
       ..writeln();
     if (results.isEmpty) {
-      buffer.writeln('The web search returned no results. If the answer '
-          'depends on current information, say the search came up empty.');
+      buffer.writeln(
+        'The web search returned no results. If the answer '
+        'depends on current information, say the search came up empty.',
+      );
     } else {
       for (var i = 0; i < results.length; i++) {
         final r = results[i];
@@ -2462,8 +2636,8 @@ Commands run on this device only.''';
     }
     final pendingToolCalls =
         state.messages.isNotEmpty && state.messages.last.isStreaming
-            ? List<McpToolTrace>.of(state.messages.last.toolCalls)
-            : const <McpToolTrace>[];
+        ? List<McpToolTrace>.of(state.messages.last.toolCalls)
+        : const <McpToolTrace>[];
     // F1: the real usage + elapsed captured for this generation.
     final usage = _activeUsage;
     final elapsedMs = _activeElapsedMs();
@@ -2541,8 +2715,9 @@ Commands run on this device only.''';
         role: ChatRole.assistant.wireName,
         content: content,
         reasoning: reasoning.isEmpty ? null : reasoning,
-        toolCalls:
-            toolCalls.isEmpty ? null : McpToolTrace.encodeList(toolCalls),
+        toolCalls: toolCalls.isEmpty
+            ? null
+            : McpToolTrace.encodeList(toolCalls),
         promptTokens: promptTokens,
         completionTokens: completionTokens,
         elapsedMs: elapsedMs,

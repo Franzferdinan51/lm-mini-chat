@@ -148,4 +148,30 @@ void main() {
     expect(container.read(mcpControllerProvider).servers, isEmpty);
     expect(find.text('Installed'), findsNothing);
   });
+
+  testWidgets('pre-filters the catalog from an initial query', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final container = ProviderContainer(
+      overrides: [
+        pluginServiceProvider.overrideWithValue(_FakePluginService()),
+        mcpClientProvider.overrideWithValue(_FakeMcpClient()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const PluginsScreen(initialQuery: 'Bot Shelf'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Bot Shelf'), findsWidgets);
+    expect(find.text('GitHub.Locker'), findsNothing);
+  });
 }

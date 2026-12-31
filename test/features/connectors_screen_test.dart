@@ -67,4 +67,32 @@ void main() {
     expect(state.servers.single.name, 'Notion');
     expect(state.servers.single.url, contains('mcp.notion.com'));
   });
+
+  testWidgets('connector search surfaces Hermes Marketplace plugins', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final container = ProviderContainer(
+      overrides: [mcpClientProvider.overrideWithValue(_FakeMcpClient())],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const ConnectorsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'Bot Shelf');
+    await tester.pump();
+
+    expect(find.text('Hermes Marketplace'), findsOneWidget);
+    expect(find.text('Bot Shelf'), findsWidgets);
+  });
 }

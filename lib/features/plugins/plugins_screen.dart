@@ -7,7 +7,9 @@ import '../../state/plugin_provider.dart';
 import '../connectors/connectors_screen.dart';
 
 class PluginsScreen extends ConsumerStatefulWidget {
-  const PluginsScreen({super.key});
+  const PluginsScreen({super.key, this.initialQuery});
+
+  final String? initialQuery;
 
   @override
   ConsumerState<PluginsScreen> createState() => _PluginsScreenState();
@@ -16,6 +18,13 @@ class PluginsScreen extends ConsumerStatefulWidget {
 class _PluginsScreenState extends ConsumerState<PluginsScreen> {
   final _search = TextEditingController();
   String _category = 'all';
+
+  @override
+  void initState() {
+    super.initState();
+    final query = widget.initialQuery?.trim();
+    if (query != null && query.isNotEmpty) _search.text = query;
+  }
 
   @override
   void dispose() {

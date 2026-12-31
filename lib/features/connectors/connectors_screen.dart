@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/mcp_catalog.dart';
 import '../../services/mcp_client.dart';
 import '../../services/mcp_oauth.dart';
+import '../../services/plugin_market.dart';
 import '../../state/mcp_provider.dart';
 import '../plugins/plugins_screen.dart';
 
@@ -44,6 +45,30 @@ class _ConnectorsScreenState extends ConsumerState<ConnectorsScreen> {
               preset.id.contains(q);
         })
         .toList(growable: false);
+  }
+
+  List<HermesMarketPlugin> get _matchingMarketplacePlugins {
+    final q = _search.text.trim().toLowerCase();
+    if (q.isEmpty) return const [];
+    return hermesMarketPlugins
+        .where(
+          (plugin) =>
+              plugin.title.toLowerCase().contains(q) ||
+              plugin.description.toLowerCase().contains(q) ||
+              plugin.maintainer.toLowerCase().contains(q) ||
+              plugin.id.contains(q),
+        )
+        .toList(growable: false);
+  }
+
+  void _openPluginSearch(BuildContext context, String query) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PluginsScreen(
+          initialQuery: query.trim().isEmpty ? null : query.trim(),
+        ),
+      ),
+    );
   }
 
   Future<void> _refreshAll(BuildContext context, WidgetRef ref) async {
@@ -95,6 +120,7 @@ class _ConnectorsScreenState extends ConsumerState<ConnectorsScreen> {
         .whereType<String>()
         .toSet();
     final visiblePresets = _visiblePresets;
+    final visibleMarketplace = _matchingMarketplacePlugins;
 
     return Scaffold(
       appBar: AppBar(
@@ -274,7 +300,45 @@ class _ConnectorsScreenState extends ConsumerState<ConnectorsScreen> {
               ],
             ),
             const SizedBox(height: 12),
-            if (visiblePresets.isEmpty)
+            if (visibleMarketplace.isNotEmpty) ...[
+              _SectionTitle(
+                title: 'Hermes Marketplace',
+                subtitle:
+                    '${visibleMarketplace.length} matching hosted '
+                    'plugin${visibleMarketplace.length == 1 ? '' : 's'}',
+              ),
+              const SizedBox(height: 8),
+              for (final plugin in visibleMarketplace.take(4))
+                Card(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    leading: const Icon(Icons.extension_rounded),
+                    title: Text(plugin.title),
+                    subtitle: Text(
+                      plugin.description,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: TextButton(
+                      onPressed: () => _openPluginSearch(context, _search.text),
+                      child: const Text('View'),
+                    ),
+                    onTap: () => _openPluginSearch(context, _search.text),
+                  ),
+                ),
+              if (visibleMarketplace.length > 4)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () => _openPluginSearch(context, _search.text),
+                    child: Text(
+                      'See all ${visibleMarketplace.length} in Hermes Marketplace',
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 8),
+            ],
+            if (visiblePresets.isEmpty && visibleMarketplace.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 18),
                 child: Text(
@@ -296,6 +360,14 @@ class _ConnectorsScreenState extends ConsumerState<ConnectorsScreen> {
               onPressed: () => _openEditor(context, ref),
               icon: const Icon(Icons.add_link_rounded),
               label: const Text('Add custom MCP server'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () => _openPluginSearch(context, ''),
+              icon: const Icon(Icons.storefront_rounded),
+              label: Text(
+                'Browse ${hermesMarketPlugins.length} marketplace plugins',
+              ),
             ),
           ],
         ),

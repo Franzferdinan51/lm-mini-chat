@@ -98,9 +98,13 @@ void main() {
     expect(find.text('GitHub.Locker'), findsOneWidget);
     expect(find.text('Parallel Search'), findsOneWidget);
 
-    await tester.enterText(find.byType(TextField), 'podcast');
+    await tester.enterText(find.byType(TextField), 'zzzz-no-match');
     await tester.pump();
     expect(find.text('No plugins match your search.'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'podcast');
+    await tester.pump();
+    expect(find.text('Listen Notes'), findsOneWidget);
 
     await tester.enterText(find.byType(TextField), 'github');
     await tester.pump();

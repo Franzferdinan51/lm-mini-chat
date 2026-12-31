@@ -152,6 +152,19 @@ Use the connector.
     expect(saved.single.description, endsWith('…'));
   });
 
+  test('installs connector-only plugin without skills', () async {
+    final plugin = hermesMarketPlugins.firstWhere(
+      (item) => item.id == 'todbites',
+    );
+    final result = await service(stubClient()).install(plugin);
+
+    expect(result.skills, isEmpty);
+    expect(result.plugin.skillSlugs, isEmpty);
+    expect(result.plugin.connectorUrl, 'https://github.locker/mcp');
+    expect(await notebook.listSkills(), isEmpty);
+    expect(requests, hasLength(2));
+  });
+
   test('uninstall removes record and installed skills', () async {
     final plugin = hermesMarketPlugins.firstWhere(
       (item) => item.id == 'github-locker',

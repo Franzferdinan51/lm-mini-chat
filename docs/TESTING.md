@@ -23,7 +23,7 @@ The app is a thin client — inference performance is the server's. Budgets cove
 
 ## Test suite structure
 
-The `test/` directory holds 503 unit and widget tests:
+The `test/` directory holds 508 unit and widget tests:
 
 - `test/services/` — `inference_engine_test.dart`, `model_service_test.dart`, `remote_engine_test.dart`, `prompt_library_test.dart`, `system_profiles_test.dart`, `mcp_tools_test.dart`
 - `test/data/` — `chat_db_test.dart`, including schema migration tests (v1 → v3)
@@ -32,7 +32,7 @@ The `test/` directory holds 503 unit and widget tests:
 - `test/theme/` — `app_theme_test.dart` (light/dark themes, AppBackdrop gradient)
 - `test/widgets/` — `genui_block_test.dart` (GenUI card renderer), `rich_message_test.dart` (GenUI fence splitting + markdown/GenUI rendering), `memory_sheet_test.dart` (persistent memory editor), `reflection_dialog_test.dart` (reflection preview and selection)
 - `test/services/` also covers tool-call parser shapes, saved prompt profiles, persistent memory (add/patch/remove, budgets, prompt injection, reload), local notebook reminders and reflection parsing, Hermes Market plugin installs (pinned manifest/skill downloads, rollback on failure, stdio rejection, uninstall), and server discovery (loopback + LAN sweep, auth-required servers, private `/24` sweep, URL normalization)
-- `test/features/` also covers the Plugins screen (search, install confirmation, connector registration, removal) and Settings links into Connectors and the Hermes Market plugin catalog
+- `test/features/` also covers the Plugins screen (search, install confirmation, connector registration, removal) and Settings links into Connectors and the Hermes Market plugin catalog. `test/services/plugin_market_test.dart` checks catalog pins, unique ids, skill paths and coverage.
 - `test/features/onboarding_test.dart` covers the four-step setup wizard, manual URL entry, multi-result selection, skip, replay close, and a short landscape viewport; `settings_discovery_test.dart` covers the Settings discovery sheet and wizard replay
 - `test/state/` — `mcp_provider_test.dart`, `onboarding_flag_test.dart` (fresh-install flag, mid-wizard restart, existing-install migration, completion and load-race persistence)
 - `test/utils/` — `time_format_test.dart`

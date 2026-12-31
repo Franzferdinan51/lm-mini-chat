@@ -316,9 +316,10 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
               ),
           const SizedBox(height: 8),
           Text(
-            'Only streamable-HTTP plugins from the Hermes catalog are shown, '
-            'because this app connects to remote MCP servers directly. '
-            'Local stdio plugins stay in Hermes Agent.',
+            '${hermesMarketPlugins.length} curated hosted MCP plugins from '
+            'the Hermes Marketplace. The full catalog has 3,486 entries; '
+            'most are Hermes-native extensions or local stdio MCP servers '
+            'that cannot run in this app.',
             style: theme.textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
             ),

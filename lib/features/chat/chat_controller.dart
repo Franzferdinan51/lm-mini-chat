@@ -265,6 +265,9 @@ class ChatController extends StateNotifier<ChatState> {
   Future<bool> Function(McpToolApprovalRequest request)? toolApprovalHandler;
 
   Future<bool> _approveTool(McpToolApprovalRequest request) async {
+    if (_ref.read(systemProfilesProvider).active.autoApproveTools) {
+      return true;
+    }
     if (_ref
         .read(mcpControllerProvider)
         .isToolApproved(request.serverId, request.toolName)) {

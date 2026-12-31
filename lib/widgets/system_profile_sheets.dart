@@ -7,10 +7,7 @@ import '../services/system_profiles.dart';
 /// The system-prompt editor sheet. Shows the active profile, lets the user
 /// switch profiles or manage them, and still allows a per-chat edit.
 class SystemPromptSheet extends ConsumerWidget {
-  const SystemPromptSheet({
-    super.key,
-    required this.promptController,
-  });
+  const SystemPromptSheet({super.key, required this.promptController});
 
   final TextEditingController promptController;
 
@@ -64,10 +61,30 @@ class SystemPromptSheet extends ConsumerWidget {
             Text(
               'Pick a saved profile or edit this conversation only. '
               'New chats use the active profile (${active.name}).',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: scheme.onSurfaceVariant),
             ),
+            if (active.autoApproveTools) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Icon(
+                    Icons.smart_toy_outlined,
+                    size: 16,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Bot profile: connector tools run without asking for '
+                      'approval.',
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: scheme.primary),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
@@ -75,6 +92,9 @@ class SystemPromptSheet extends ConsumerWidget {
               children: [
                 for (final profile in profiles.profiles)
                   ChoiceChip(
+                    avatar: profile.autoApproveTools
+                        ? const Icon(Icons.smart_toy_outlined, size: 16)
+                        : null,
                     label: Text(profile.name),
                     selected: profile.id == active.id,
                     onSelected: (_) => _selectProfile(context, ref, profile),
@@ -98,8 +118,9 @@ class SystemPromptSheet extends ConsumerWidget {
               decoration: const InputDecoration(
                 hintText: 'Describe how the assistant should behave.',
               ),
-              onChanged:
-                  ref.read(chatControllerProvider.notifier).setSystemPrompt,
+              onChanged: ref
+                  .read(chatControllerProvider.notifier)
+                  .setSystemPrompt,
             ),
             const SizedBox(height: 12),
             Wrap(
@@ -113,8 +134,9 @@ class SystemPromptSheet extends ConsumerWidget {
                   label: const Text('Reset to profile'),
                   onPressed: () {
                     promptController.text = active.prompt;
-                    promptController.selection =
-                        TextSelection.collapsed(offset: active.prompt.length);
+                    promptController.selection = TextSelection.collapsed(
+                      offset: active.prompt.length,
+                    );
                     _applyProfile(ref, active);
                   },
                 ),
@@ -150,14 +172,19 @@ class ProfileManagerSheet extends ConsumerWidget {
   }
 
   Future<void> _addProfile(BuildContext context, WidgetRef ref) async {
-    final result = await showDialog<({String name, String prompt})>(
-      context: context,
-      builder: (_) => const _ProfileEditorDialog(),
-    );
+    final result =
+        await showDialog<({String name, String prompt, bool autoApproveTools})>(
+          context: context,
+          builder: (_) => const _ProfileEditorDialog(),
+        );
     if (result == null || !context.mounted) return;
     final profile = await ref
         .read(systemProfilesProvider.notifier)
-        .addProfile(name: result.name, prompt: result.prompt);
+        .addProfile(
+          name: result.name,
+          prompt: result.prompt,
+          autoApproveTools: result.autoApproveTools,
+        );
     if (!context.mounted) return;
     await _apply(ref, profile);
   }
@@ -167,14 +194,20 @@ class ProfileManagerSheet extends ConsumerWidget {
     WidgetRef ref,
     SystemProfile profile,
   ) async {
-    final result = await showDialog<({String name, String prompt})>(
-      context: context,
-      builder: (_) => _ProfileEditorDialog(profile: profile),
-    );
+    final result =
+        await showDialog<({String name, String prompt, bool autoApproveTools})>(
+          context: context,
+          builder: (_) => _ProfileEditorDialog(profile: profile),
+        );
     if (result == null || !context.mounted) return;
     await ref
         .read(systemProfilesProvider.notifier)
-        .updateProfile(profile.id, name: result.name, prompt: result.prompt);
+        .updateProfile(
+          profile.id,
+          name: result.name,
+          prompt: result.prompt,
+          autoApproveTools: result.autoApproveTools,
+        );
     if (!context.mounted) return;
     final updated = ref
         .read(systemProfilesProvider)
@@ -253,9 +286,8 @@ class ProfileManagerSheet extends ConsumerWidget {
             Text(
               'Each profile is a saved system prompt. Tap one to make it the '
               'active profile for new chats and this chat.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 10),
             ConstrainedBox(
@@ -285,8 +317,9 @@ class ProfileManagerSheet extends ConsumerWidget {
                       isActive
                           ? Icons.radio_button_checked
                           : Icons.radio_button_unchecked,
-                      color:
-                          isActive ? scheme.primary : scheme.onSurfaceVariant,
+                      color: isActive
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
                     ),
                     title: Row(
                       children: [
@@ -297,6 +330,14 @@ class ProfileManagerSheet extends ConsumerWidget {
                             style: const TextStyle(fontWeight: FontWeight.w600),
                           ),
                         ),
+                        if (profile.autoApproveTools) ...[
+                          const SizedBox(width: 6),
+                          Icon(
+                            Icons.smart_toy_outlined,
+                            size: 16,
+                            color: scheme.primary,
+                          ),
+                        ],
                         if (profile.builtIn) ...[
                           const SizedBox(width: 6),
                           Container(
@@ -310,9 +351,7 @@ class ProfileManagerSheet extends ConsumerWidget {
                             ),
                             child: Text(
                               'Built-in',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .labelSmall
+                              style: Theme.of(context).textTheme.labelSmall
                                   ?.copyWith(
                                     color: scheme.onSecondaryContainer,
                                   ),
@@ -368,12 +407,14 @@ class _ProfileEditorDialog extends StatefulWidget {
 class _ProfileEditorDialogState extends State<_ProfileEditorDialog> {
   late final TextEditingController _name;
   late final TextEditingController _prompt;
+  bool _autoApproveTools = false;
 
   @override
   void initState() {
     super.initState();
     _name = TextEditingController(text: widget.profile?.name ?? '');
     _prompt = TextEditingController(text: widget.profile?.prompt ?? '');
+    _autoApproveTools = widget.profile?.autoApproveTools ?? false;
   }
 
   @override
@@ -387,7 +428,8 @@ class _ProfileEditorDialogState extends State<_ProfileEditorDialog> {
     final name = _name.text.trim();
     final prompt = _prompt.text.trim();
     if (name.isEmpty || prompt.isEmpty) return;
-    Navigator.of(context).pop((name: name, prompt: prompt));
+    Navigator.of(context)
+        .pop((name: name, prompt: prompt, autoApproveTools: _autoApproveTools));
   }
 
   @override
@@ -422,6 +464,18 @@ class _ProfileEditorDialogState extends State<_ProfileEditorDialog> {
                   alignLabelWithHint: true,
                 ),
                 onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 12),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _autoApproveTools,
+                onChanged: (value) => setState(() => _autoApproveTools = value),
+                secondary: const Icon(Icons.smart_toy_outlined),
+                title: const Text('Bot profile'),
+                subtitle: const Text(
+                  'Run connector tools without asking for approval, so an '
+                  'unattended bot does not stall.',
+                ),
               ),
             ],
           ),

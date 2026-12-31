@@ -26,6 +26,7 @@ class SystemProfile {
     required this.name,
     required this.prompt,
     this.builtIn = false,
+    this.autoApproveTools = false,
   });
 
   final String id;
@@ -33,18 +34,28 @@ class SystemProfile {
   final String prompt;
   final bool builtIn;
 
-  SystemProfile copyWith({String? name, String? prompt}) => SystemProfile(
-        id: id,
-        name: name ?? this.name,
-        prompt: prompt ?? this.prompt,
-        builtIn: builtIn,
-      );
+  /// Bot profiles may run connector tools without an approval sheet, so an
+  /// unattended bot does not stall waiting for someone to tap Allow.
+  final bool autoApproveTools;
+
+  SystemProfile copyWith({
+    String? name,
+    String? prompt,
+    bool? autoApproveTools,
+  }) => SystemProfile(
+    id: id,
+    name: name ?? this.name,
+    prompt: prompt ?? this.prompt,
+    builtIn: builtIn,
+    autoApproveTools: autoApproveTools ?? this.autoApproveTools,
+  );
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'prompt': prompt,
-      };
+    'id': id,
+    'name': name,
+    'prompt': prompt,
+    'autoApproveTools': autoApproveTools,
+  };
 
   static SystemProfile? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -58,6 +69,7 @@ class SystemProfile {
       name: name.trim(),
       prompt: prompt.trim(),
       builtIn: id == defaultDuckBotProfileId,
+      autoApproveTools: raw['autoApproveTools'] == true,
     );
   }
 }
@@ -107,8 +119,8 @@ class SystemProfilesState {
 /// present; users can add, edit, and delete their own profiles.
 class SystemProfilesController extends StateNotifier<SystemProfilesState> {
   SystemProfilesController([FlutterSecureStorage? storage])
-      : _storage = storage ?? const FlutterSecureStorage(),
-        super(const SystemProfilesState()) {
+    : _storage = storage ?? const FlutterSecureStorage(),
+      super(const SystemProfilesState()) {
     _loadFuture = _load();
   }
 
@@ -148,8 +160,8 @@ class SystemProfilesController extends StateNotifier<SystemProfilesState> {
       final profiles = [defaultDuckBotProfile, ...parsed];
       final activeId =
           rawActive != null && profiles.any((p) => p.id == rawActive)
-              ? rawActive
-              : defaultDuckBotProfileId;
+          ? rawActive
+          : defaultDuckBotProfileId;
       state = SystemProfilesState(profiles: profiles, activeId: activeId);
     } catch (_) {
       // Secure storage unavailable: keep the default DuckBot profile.
@@ -179,6 +191,7 @@ class SystemProfilesController extends StateNotifier<SystemProfilesState> {
   Future<SystemProfile> addProfile({
     required String name,
     required String prompt,
+    bool autoApproveTools = false,
   }) async {
     await _loadFuture;
     final cleanName = name.trim();
@@ -193,6 +206,7 @@ class SystemProfilesController extends StateNotifier<SystemProfilesState> {
       id: const Uuid().v4(),
       name: cleanName,
       prompt: cleanPrompt,
+      autoApproveTools: autoApproveTools,
     );
     state = state.copyWith(
       profiles: [...state.profiles, profile],
@@ -206,6 +220,7 @@ class SystemProfilesController extends StateNotifier<SystemProfilesState> {
     String id, {
     required String name,
     required String prompt,
+    bool? autoApproveTools,
   }) async {
     await _loadFuture;
     if (id == defaultDuckBotProfileId) return;
@@ -218,6 +233,7 @@ class SystemProfilesController extends StateNotifier<SystemProfilesState> {
     next[index] = next[index].copyWith(
       name: cleanName,
       prompt: cleanPrompt,
+      autoApproveTools: autoApproveTools,
     );
     state = state.copyWith(profiles: next);
     await _persist();
@@ -227,8 +243,9 @@ class SystemProfilesController extends StateNotifier<SystemProfilesState> {
     await _loadFuture;
     if (id == defaultDuckBotProfileId) return;
     if (!state.profiles.any((p) => p.id == id)) return;
-    final next =
-        state.profiles.where((p) => p.id != id).toList(growable: false);
+    final next = state.profiles
+        .where((p) => p.id != id)
+        .toList(growable: false);
     state = state.copyWith(
       profiles: next,
       activeId: state.activeId == id ? defaultDuckBotProfileId : state.activeId,
@@ -239,5 +256,5 @@ class SystemProfilesController extends StateNotifier<SystemProfilesState> {
 
 final systemProfilesProvider =
     StateNotifierProvider<SystemProfilesController, SystemProfilesState>(
-  (ref) => SystemProfilesController(),
-);
+      (ref) => SystemProfilesController(),
+    );

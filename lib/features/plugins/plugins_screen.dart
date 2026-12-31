@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/plugin_market.dart';
 import '../../services/plugin_service.dart';
+import '../../services/system_profiles.dart';
 import '../../state/plugin_provider.dart';
 import '../connectors/connectors_screen.dart';
 
@@ -52,6 +53,7 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
   }
 
   Future<void> _install(HermesMarketPlugin plugin) async {
+    final botProfile = ref.read(systemProfilesProvider).active.autoApproveTools;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -84,9 +86,14 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'The app downloads these files from GitHub at the pinned '
-                'commit. Connector tools still ask for approval before they '
-                'run.',
+                botProfile
+                    ? 'The app downloads these files from GitHub at the pinned '
+                          'commit. This bot profile runs connector tools '
+                          'without asking; other profiles still ask before '
+                          'they run.'
+                    : 'The app downloads these files from GitHub at the pinned '
+                          'commit. Connector tools still ask for approval '
+                          'before they run.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),

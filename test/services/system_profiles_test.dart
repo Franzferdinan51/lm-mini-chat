@@ -30,20 +30,27 @@ void main() {
     final added = await controller.addProfile(
       name: 'Code reviewer',
       prompt: 'Review code carefully.',
+      autoApproveTools: true,
     );
     expect(controller.state.activeId, added.id);
-    expect(controller.state.profiles.map((p) => p.name),
-        contains('Code reviewer'));
+    expect(added.autoApproveTools, isTrue);
+    expect(
+      controller.state.profiles.map((p) => p.name),
+      contains('Code reviewer'),
+    );
 
     await controller.updateProfile(
       added.id,
       name: 'Reviewer',
       prompt: 'Review for bugs first.',
+      autoApproveTools: false,
     );
-    final updated =
-        controller.state.profiles.firstWhere((p) => p.id == added.id);
+    final updated = controller.state.profiles.firstWhere(
+      (p) => p.id == added.id,
+    );
     expect(updated.name, 'Reviewer');
     expect(updated.prompt, 'Review for bugs first.');
+    expect(updated.autoApproveTools, isFalse);
 
     await controller.setActive(defaultDuckBotProfileId);
     expect(controller.state.active.name, 'DuckBot');
@@ -73,6 +80,7 @@ void main() {
     final added = await first.addProfile(
       name: 'Researcher',
       prompt: 'Cite primary sources.',
+      autoApproveTools: true,
     );
     first.dispose();
 
@@ -83,6 +91,7 @@ void main() {
     final restored = second.state.profiles.firstWhere((p) => p.id == added.id);
     expect(restored.name, 'Researcher');
     expect(restored.prompt, 'Cite primary sources.');
+    expect(restored.autoApproveTools, isTrue);
     expect(second.state.profiles.first.id, defaultDuckBotProfileId);
   });
 
@@ -90,8 +99,10 @@ void main() {
     final controller = SystemProfilesController();
     addTearDown(controller.dispose);
     await controller.ready;
-    final added =
-        await controller.addProfile(name: 'Temporary', prompt: 'Temporary.');
+    final added = await controller.addProfile(
+      name: 'Temporary',
+      prompt: 'Temporary.',
+    );
     await controller.deleteProfile(added.id);
     expect(controller.state.activeId, defaultDuckBotProfileId);
     expect(controller.state.active.name, 'DuckBot');

@@ -7,6 +7,7 @@ import 'package:lm_mini_chat/services/mcp_client.dart';
 import 'package:lm_mini_chat/services/notebook_service.dart';
 import 'package:lm_mini_chat/services/plugin_market.dart';
 import 'package:lm_mini_chat/services/plugin_service.dart';
+import 'package:lm_mini_chat/services/system_profiles.dart';
 import 'package:lm_mini_chat/state/mcp_provider.dart';
 import 'package:lm_mini_chat/state/plugin_provider.dart';
 import 'package:lm_mini_chat/theme/app_theme.dart';
@@ -173,5 +174,44 @@ void main() {
 
     expect(find.text('Bot Shelf'), findsWidgets);
     expect(find.text('GitHub.Locker'), findsNothing);
+  });
+
+  testWidgets('bot profile install dialog notes tools run without approval', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final container = ProviderContainer(
+      overrides: [
+        pluginServiceProvider.overrideWithValue(_FakePluginService()),
+        mcpClientProvider.overrideWithValue(_FakeMcpClient()),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container
+        .read(systemProfilesProvider.notifier)
+        .addProfile(
+          name: 'Ops bot',
+          prompt: 'Run tasks with tools.',
+          autoApproveTools: true,
+        );
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const PluginsScreen(initialQuery: 'Bot Shelf'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Install'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('This bot profile runs connector tools'),
+      findsOneWidget,
+    );
   });
 }

@@ -1514,6 +1514,52 @@ void main() {
       expect(s().isGenerating, isFalse);
       expect(s().messages.last.content, 'Here is your answer');
     });
+
+    test(
+      'bot profiles run connector tools without asking for approval',
+      () async {
+        final mcp = _FakeMcpClient();
+        final handlerCalls = <String>[];
+        make(overrides: [mcpClientProvider.overrideWithValue(mcp)]);
+        controller.toolApprovalHandler = (request) async {
+          handlerCalls.add('${request.serverId}/${request.toolName}');
+          return false;
+        };
+        await container
+            .read(systemProfilesProvider.notifier)
+            .addProfile(
+              name: 'Ops bot',
+              prompt: 'Run the task with tools.',
+              autoApproveTools: true,
+            );
+        final mcpController = container.read(mcpControllerProvider.notifier);
+        await pumpEventQueue();
+        await mcpController.addServer(
+          const McpServerConfig(
+            id: 'gh',
+            name: 'GitHub',
+            url: 'https://example.test/mcp',
+          ),
+        );
+        await pumpEventQueue();
+
+        expect(await controller.send('find repos'), isTrue);
+        engine.emitContent(
+          '```mcp\n'
+          '{"server":"gh","tool":"search_repos","arguments":{"q":"flutter"}}'
+          '\n```',
+        );
+        await engine.finish();
+        await pumpEventQueue(times: 30);
+
+        expect(handlerCalls, isEmpty);
+        expect(mcp.calls, ['gh/search_repos:flutter']);
+        engine.emitContent('Done');
+        await engine.finish();
+        await pumpEventQueue(times: 40);
+        expect(s().messages.last.content, 'Done');
+      },
+    );
   });
 
   group('tool limits and recovery', () {
@@ -1837,9 +1883,8 @@ void main() {
         engine.requests.last.messages.last.content,
         contains('Added reminder to REMINDERS.md'),
       );
-      final raw = await File(
-        '${tempDir.path}/notebook/REMINDERS.md',
-      ).readAsString();
+      final raw = await File('${tempDir.path}/notebook/REMINDERS.md')
+          .readAsString();
       expect(raw, contains('- [ ] Call the dentist @2026-12-30 15:00'));
 
       engine.emitContent('Added it for 3pm.');

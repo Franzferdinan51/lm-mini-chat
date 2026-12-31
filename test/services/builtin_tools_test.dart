@@ -49,7 +49,19 @@ void main() {
         'list_notes',
         'search_notes',
         'load_skill',
+        'save_skill',
       ]),
+    );
+    expect(
+      builtinTools(
+        webSearchEnabled: false,
+        searchToolsEnabled: true,
+      ).map((t) => t.name),
+      contains('search_tools'),
+    );
+    expect(
+      builtinTools(webSearchEnabled: false).map((t) => t.name),
+      isNot(contains('search_tools')),
     );
   });
 

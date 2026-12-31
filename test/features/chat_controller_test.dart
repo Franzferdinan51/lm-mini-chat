@@ -1859,6 +1859,94 @@ void main() {
       },
     );
 
+    test('notebook save_skill creates a reusable skill and protects existing ones', () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'lm_chat_skill_save_',
+      );
+      addTearDown(() => tempDir.delete(recursive: true));
+      final notebook = NotebookService(directoryProvider: () async => tempDir);
+      make(overrides: [notebookServiceProvider.overrideWithValue(notebook)]);
+
+      expect(await controller.send('Save this workflow as a skill'), isTrue);
+      final system = engine.requests.single.messages.first.content;
+      expect(system, contains('tool="save_skill"'));
+      engine.emitContent(
+        '```mcp\n{"server":"builtin","tool":"save_skill","arguments":'
+        '{"name":"Release checklist","description":"Steps before a release.",'
+        '"instructions":"1. Run tests\\n2. Build both phones"}}\n```',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+
+      final saved = await notebook.loadSkill('Release checklist');
+      expect(saved, isNotNull);
+      expect(saved!.body, contains('Run tests'));
+      expect(
+        engine.requests.last.messages.last.content,
+        contains('Saved skill "Release checklist"'),
+      );
+
+      // A duplicate save without overwrite is refused, not silently clobbered.
+      engine.emitContent(
+        '```mcp\n{"server":"builtin","tool":"save_skill","arguments":'
+        '{"name":"Release checklist","description":"New description.",'
+        '"instructions":"Different body"}}\n```',
+      );
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+      expect(
+        engine.requests.last.messages.last.content,
+        contains('already exists'),
+      );
+      expect(
+        (await notebook.loadSkill('Release checklist'))!.body,
+        contains('Run tests'),
+      );
+
+      engine.emitContent('Skill saved.');
+      await engine.finish();
+      await pumpEventQueue(times: 40);
+    });
+
+    test(
+      'search_tools returns a matching connector schema without running it',
+      () async {
+        final mcp = _FakeMcpClient();
+        make(overrides: [mcpClientProvider.overrideWithValue(mcp)]);
+        final mcpController = container.read(mcpControllerProvider.notifier);
+        await pumpEventQueue();
+        await mcpController.addServer(
+          const McpServerConfig(
+            id: 'gh',
+            name: 'GitHub',
+            url: 'https://example.test/mcp',
+          ),
+        );
+        await pumpEventQueue();
+
+        expect(await controller.send('find tools to search repos'), isTrue);
+        expect(
+          engine.requests.single.messages.first.content,
+          contains('tool="search_tools"'),
+        );
+        engine.emitContent(
+          '```mcp\n{"server":"builtin","tool":"search_tools","arguments":'
+          '{"query":"search repos"}}\n```',
+        );
+        await engine.finish();
+        await pumpEventQueue(times: 40);
+
+        expect(mcp.calls, isEmpty);
+        final result = engine.requests.last.messages.last.content;
+        expect(result, contains('Matching connector tools for "search repos"'));
+        expect(result, contains('server="gh" tool="search_repos"'));
+        expect(result, contains('input schema'));
+        engine.emitContent('Found the tool.');
+        await engine.finish();
+        await pumpEventQueue(times: 40);
+      },
+    );
+
     test('reminder tools update REMINDERS.md and inject due context', () async {
       final tempDir = await Directory.systemTemp.createTemp('lm_chat_rem_');
       addTearDown(() => tempDir.delete(recursive: true));

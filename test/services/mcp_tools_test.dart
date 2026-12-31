@@ -17,6 +17,47 @@ void main() {
     expect(prompt, contains('Do not invent tool results'));
   });
 
+  test(
+    'buildMcpToolsPrompt hides schemas behind search_tools for big catalogs',
+    () {
+      final tools = [
+        for (var i = 0; i < maxInlineMcpTools + 1; i++)
+          McpTool(
+            serverId: 'big',
+            name: 'tool_$i',
+            description: 'Does thing $i in a very long description.',
+            inputSchema: const {
+              'type': 'object',
+              'properties': {
+                'q': {'type': 'string'},
+              },
+            },
+          ),
+        const McpTool(
+          serverId: 'builtin',
+          name: 'search_tools',
+          description: 'Search connector tools',
+          inputSchema: {
+            'type': 'object',
+            'properties': {
+              'query': {'type': 'string'},
+            },
+          },
+        ),
+      ];
+      final prompt = buildMcpToolsPrompt(tools);
+      expect(prompt, contains('tool="tool_0"'));
+      expect(prompt, contains('Connector tool input schemas are omitted'));
+      expect(prompt, contains('search_tools'));
+      expect(
+        prompt,
+        isNot(
+          contains('Does thing 0 in a very long description. input schema:'),
+        ),
+      );
+    },
+  );
+
   test('parseMcpToolCall parses the fenced block', () {
     final call = parseMcpToolCall(
       '```mcp\n'
@@ -45,7 +86,8 @@ void main() {
   });
 
   test('stripToolCallMarkup removes leaked native markup and keeps prose', () {
-    const raw = 'No active alerts right now. I\'ll pull tonight\'s hourly '
+    const raw =
+        'No active alerts right now. I\'ll pull tonight\'s hourly '
         'forecast to check for storms, wind, or severe risk.'
         '<|start|>assistant to=mcp<|message|>'
         '{"server":"builtin","tool":"fetch","arguments":'
@@ -64,8 +106,10 @@ void main() {
   test('stripToolCallMarkup holds back a split opener while streaming', () {
     expect(stripToolCallMarkup('Checking <|sta', streaming: true), 'Checking');
     expect(
-      stripToolCallMarkup('Checking <|start|>assistant to=mcp<|me',
-          streaming: true),
+      stripToolCallMarkup(
+        'Checking <|start|>assistant to=mcp<|me',
+        streaming: true,
+      ),
       'Checking',
     );
   });
@@ -163,8 +207,10 @@ void main() {
     expect(call, isNotNull);
     expect(call!.serverId, 'builtin');
     expect(call.toolName, 'web_search');
-    expect(call.arguments['query'],
-        'incoai splash NemoChonk Mistral 5 Muse Glimmer 1.5');
+    expect(
+      call.arguments['query'],
+      'incoai splash NemoChonk Mistral 5 Muse Glimmer 1.5',
+    );
     expect(call.arguments['limit'], 10);
   });
 
@@ -183,17 +229,19 @@ void main() {
     expect(call.arguments['max_chars'], 2500);
   });
 
-  test('atem XML decodes escaped entities once and ignores bad code points',
-      () {
-    final call = parseMcpToolCall(
-      '<|start|>assistant to=builtin<|message|>'
-      '<function_calls><invoke name="builtin.fetch">'
-      '<parameter name="query">&amp;lt; &#999999999;</parameter>'
-      '</invoke></function_calls>',
-    );
-    expect(call, isNotNull);
-    expect(call!.arguments['query'], '&lt; &#999999999;');
-  });
+  test(
+    'atem XML decodes escaped entities once and ignores bad code points',
+    () {
+      final call = parseMcpToolCall(
+        '<|start|>assistant to=builtin<|message|>'
+        '<function_calls><invoke name="builtin.fetch">'
+        '<parameter name="query">&amp;lt; &#999999999;</parameter>'
+        '</invoke></function_calls>',
+      );
+      expect(call, isNotNull);
+      expect(call!.arguments['query'], '&lt; &#999999999;');
+    },
+  );
 
   test('parses builtin function-call syntax with quoted query', () {
     final call = parseMcpToolCall(

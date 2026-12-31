@@ -17,18 +17,47 @@ class McpToolCall {
 
 /// Instructions appended to the system prompt when at least one MCP connector
 /// is enabled. Works with any local model (no server-side tool-calling API).
+/// Above this many connector tools, [buildMcpToolsPrompt] lists compact
+/// names/descriptions and hides input schemas behind the builtin
+/// `search_tools` tool so large connectors do not eat the local context.
+const int maxInlineMcpTools = 24;
+
 String buildMcpToolsPrompt(List<McpTool> tools) {
   if (tools.isEmpty) return '';
+  final connectorCount = tools
+      .where((tool) => tool.serverId != 'builtin')
+      .length;
+  final compact = connectorCount > maxInlineMcpTools;
   final buffer = StringBuffer()
     ..writeln('You can use external MCP tools (connectors) to answer the user.')
     ..writeln('Available tools:');
   for (final tool in tools) {
-    final schema = jsonEncode(tool.inputSchema);
     final description = tool.description.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (compact && tool.serverId != 'builtin') {
+      final shortDescription = description.length > 140
+          ? '${description.substring(0, 137).trimRight()}…'
+          : description;
+      buffer.writeln(
+        '- server="${tool.serverId}" tool="${tool.name}": '
+        '${shortDescription.isEmpty ? 'No description.' : shortDescription}',
+      );
+      continue;
+    }
+    final schema = jsonEncode(tool.inputSchema);
     buffer.writeln(
       '- server="${tool.serverId}" tool="${tool.name}": '
       '${description.isEmpty ? 'No description.' : description} '
       'input schema: ${schema.length > 700 ? '${schema.substring(0, 700)}…' : schema}',
+    );
+  }
+  if (compact) {
+    buffer.writeln();
+    buffer.writeln(
+      'Connector tool input schemas are omitted to save context. Before '
+      'calling a connector tool whose arguments are unclear, call the '
+      'builtin `search_tools` tool with a query describing the task or tool '
+      '(for example "create a github issue"). It returns matching tool '
+      'descriptions and full input schemas. Then call the connector tool.',
     );
   }
   buffer.writeln();
@@ -84,8 +113,10 @@ String stripToolCallMarkup(String content, {bool streaming = false}) {
     '',
   );
   text = text.replaceAll(
-    RegExp(r'<atem:function_calls>[\s\S]*?</atem:function_calls>',
-        caseSensitive: false),
+    RegExp(
+      r'<atem:function_calls>[\s\S]*?</atem:function_calls>',
+      caseSensitive: false,
+    ),
     '',
   );
 
@@ -115,15 +146,14 @@ String stripToolCallMarkup(String content, {bool streaming = false}) {
     // Hold back a suffix that may be the first half of an opener.
     final trimmed = text.trimRight();
     for (final opener in openers) {
-      if (opener.isEmpty ||
-          (opener[0] != '<' && opener[0] != '`')) {
+      if (opener.isEmpty || (opener[0] != '<' && opener[0] != '`')) {
         continue;
       }
       for (var len = opener.length - 1; len >= 2; len--) {
         if (trimmed.length >= len &&
-            trimmed
-                .toLowerCase()
-                .endsWith(opener.substring(0, len).toLowerCase())) {
+            trimmed.toLowerCase().endsWith(
+              opener.substring(0, len).toLowerCase(),
+            )) {
           text = trimmed.substring(0, trimmed.length - len);
           return text.trimRight();
         }
@@ -197,8 +227,9 @@ McpToolCall? parseMcpToolCall(String content) {
   if (native == null) return null;
   final rawTarget = native.group(1)!.trim();
   final targetDot = rawTarget.lastIndexOf('.');
-  final targetServer =
-      targetDot > 0 ? rawTarget.substring(0, targetDot) : rawTarget;
+  final targetServer = targetDot > 0
+      ? rawTarget.substring(0, targetDot)
+      : rawTarget;
   final targetTool = targetDot > 0 ? rawTarget.substring(targetDot + 1) : null;
   final normalizedTarget = _normalizeServerId(targetServer);
   var cursor = native.end;
@@ -238,8 +269,8 @@ McpToolCall? parseMcpToolCall(String content) {
   // Named-tool form used by the model's built-in template:
   // to=builtin<|message|>web_search<|message|>{"query":"..."}
   final rest = content.substring(cursor);
-  final named =
-      RegExp(r'^([A-Za-z0-9_.-]+)\s*(?:<\|message\|>)?\s*').firstMatch(rest);
+  final named = RegExp(r'^([A-Za-z0-9_.-]+)\s*(?:<\|message\|>)?\s*')
+      .firstMatch(rest);
   if (named == null) return null;
   final toolName = named.group(1)!;
   final jsonStart = content.indexOf('{', cursor + named.end);
@@ -366,8 +397,8 @@ Map<String, dynamic>? _parseCallArguments(String input) {
     if (i >= input.length) break;
 
     String? key;
-    final keyMatch =
-        RegExp(r'[A-Za-z_][A-Za-z0-9_.-]*').matchAsPrefix(input, i);
+    final keyMatch = RegExp(r'[A-Za-z_][A-Za-z0-9_.-]*')
+        .matchAsPrefix(input, i);
     if (keyMatch != null) {
       var afterKey = keyMatch.end;
       while (afterKey < input.length && input[afterKey].trim().isEmpty) {
@@ -480,12 +511,7 @@ dynamic _parseScalar(String raw) {
   return raw;
 }
 
-int _matchingDelimiter(
-  String input,
-  int start,
-  String open,
-  String close,
-) {
+int _matchingDelimiter(String input, int start, String open, String close) {
   var depth = 0;
   var inString = false;
   var quote = '';
@@ -734,7 +760,8 @@ McpToolCall? _toolCallFromPayload(
     server = _normalizeServerId(server);
     if (server.isEmpty || tool.isEmpty) return null;
 
-    Object? rawArguments = payload['arguments'] ??
+    Object? rawArguments =
+        payload['arguments'] ??
         payload['args'] ??
         payload['parameters'] ??
         payload['input'];
@@ -767,11 +794,7 @@ McpToolCall? _toolCallFromPayload(
     } else {
       return null;
     }
-    return McpToolCall(
-      serverId: server,
-      toolName: tool,
-      arguments: arguments,
-    );
+    return McpToolCall(serverId: server, toolName: tool, arguments: arguments);
   } catch (_) {
     return null;
   }
@@ -828,12 +851,12 @@ class McpToolTrace {
   bool get failed => error != null;
 
   Map<String, dynamic> toJson() => {
-        'server': serverId,
-        'tool': toolName,
-        'arguments': arguments,
-        if (result != null) 'result': result,
-        if (error != null) 'error': error,
-      };
+    'server': serverId,
+    'tool': toolName,
+    'arguments': arguments,
+    if (result != null) 'result': result,
+    if (error != null) 'error': error,
+  };
 
   static McpToolTrace? fromJson(Object? raw) {
     if (raw is! Map) return null;

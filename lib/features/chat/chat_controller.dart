@@ -1693,6 +1693,7 @@ Commands run on this device only.''';
     'list_notes',
     'search_notes',
     'load_skill',
+    'save_skill',
     'add_reminder',
     'complete_reminder',
     'snooze_reminder',
@@ -1787,6 +1788,34 @@ Commands run on this device only.''';
                 : 'Skill "$requested" was not found. Available skills: $names.';
           }
           return '# Skill: ${skill.name}\n\n${skill.body}';
+        case 'save_skill':
+          final name = (arguments['name'] ?? '').toString().trim();
+          final description = (arguments['description'] ?? '')
+              .toString()
+              .trim();
+          final instructions = (arguments['instructions'] ?? '')
+              .toString()
+              .trim();
+          if (name.isEmpty || description.isEmpty || instructions.isEmpty) {
+            throw const BuiltinToolException(
+              'save_skill needs a name, description, and instructions.',
+            );
+          }
+          final overwrite = arguments['overwrite'] == true;
+          final existing = await service.loadSkill(name);
+          if (existing != null && !overwrite) {
+            return 'Skill "${existing.name}" already exists. Pass '
+                'overwrite=true to replace it with the updated instructions.';
+          }
+          final saved = await service.saveSkill(
+            slug: existing?.slug,
+            name: name,
+            description: description,
+            body: instructions,
+          );
+          return 'Saved skill "${saved.name}" (${saved.slug}) with '
+              '${saved.body.length} characters of instructions. It is '
+              'available in the Skills catalog from the next request.';
         case 'add_reminder':
           final task = (arguments['task'] ?? '').toString().trim();
           if (task.isEmpty) {
@@ -2246,14 +2275,16 @@ Commands run on this device only.''';
       if (!mounted || op != _opId) return;
     }
 
+    final connectorTools = _ref.read(mcpControllerProvider).enabledTools;
     final mcpTools = [
-      ..._ref.read(mcpControllerProvider).enabledTools,
+      ...connectorTools,
       ...builtinTools(
         webSearchEnabled:
             settings.searchProvider != WebSearchProvider.off &&
             settings.webSearchAsTool,
         memoryEnabled: settings.memoryEnabled && !state.incognito,
         notebookEnabled: settings.notebookEnabled && !state.incognito,
+        searchToolsEnabled: connectorTools.isNotEmpty,
       ),
     ];
     if (mcpTools.isNotEmpty) {
@@ -2538,6 +2569,8 @@ Commands run on this device only.''';
                       final result = toolCall.serverId == builtinServerId
                           ? (toolCall.toolName == 'search_chat_history'
                                 ? await _searchChatHistory(toolCall.arguments)
+                                : toolCall.toolName == 'search_tools'
+                                ? _searchConnectorTools(toolCall.arguments)
                                 : toolCall.toolName == 'memory'
                                 ? await _executeMemoryTool(toolCall.arguments)
                                 : _isNotebookToolName(toolCall.toolName)
@@ -2757,6 +2790,88 @@ Commands run on this device only.''';
       isSearching: false,
       error: message,
     );
+  }
+
+  /// Search enabled connector tool schemas without running any connector tool.
+  String _searchConnectorTools(Map<String, dynamic> arguments) {
+    final query = (arguments['query'] ?? '').toString().trim();
+    if (query.isEmpty) {
+      throw const BuiltinToolException('search_tools needs a query.');
+    }
+    final tools = _ref
+        .read(mcpControllerProvider)
+        .enabledTools
+        .where((tool) => tool.serverId != builtinServerId)
+        .toList(growable: false);
+    if (tools.isEmpty) {
+      return 'No connector tools are enabled. Add or connect an MCP server first.';
+    }
+    final rawLimit = arguments['limit'];
+    final limit =
+        (rawLimit is num
+                ? rawLimit.toInt()
+                : int.tryParse(rawLimit?.toString() ?? '') ?? 6)
+            .clamp(1, 10);
+    final needle = query.toLowerCase();
+    final tokens = needle
+        .split(RegExp(r'[^a-z0-9_]+'))
+        .where((token) => token.length > 1)
+        .toList(growable: false);
+    final scored = <({McpTool tool, int score})>[];
+    for (final tool in tools) {
+      final name = tool.name.toLowerCase();
+      final server = tool.serverId.toLowerCase();
+      final description = tool.description.toLowerCase();
+      var score = 0;
+      if (name == needle || server == needle) score += 12;
+      if (name.contains(needle) || description.contains(needle)) score += 6;
+      for (final token in tokens) {
+        if (name.contains(token)) {
+          score += 4;
+        } else if (description.contains(token)) {
+          score += 2;
+        } else if (server.contains(token)) {
+          score += 1;
+        }
+      }
+      if (score > 0) scored.add((tool: tool, score: score));
+    }
+    if (scored.isEmpty) {
+      final servers = tools.map((tool) => tool.serverId).toSet().toList()
+        ..sort();
+      return 'No connector tools matched "$query". Connected servers: '
+          '${servers.join(', ')}. Try a broader query, such as a tool or '
+          'server name.';
+    }
+    scored.sort((a, b) {
+      final byScore = b.score.compareTo(a.score);
+      return byScore != 0 ? byScore : a.tool.name.compareTo(b.tool.name);
+    });
+    final top = scored.take(limit).toList(growable: false);
+    final buffer = StringBuffer()
+      ..writeln('Matching connector tools for "$query":')
+      ..writeln();
+    for (final entry in top) {
+      final tool = entry.tool;
+      final description = tool.description
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      final schema = jsonEncode(tool.inputSchema);
+      buffer.writeln(
+        '- server="${tool.serverId}" tool="${tool.name}": '
+        '${description.isEmpty ? 'No description.' : description}',
+      );
+      buffer.writeln(
+        '  input schema: ${schema.length > 2400 ? '${schema.substring(0, 2400)}…' : schema}',
+      );
+      buffer.writeln();
+    }
+    buffer.writeln(
+      'To call one, reply with a fenced mcp block like '
+      '{"server":"<server id>","tool":"<tool name>","arguments":{...}}. '
+      'This search only reads schemas; it did not run any connector tool.',
+    );
+    return buffer.toString().trim();
   }
 
   /// Search the local chat database for the built-in search_chat_history

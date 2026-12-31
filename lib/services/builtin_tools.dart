@@ -31,7 +31,32 @@ List<McpTool> builtinTools({
   required bool webSearchEnabled,
   bool memoryEnabled = false,
   bool notebookEnabled = false,
+  bool searchToolsEnabled = false,
 }) => [
+  if (searchToolsEnabled)
+    const McpTool(
+      serverId: builtinServerId,
+      name: 'search_tools',
+      description:
+          'Search the connected connector tools and return matching tool '
+          'descriptions and full input schemas. Use before calling a '
+          'connector tool when its input arguments are unclear; this reads '
+          'the tool catalog only and never runs a connector tool.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'query': {
+            'type': 'string',
+            'description': 'What you want to do, or a tool name.',
+          },
+          'limit': {
+            'type': 'integer',
+            'description': 'Maximum matches, 1-10 (default 6).',
+          },
+        },
+        'required': ['query'],
+      },
+    ),
   const McpTool(
     serverId: builtinServerId,
     name: 'fetch',
@@ -231,6 +256,41 @@ List<McpTool> builtinTools({
           },
         },
         'required': ['name'],
+      },
+    ),
+    McpTool(
+      serverId: builtinServerId,
+      name: 'save_skill',
+      description:
+          'Create or improve a reusable on-demand skill saved on this device. '
+          'Use only when the user asks to remember a procedure, or after '
+          'solving a recurring task whose steps would help next time. Do not '
+          'use for one-off facts (memory tool) or daily notes (jot_note). '
+          'The body is Markdown step-by-step instructions. If the skill name '
+          'already exists, pass overwrite=true to replace it.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'name': {
+            'type': 'string',
+            'description': 'Short skill name, e.g. "release checklist".',
+          },
+          'description': {
+            'type': 'string',
+            'description': 'One-line description, 200 characters or fewer.',
+          },
+          'instructions': {
+            'type': 'string',
+            'description':
+                'Markdown body with when to use it and the steps to follow.',
+          },
+          'overwrite': {
+            'type': 'boolean',
+            'description':
+                'True to replace an existing skill with the same name.',
+          },
+        },
+        'required': ['name', 'description', 'instructions'],
       },
     ),
     McpTool(

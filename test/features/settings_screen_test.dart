@@ -208,7 +208,7 @@ void main() {
       final node = FocusManager.instance.primaryFocus!;
       expect(node.hasFocus, isTrue);
 
-      await tester.drag(find.text('Assistant tools'), const Offset(0, -200));
+      await tester.drag(find.byType(ListView), const Offset(0, -200));
       await tester.pumpAndSettle();
       expect(node.hasFocus, isFalse);
     });
@@ -375,6 +375,25 @@ void main() {
       await tester.tap(find.widgetWithText(ChoiceChip, '25'));
       await tester.pump();
       expect(container.read(settingsProvider).toolCallLimit, 25);
+    });
+
+    testWidgets('settings links to connectors and Hermes Market plugins', (
+      tester,
+    ) async {
+      await pumpSettingsScreen(tester);
+      expect(find.text('Connectors & plugins'), findsOneWidget);
+      expect(find.text('Plugins · Hermes Market'), findsOneWidget);
+
+      await tester.tap(find.text('Connectors'));
+      await tester.pumpAndSettle();
+      expect(find.text('Popular connectors'), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Plugins · Hermes Market'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hermes Market plugins'), findsOneWidget);
     });
 
     testWidgets(

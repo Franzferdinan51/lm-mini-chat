@@ -8,9 +8,43 @@ import '../../services/mcp_catalog.dart';
 import '../../services/mcp_client.dart';
 import '../../services/mcp_oauth.dart';
 import '../../state/mcp_provider.dart';
+import '../plugins/plugins_screen.dart';
 
-class ConnectorsScreen extends ConsumerWidget {
+class ConnectorsScreen extends ConsumerStatefulWidget {
   const ConnectorsScreen({super.key});
+
+  @override
+  ConsumerState<ConnectorsScreen> createState() => _ConnectorsScreenState();
+}
+
+class _ConnectorsScreenState extends ConsumerState<ConnectorsScreen> {
+  final _search = TextEditingController();
+  String _category = 'all';
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  List<String> get _categories {
+    final values = <String>{for (final preset in mcpPresets) preset.category};
+    return ['all', ...values.toList()..sort()];
+  }
+
+  List<McpPreset> get _visiblePresets {
+    final q = _search.text.trim().toLowerCase();
+    return mcpPresets
+        .where((preset) {
+          if (_category != 'all' && preset.category != _category) return false;
+          if (q.isEmpty) return true;
+          return preset.name.toLowerCase().contains(q) ||
+              preset.description.toLowerCase().contains(q) ||
+              preset.category.toLowerCase().contains(q) ||
+              preset.id.contains(q);
+        })
+        .toList(growable: false);
+  }
 
   Future<void> _refreshAll(BuildContext context, WidgetRef ref) async {
     await ref.read(mcpControllerProvider.notifier).refreshAll();
@@ -52,17 +86,27 @@ class ConnectorsScreen extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final state = ref.watch(mcpControllerProvider);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final connectedPresets =
-        state.servers.map((s) => s.presetId).whereType<String>().toSet();
+    final connectedPresets = state.servers
+        .map((s) => s.presetId)
+        .whereType<String>()
+        .toSet();
+    final visiblePresets = _visiblePresets;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Connectors'),
         actions: [
+          IconButton(
+            tooltip: 'Open plugins',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const PluginsScreen()),
+            ),
+            icon: const Icon(Icons.extension_rounded),
+          ),
           IconButton(
             tooltip: 'Refresh all connectors',
             onPressed: state.isLoading ? null : () => _refreshAll(context, ref),
@@ -194,16 +238,59 @@ class ConnectorsScreen extends ConsumerWidget {
             ],
             _SectionTitle(
               title: 'Popular connectors',
-              subtitle:
-                  'Tap to connect — official browser OAuth where available',
+              subtitle: 'Search and connect — OAuth where available',
             ),
             const SizedBox(height: 10),
-            for (final preset in mcpPresets)
-              _PresetCard(
-                preset: preset,
-                connected: connectedPresets.contains(preset.id),
-                onAdd: () => _openEditor(context, ref, preset: preset),
+            TextField(
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              textInputAction: TextInputAction.search,
+              decoration: InputDecoration(
+                hintText: 'Search connectors (GitHub, Notion, Slack…)',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: _search.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: () {
+                          _search.clear();
+                          setState(() {});
+                        },
+                      ),
               ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final category in _categories)
+                  ChoiceChip(
+                    label: Text(category == 'all' ? 'All' : category),
+                    selected: _category == category,
+                    onSelected: (_) => setState(() => _category = category),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (visiblePresets.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 18),
+                child: Text(
+                  'No connectors match your search.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              )
+            else
+              for (final preset in visiblePresets)
+                _PresetCard(
+                  preset: preset,
+                  connected: connectedPresets.contains(preset.id),
+                  onAdd: () => _openEditor(context, ref, preset: preset),
+                ),
             const SizedBox(height: 8),
             OutlinedButton.icon(
               onPressed: () => _openEditor(context, ref),
@@ -238,16 +325,20 @@ class ConnectorsScreen extends ConsumerWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   ListTile(
-                    title: Text('${server.name} tools',
-                        style: Theme.of(context).textTheme.titleMedium),
+                    title: Text(
+                      '${server.name} tools',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
                     subtitle: const Text(
-                        'Disabled tools are not offered to the model.'),
+                      'Disabled tools are not offered to the model.',
+                    ),
                   ),
                   if (tools.isEmpty)
                     const Padding(
                       padding: EdgeInsets.all(24),
-                      child:
-                          Text('No tools discovered yet. Tap Refresh first.'),
+                      child: Text(
+                        'No tools discovered yet. Tap Refresh first.',
+                      ),
                     )
                   else
                     Expanded(
@@ -291,7 +382,7 @@ class ConnectorsScreen extends ConsumerWidget {
           'url': s.url,
           'enabled': s.enabled,
           if (s.presetId != null) 'presetId': s.presetId,
-        }
+        },
     ];
     await Clipboard.setData(
       ClipboardData(text: const JsonEncoder.withIndent('  ').convert(safe)),
@@ -322,7 +413,9 @@ class ConnectorsScreen extends ConsumerWidget {
         final name = map['name'] as String? ?? 'Imported connector';
         final url = map['url'] as String? ?? '';
         if (url.trim().isEmpty) continue;
-        await ref.read(mcpControllerProvider.notifier).addServer(
+        await ref
+            .read(mcpControllerProvider.notifier)
+            .addServer(
               McpServerConfig(
                 id: '',
                 name: name,
@@ -338,8 +431,10 @@ class ConnectorsScreen extends ConsumerWidget {
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
-              content: Text(
-                  'Imported $imported connector(s). Add tokens or OAuth where needed.')),
+            content: Text(
+              'Imported $imported connector(s). Add tokens or OAuth where needed.',
+            ),
+          ),
         );
     } catch (e) {
       if (!context.mounted) return;
@@ -437,10 +532,7 @@ class _PresetCard extends StatelessWidget {
       ),
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        leading: _ConnectorIcon(
-          iconKey: preset.icon,
-          color: scheme.primary,
-        ),
+        leading: _ConnectorIcon(iconKey: preset.icon, color: scheme.primary),
         title: Text(
           preset.name,
           style: theme.textTheme.titleSmall?.copyWith(
@@ -458,10 +550,7 @@ class _PresetCard extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 side: BorderSide(color: scheme.primary.withValues(alpha: 0.35)),
               )
-            : FilledButton.tonal(
-                onPressed: onAdd,
-                child: const Text('Add'),
-              ),
+            : FilledButton.tonal(onPressed: onAdd, child: const Text('Add')),
         onTap: connected ? null : onAdd,
       ),
     );
@@ -506,8 +595,9 @@ class _ConnectedServerCard extends StatelessWidget {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
         side: BorderSide(
-          color: (error == null ? scheme.primary : scheme.error)
-              .withValues(alpha: 0.25),
+          color: (error == null ? scheme.primary : scheme.error).withValues(
+            alpha: 0.25,
+          ),
         ),
       ),
       child: Padding(
@@ -733,8 +823,9 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
     _url = TextEditingController(text: existing?.url ?? preset?.url ?? '');
     _token = TextEditingController(text: existing?.token ?? '');
     _clientId = TextEditingController(text: existing?.oauthClientId ?? '');
-    _clientSecret =
-        TextEditingController(text: existing?.oauthClientSecret ?? '');
+    _clientSecret = TextEditingController(
+      text: existing?.oauthClientSecret ?? '',
+    );
     _enabled = existing?.enabled ?? true;
   }
 
@@ -882,8 +973,8 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
         existing != null
             ? 'Edit ${existing.name}'
             : preset != null
-                ? 'Connect ${preset.name}'
-                : 'Add MCP server',
+            ? 'Connect ${preset.name}'
+            : 'Add MCP server',
       ),
       content: SingleChildScrollView(
         child: Column(
@@ -891,18 +982,16 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (preset != null) ...[
-              Text(
-                preset.description,
-                style: theme.textTheme.bodySmall,
-              ),
+              Text(preset.description, style: theme.textTheme.bodySmall),
               const SizedBox(height: 12),
             ],
             if (_autoOAuth) ...[
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.primaryContainer
-                      .withValues(alpha: 0.55),
+                  color: theme.colorScheme.primaryContainer.withValues(
+                    alpha: 0.55,
+                  ),
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: Row(
@@ -1090,8 +1179,8 @@ class _ServerEditDialogState extends ConsumerState<_ServerEditDialog> {
               _connecting
                   ? 'Connecting…'
                   : isReconnect
-                      ? 'Reconnect with OAuth'
-                      : 'Connect with OAuth',
+                  ? 'Reconnect with OAuth'
+                  : 'Connect with OAuth',
             ),
           ),
         if (_canOAuth || !_autoOAuth)

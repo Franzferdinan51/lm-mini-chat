@@ -14,7 +14,9 @@ import '../../state/providers.dart';
 import '../../widgets/memory_sheet.dart';
 import '../../widgets/notebook_sheet.dart';
 import '../../widgets/server_discovery_sheet.dart';
+import '../connectors/connectors_screen.dart';
 import '../onboarding/onboarding_screen.dart';
+import '../plugins/plugins_screen.dart';
 
 /// Settings: server endpoint + API key, a connection test, generation
 /// parameters, and theme. Everything is stored on-device (secure storage);
@@ -130,6 +132,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       showDragHandle: true,
       builder: (_) => NotebookSheet(initialTab: initialTab),
     );
+  }
+
+  Future<void> _openConnectors() async {
+    _dismissKeyboard();
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const ConnectorsScreen()));
+  }
+
+  Future<void> _openPlugins() async {
+    _dismissKeyboard();
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const PluginsScreen()));
   }
 
   Future<void> _openOnboarding() async {
@@ -518,6 +533,38 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _SectionCard(
+              accent: scheme.primary,
+              icon: Icons.extension_rounded,
+              title: 'Connectors & plugins',
+              subtitle: 'Give your model tools and app integrations.',
+              children: [
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.hub_rounded, color: scheme.primary),
+                  title: const Text('Connectors'),
+                  subtitle: const Text(
+                    'Browse popular MCP connectors, sign in with OAuth, or add '
+                    'a custom server.',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _openConnectors,
+                ),
+                Divider(height: 18, color: scheme.outlineVariant),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.extension_rounded, color: scheme.primary),
+                  title: const Text('Plugins · Hermes Market'),
+                  subtitle: const Text(
+                    'Install pinned skill and connector bundles from the '
+                    'Hermes plugin catalog.',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _openPlugins,
                 ),
               ],
             ),

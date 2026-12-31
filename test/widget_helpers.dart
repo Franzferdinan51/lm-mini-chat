@@ -17,16 +17,15 @@ List<Override> screenOverrides({
   required ChatDb db,
   ServerModelsState models = defaultTestModels,
   List<Override> extra = const [],
-}) =>
-    [
-      chatDbProvider.overrideWithValue(db),
-      engineProvider.overrideWithValue(engine),
-      serverModelsProvider.overrideWith(
-        (ref) => FakeModelsController(ref, initial: models),
-      ),
-      notebookServiceProvider.overrideWithValue(testNotebookService()),
-      ...extra,
-    ];
+}) => [
+  chatDbProvider.overrideWithValue(db),
+  engineProvider.overrideWithValue(engine),
+  serverModelsProvider.overrideWith(
+    (ref) => FakeModelsController(ref, initial: models),
+  ),
+  notebookServiceProvider.overrideWithValue(testNotebookService()),
+  ...extra,
+];
 
 void enableSecureStorageMock([Map<String, String> initial = const {}]) {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -93,7 +92,7 @@ Future<ProviderContainer> pumpSettingsScreen(
   ChatDb? db,
   ServerModelsState models = defaultTestModels,
   List<Override> extra = const [],
-  Size surfaceSize = const Size(800, 1800),
+  Size surfaceSize = const Size(800, 2200),
 }) async {
   final e = engine ?? FakeEngine();
   final d = db ?? memoryDb();

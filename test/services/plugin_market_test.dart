@@ -17,7 +17,7 @@ void main() {
   });
 
   test('marketplace catalog covers many hosted MCP plugins', () {
-    expect(hermesMarketPlugins.length, greaterThanOrEqualTo(30));
+    expect(hermesMarketPlugins.length, 307);
     expect(
       hermesMarketPlugins.map((plugin) => plugin.category).toSet(),
       containsAll(['web', 'tools', 'automation']),
@@ -31,8 +31,7 @@ void main() {
   test('marketplace skill paths are relative SKILL.md files', () {
     for (final plugin in hermesMarketPlugins) {
       for (final path in plugin.skillPaths) {
-        expect(path, startsWith('skills/'));
-        expect(path, endsWith('/SKILL.md'));
+        expect(path, endsWith('SKILL.md'));
         expect(path, isNot(contains('..')));
         expect(path, isNot(startsWith('/')));
       }

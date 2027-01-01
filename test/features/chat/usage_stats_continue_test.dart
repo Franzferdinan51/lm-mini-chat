@@ -75,8 +75,7 @@ void main() {
       expect(assistant.elapsedMs, isNotNull);
     });
 
-    test('tokensPerSecond needs both completion tokens and elapsed',
-        () async {
+    test('tokensPerSecond needs both completion tokens and elapsed', () async {
       const bare = UiMessage(role: ChatRole.assistant, content: 'x');
       expect(bare.tokensPerSecond, isNull);
       const timed = UiMessage(
@@ -88,54 +87,62 @@ void main() {
       expect(timed.tokensPerSecond, 50.0);
     });
 
-    test('no usage from the server leaves stats null (estimate fallback)',
-        () async {
-      expect(await controller.send('Hello'), isTrue);
-      engine.emitContent('plain reply');
-      await engine.finish();
-      await pumpEventQueue();
-      expect(s().messages.last.completionTokens, isNull);
-      final rows = await db.getMessages(s().conversationId!);
-      expect(rows.last.completionTokens, isNull);
-    });
+    test(
+      'no usage from the server leaves stats null (estimate fallback)',
+      () async {
+        expect(await controller.send('Hello'), isTrue);
+        engine.emitContent('plain reply');
+        await engine.finish();
+        await pumpEventQueue();
+        expect(s().messages.last.completionTokens, isNull);
+        final rows = await db.getMessages(s().conversationId!);
+        expect(rows.last.completionTokens, isNull);
+      },
+    );
   });
 
   group('F3 continue from partial', () {
-    test('a dropped stream keeps the partial, continue appends to it',
-        () async {
-      expect(await controller.send('Tell me a story'), isTrue);
-      engine.emitContent('Partial ans');
-      engine.emitError(const InferenceException(
-        'The server closed the stream before the reply finished. '
-        'The partial reply above may be incomplete.',
-      ));
-      await pumpEventQueue();
+    test(
+      'a dropped stream keeps the partial, continue appends to it',
+      () async {
+        expect(await controller.send('Tell me a story'), isTrue);
+        engine.emitContent('Partial ans');
+        engine.emitError(
+          const InferenceException(
+            'The server closed the stream before the reply finished. '
+            'The partial reply above may be incomplete.',
+          ),
+        );
+        await pumpEventQueue();
 
-      expect(s().isGenerating, isFalse);
-      expect(s().error, isNotNull);
-      expect(s().messages.last.content, 'Partial ans');
+        expect(s().isGenerating, isFalse);
+        expect(s().error, isNotNull);
+        expect(s().messages.last.content, 'Partial ans');
 
-      expect(await controller.continueFromPartial(), isTrue);
-      // The continuation request ends with the partial as an assistant
-      // prefill, not with a new user turn.
-      expect(engine.requests, hasLength(2));
-      final continuation = engine.requests.last.messages;
-      expect(continuation.last.role, ChatRole.assistant);
-      expect(continuation.last.content, 'Partial ans');
-      expect(s().messages.last.isStreaming, isTrue);
-      expect(s().messages.last.content, 'Partial ans');
+        expect(await controller.continueFromPartial(), isTrue);
+        // The continuation request ends with the partial as an assistant
+        // prefill, not with a new user turn.
+        expect(engine.requests, hasLength(2));
+        final continuation = engine.requests.last.messages;
+        expect(continuation.last.role, ChatRole.assistant);
+        expect(continuation.last.content, 'Partial ans');
+        expect(s().messages.last.isStreaming, isTrue);
+        expect(s().messages.last.content, 'Partial ans');
 
-      engine.emitContent('wer');
-      await engine.finish();
-      await pumpEventQueue();
+        engine.emitContent('wer');
+        await engine.finish();
+        await pumpEventQueue();
 
-      expect(s().messages.last.content, 'Partial answer');
-      expect(s().error, isNull);
-      // One combined assistant row in the DB, not two halves.
-      final rows = await db.getMessages(s().conversationId!);
-      expect(rows.map((r) => r.content),
-          ['Tell me a story', 'Partial answer']);
-    });
+        expect(s().messages.last.content, 'Partial answer');
+        expect(s().error, isNull);
+        // One combined assistant row in the DB, not two halves.
+        final rows = await db.getMessages(s().conversationId!);
+        expect(rows.map((r) => r.content), [
+          'Tell me a story',
+          'Partial answer',
+        ]);
+      },
+    );
 
     test('continue is rejected when there is no partial reply', () async {
       expect(await controller.continueFromPartial(), isFalse);
@@ -148,24 +155,26 @@ void main() {
       expect(s().messages.last.role, ChatRole.assistant);
     });
 
-    test('one automatic retry on a transient error before any content',
-        () async {
-      make(useEngine: _FailOnceEngine());
-      expect(await controller.send('Hello'), isTrue);
-      // Backoff is 800ms; give the retry time to fire.
-      await Future<void>.delayed(const Duration(milliseconds: 1200));
-      await pumpEventQueue();
-      expect((engine as _FailOnceEngine).calls, 2);
-      expect(engine.requests, hasLength(1));
-      expect(s().isGenerating, isTrue);
-      expect(s().error, isNull);
+    test(
+      'one automatic retry on a transient error before any content',
+      () async {
+        make(useEngine: _FailOnceEngine());
+        expect(await controller.send('Hello'), isTrue);
+        // Backoff is 800ms; give the retry time to fire.
+        await Future<void>.delayed(const Duration(milliseconds: 1200));
+        await pumpEventQueue();
+        expect((engine as _FailOnceEngine).calls, 2);
+        expect(engine.requests, hasLength(1));
+        expect(s().isGenerating, isTrue);
+        expect(s().error, isNull);
 
-      engine.emitContent('recovered');
-      await engine.finish();
-      await pumpEventQueue();
-      expect(s().messages.last.content, 'recovered');
-      expect(s().error, isNull);
-    });
+        engine.emitContent('recovered');
+        await engine.finish();
+        await pumpEventQueue();
+        expect(s().messages.last.content, 'recovered');
+        expect(s().error, isNull);
+      },
+    );
 
     test('isTransientGenerationError classification', () {
       expect(
@@ -177,7 +186,8 @@ void main() {
       expect(
         ChatController.isTransientGenerationError(
           const InferenceException(
-              'The server closed the stream before the reply finished.'),
+            'The server closed the stream before the reply finished.',
+          ),
         ),
         isTrue,
       );
@@ -197,33 +207,47 @@ void main() {
   });
 
   group('F2 trim surfacing', () {
-    test('trimmedMessageCount is published when history exceeds budget',
-        () async {
-      final cid = await db.insertConversation(title: 'long chat');
-      // 15 messages x ~1500 estimated tokens each >> the 16384 budget.
-      for (var i = 0; i < 15; i++) {
-        await db.insertMessage(
-          conversationId: cid,
-          role: i.isEven ? 'user' : 'assistant',
-          content: 'x' * 6000,
+    test(
+      'trimmedMessageCount is published when history exceeds budget',
+      () async {
+        final cid = await db.insertConversation(title: 'long chat');
+        // 15 messages x ~1500 estimated tokens each >> the 16384 budget.
+        for (var i = 0; i < 15; i++) {
+          await db.insertMessage(
+            conversationId: cid,
+            role: i.isEven ? 'user' : 'assistant',
+            content: 'x' * 6000,
+          );
+        }
+        await controller.loadConversation(cid);
+        expect(s().messages, hasLength(15));
+
+        final sending = controller.send('one more');
+        await pumpEventQueue();
+        // Auto-compaction asks the model for a summary before the main request.
+        expect(engine.requests, hasLength(1));
+        expect(
+          engine.requests.first.messages.first.content,
+          contains('You compact a long conversation'),
         );
-      }
-      await controller.loadConversation(cid);
-      expect(s().messages, hasLength(15));
+        engine.emitContent('- condensed history');
+        await engine.finish();
+        await pumpEventQueue();
+        expect(await sending, isTrue);
+        expect(s().contextSummary, contains('condensed history'));
+        expect(s().trimmedMessageCount, greaterThan(0));
 
-      expect(await controller.send('one more'), isTrue);
-      expect(s().trimmedMessageCount, greaterThan(0));
+        engine.emitContent('ok');
+        await engine.finish();
+        await pumpEventQueue();
+        expect(s().isGenerating, isFalse);
+        // The visible conversation keeps the full history; only the request
+        // payload was trimmed.
+        expect(s().messages.length, greaterThan(15));
 
-      engine.emitContent('ok');
-      await engine.finish();
-      await pumpEventQueue();
-      expect(s().isGenerating, isFalse);
-      // The visible conversation keeps the full history; only the request
-      // payload was trimmed.
-      expect(s().messages.length, greaterThan(15));
-
-      controller.clearTrimmedNotice();
-      expect(s().trimmedMessageCount, 0);
-    });
+        controller.clearTrimmedNotice();
+        expect(s().trimmedMessageCount, 0);
+      },
+    );
   });
 }

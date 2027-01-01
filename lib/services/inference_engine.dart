@@ -136,10 +136,17 @@ class ModelInfo {
 /// caller wants applied) plus sampling parameters.
 class ChatRequest {
   const ChatRequest(
-      {required this.messages, this.params = const GenerationParams()});
+      {required this.messages,
+      this.params = const GenerationParams(),
+      this.modelOverride});
 
   final List<ChatMessage> messages;
   final GenerationParams params;
+
+  /// Optional per-request server model id (e.g. Mixture of Agents reference
+  /// models or a subagent model). Sent as `model` without changing the
+  /// engine's active model for later normal turns. Null uses currentModel.
+  final String? modelOverride;
 }
 
 /// One piece of a streamed generation, as emitted by

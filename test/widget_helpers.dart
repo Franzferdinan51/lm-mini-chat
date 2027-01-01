@@ -7,6 +7,9 @@ import 'package:lm_mini_chat/features/chat/chat_screen.dart';
 import 'package:lm_mini_chat/features/models/models_screen.dart';
 import 'package:lm_mini_chat/features/settings/settings_screen.dart';
 import 'package:lm_mini_chat/state/providers.dart';
+import 'package:lm_mini_chat/services/conversation_extras.dart';
+import 'package:lm_mini_chat/services/moa_service.dart';
+import 'package:lm_mini_chat/services/routine_service.dart';
 import 'package:lm_mini_chat/theme/app_theme.dart';
 
 import 'helpers.dart';
@@ -24,6 +27,11 @@ List<Override> screenOverrides({
     (ref) => FakeModelsController(ref, initial: models),
   ),
   notebookServiceProvider.overrideWithValue(testNotebookService()),
+  conversationExtrasProvider.overrideWithValue(
+    ConversationExtrasStore(inMemory: true),
+  ),
+  routineServiceProvider.overrideWithValue(RoutineService(inMemory: true)),
+  moaPresetStoreProvider.overrideWithValue(MoaPresetStore(inMemory: true)),
   ...extra,
 ];
 
@@ -92,7 +100,7 @@ Future<ProviderContainer> pumpSettingsScreen(
   ChatDb? db,
   ServerModelsState models = defaultTestModels,
   List<Override> extra = const [],
-  Size surfaceSize = const Size(800, 2200),
+  Size surfaceSize = const Size(800, 2800),
 }) async {
   final e = engine ?? FakeEngine();
   final d = db ?? memoryDb();

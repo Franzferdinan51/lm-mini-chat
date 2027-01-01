@@ -12,7 +12,9 @@ import '../../services/server_profiles.dart';
 import '../../services/web_search_service.dart';
 import '../../state/providers.dart';
 import '../../widgets/memory_sheet.dart';
+import '../../widgets/moa_presets_sheet.dart';
 import '../../widgets/notebook_sheet.dart';
+import '../../widgets/routine_sheet.dart';
 import '../../widgets/server_discovery_sheet.dart';
 import '../connectors/connectors_screen.dart';
 import '../onboarding/onboarding_screen.dart';
@@ -132,6 +134,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       showDragHandle: true,
       builder: (_) => NotebookSheet(initialTab: initialTab),
     );
+  }
+
+  Future<void> _openRoutines() async {
+    _dismissKeyboard();
+    await showRoutineSheet(context);
   }
 
   Future<void> _openConnectors() async {
@@ -528,6 +535,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ],
                 ),
                 const SizedBox(height: 8),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: settings.fallbackEnabled,
+                  onChanged: (value) => controller.setFallbackEnabled(value),
+                  title: const Text('Fallback servers'),
+                  subtitle: const Text(
+                    'If the active server fails before replying, retry the same '
+                    'model on your other saved servers in order.',
+                  ),
+                ),
                 Text(
                   'Changes are saved automatically on this device.',
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -627,6 +644,77 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     'Let the model save daily notes, keep reminders, and load '
                     'personal skills from this device. Incognito chats always '
                     'skip them.',
+                  ),
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: settings.delegationEnabled,
+                  onChanged: (value) => controller.setDelegationEnabled(value),
+                  title: const Text('Subagent delegation'),
+                  subtitle: const Text(
+                    'Let the model hand a focused subtask to a fresh isolated '
+                    'model and use its report. The child cannot see this chat '
+                    'or run connector tools.',
+                  ),
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: settings.contextCompaction,
+                  onChanged: (value) => controller.setContextCompaction(value),
+                  title: const Text('Automatic context compaction'),
+                  subtitle: const Text(
+                    'Near the context budget, summarize older turns with the '
+                    'model instead of only dropping them. /compact still works '
+                    'anytime.',
+                  ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.schedule_rounded),
+                  title: const Text('Scheduled routines'),
+                  subtitle: const Text(
+                    'Run repeating prompts while the app is open; results are '
+                    'saved to History.',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _openRoutines,
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.groups_rounded),
+                  title: const Text('Mixture of Agents'),
+                  subtitle: Text(
+                    settings.moaActivePresetId == null
+                        ? 'Off — create presets that consult 1–4 models in '
+                            'parallel, then synthesize. /moa runs once.'
+                        : 'Active preset for all turns (tap to change or '
+                            'turn off). /moa runs once.',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => MoaPresetsSheet.show(context),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.psychology_outlined),
+                  title: const Text('Learning review nudges'),
+                  subtitle: const Text(
+                    'After tool-heavy work, propose memory and skill updates '
+                    'you approve. /refine runs a review right now.',
+                  ),
+                  trailing: DropdownButton<int>(
+                    value: settings.learningReviewInterval,
+                    underline: const SizedBox.shrink(),
+                    items: const [
+                      DropdownMenuItem(value: 0, child: Text('Off')),
+                      DropdownMenuItem(value: 5, child: Text('5 turns')),
+                      DropdownMenuItem(value: 8, child: Text('8 turns')),
+                      DropdownMenuItem(value: 15, child: Text('15 turns')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) {
+                        controller.setLearningReviewInterval(v);
+                      }
+                    },
                   ),
                 ),
                 ListTile(

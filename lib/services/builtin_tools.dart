@@ -32,7 +32,80 @@ List<McpTool> builtinTools({
   bool memoryEnabled = false,
   bool notebookEnabled = false,
   bool searchToolsEnabled = false,
+  bool delegationEnabled = false,
 }) => [
+  if (delegationEnabled)
+    const McpTool(
+      serverId: builtinServerId,
+      name: 'delegate_task',
+      description:
+          'Delegate a focused subtask to a fresh isolated model that cannot '
+          'see this chat or use tools. Give it all needed context in the task; '
+          'it returns a concise report. Use for a separable research, analysis, '
+          'or drafting job, not for simple chatter or tasks needing connectors.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'task': {
+            'type': 'string',
+            'description': 'The specific subtask to complete.',
+          },
+          'context': {
+            'type': 'string',
+            'description':
+                'Relevant facts, excerpts, constraints, or desired format.',
+          },
+          'model': {
+            'type': 'string',
+            'description':
+                'Optional server model id to run this subagent on (e.g. a '
+                'larger or specialist model from the model list). Omit to '
+                'use the current chat model.',
+          },
+        },
+        'required': ['task'],
+      },
+    ),
+  const McpTool(
+    serverId: builtinServerId,
+    name: 'todo',
+    description:
+        'Maintain a visible task plan for multi-step work. Use set at the '
+        'start of a complex task to list concrete steps, and update to mark '
+        'items in_progress or completed as you progress. The user sees a '
+        'live checklist card above the chat composer. Skip for simple '
+        'one-step questions.',
+    inputSchema: {
+      'type': 'object',
+      'properties': {
+        'action': {
+          'type': 'string',
+          'enum': ['set', 'update', 'view', 'clear'],
+          'description': 'Defaults to set when items are provided.',
+        },
+        'items': {
+          'type': 'array',
+          'description':
+              'Steps for set: plain strings or {"content": "...", "status": '
+              '"pending|in_progress|completed|cancelled"} objects.',
+          'items': <String, dynamic>{},
+        },
+        'index': {
+          'type': 'integer',
+          'description': '1-based step number for a single update.',
+        },
+        'status': {
+          'type': 'string',
+          'enum': ['pending', 'in_progress', 'completed', 'cancelled'],
+          'description': 'New status for update.',
+        },
+        'content': {
+          'type': 'string',
+          'description': 'Optional revised step text for update.',
+        },
+      },
+    },
+  ),
   if (searchToolsEnabled)
     const McpTool(
       serverId: builtinServerId,
@@ -169,6 +242,50 @@ List<McpTool> builtinTools({
       },
     ),
   if (notebookEnabled) ...const [
+    McpTool(
+      serverId: builtinServerId,
+      name: 'skill_manage',
+      description:
+          'Hermes-style skill self-management for the local skills catalog. '
+          'Use create after working out a non-trivial reusable workflow, '
+          'patch after the user corrects your approach or you hit a pitfall '
+          'worth preventing next time, and delete only for a skill the user '
+          'asks to remove. Write lessons, not logs: imperative steps with the '
+          'reason each pitfall happens, never session narration, PR/issue '
+          'numbers, or dates. Use load_skill first to read exact text before '
+          'patching.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'action': {
+            'type': 'string',
+            'enum': ['create', 'patch', 'delete', 'view'],
+          },
+          'name': {'type': 'string'},
+          'description': {
+            'type': 'string',
+            'description':
+                'One-line trigger description (under 200 chars) for create.',
+          },
+          'instructions': {
+            'type': 'string',
+            'description':
+                'Full step-by-step instructions for create, or replacement '
+                'body when patching without old_text (requires overwrite).',
+          },
+          'old_text': {
+            'type': 'string',
+            'description': 'Exact unique substring to replace for patch.',
+          },
+          'new_text': {
+            'type': 'string',
+            'description': 'Replacement text for patch.',
+          },
+          'overwrite': {'type': 'boolean'},
+        },
+        'required': ['action', 'name'],
+      },
+    ),
     McpTool(
       serverId: builtinServerId,
       name: 'jot_note',

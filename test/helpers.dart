@@ -7,6 +7,9 @@ import 'package:lm_mini_chat/data/chat_db.dart';
 import 'package:lm_mini_chat/services/inference_engine.dart';
 import 'package:lm_mini_chat/services/model_service.dart';
 import 'package:lm_mini_chat/services/notebook_service.dart';
+import 'package:lm_mini_chat/services/conversation_extras.dart';
+import 'package:lm_mini_chat/services/moa_service.dart';
+import 'package:lm_mini_chat/services/routine_service.dart';
 import 'package:lm_mini_chat/state/providers.dart';
 
 /// Scriptable [InferenceEngine] used by controller and widget tests.
@@ -52,12 +55,17 @@ class FakeEngine implements InferenceEngine {
 
   void emitContent(String text) => _controller?.add(ContentEvent(text));
 
-  void emitUsage({int? promptTokens, int? completionTokens, int? totalTokens}) =>
-      _controller?.add(UsageEvent(
-        promptTokens: promptTokens,
-        completionTokens: completionTokens,
-        totalTokens: totalTokens,
-      ));
+  void emitUsage({
+    int? promptTokens,
+    int? completionTokens,
+    int? totalTokens,
+  }) => _controller?.add(
+    UsageEvent(
+      promptTokens: promptTokens,
+      completionTokens: completionTokens,
+      totalTokens: totalTokens,
+    ),
+  );
 
   void emitReasoning(String text) => _controller?.add(ReasoningEvent(text));
 
@@ -155,8 +163,8 @@ const defaultTestModels = ServerModelsState(
 /// Notebook service that fails fast in widget tests so the chat controller
 /// never waits on a platform directory lookup.
 NotebookService testNotebookService() => NotebookService(
-      directoryProvider: () async => throw StateError('no notebook directory'),
-    );
+  directoryProvider: () async => throw StateError('no notebook directory'),
+);
 
 /// [ProviderContainer] wired with an in-memory DB, [FakeEngine] and a
 /// [FakeModelsController] holding [models].
@@ -174,6 +182,11 @@ ProviderContainer testContainer({
         (ref) => FakeModelsController(ref, initial: models),
       ),
       notebookServiceProvider.overrideWithValue(testNotebookService()),
+      conversationExtrasProvider.overrideWithValue(
+        ConversationExtrasStore(inMemory: true),
+      ),
+      routineServiceProvider.overrideWithValue(RoutineService(inMemory: true)),
+      moaPresetStoreProvider.overrideWithValue(MoaPresetStore(inMemory: true)),
       ...overrides,
     ],
   );
@@ -184,7 +197,7 @@ class StubHttpClient extends http.BaseClient {
   StubHttpClient(this.respond);
 
   final Future<http.StreamedResponse> Function(http.BaseRequest request)
-      respond;
+  respond;
   final List<http.BaseRequest> requests = [];
 
   @override

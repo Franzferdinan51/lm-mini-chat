@@ -129,6 +129,31 @@ class NotebookSkill {
   );
 }
 
+class SkillUsage {
+  const SkillUsage({this.uses = 0, this.lastUsed});
+
+  final int uses;
+  final DateTime? lastUsed;
+
+  Map<String, dynamic> toJson() => {
+    'uses': uses,
+    if (lastUsed != null) 'lastUsed': lastUsed!.toUtc().toIso8601String(),
+  };
+}
+
+class SkillCuratorSuggestion {
+  const SkillCuratorSuggestion({
+    required this.kind,
+    required this.title,
+    required this.detail,
+  });
+
+  /// `unused`, `stale`, or `overlap`.
+  final String kind;
+  final String title;
+  final String detail;
+}
+
 class NotebookSearchMatch {
   const NotebookSearchMatch({
     required this.file,
@@ -1002,6 +1027,53 @@ class NotebookService {
     );
   }
 
+  /// Replace one unique occurrence of [oldText] in an existing skill's body.
+  /// Throws [NotebookException] when the skill is missing or [oldText] does
+  /// not occur exactly once, so a model never silently patches the wrong line.
+  Future<NotebookSkill> patchSkill({
+    required String name,
+    required String oldText,
+    required String newText,
+    String? description,
+  }) async {
+    final existing = await loadSkill(name);
+    if (existing == null) {
+      throw const NotebookException(
+        'That skill does not exist yet. Use create or save_skill first.',
+      );
+    }
+    if (oldText.isEmpty) {
+      throw const NotebookException(
+        'old_text must not be empty for a skill patch.',
+      );
+    }
+    final first = existing.body.indexOf(oldText);
+    if (first < 0) {
+      throw const NotebookException(
+        'old_text was not found in the skill. Call load_skill to read the '
+        'exact current text, then retry with an exact quote.',
+      );
+    }
+    if (existing.body.indexOf(oldText, first + oldText.length) >= 0) {
+      throw const NotebookException(
+        'old_text matches more than one place in the skill. Include more '
+        'surrounding context so it is unique.',
+      );
+    }
+    final updated =
+        existing.body.substring(0, first) +
+        newText +
+        existing.body.substring(first + oldText.length);
+    return saveSkill(
+      slug: existing.slug,
+      name: existing.name,
+      description: (description == null || description.trim().isEmpty)
+          ? existing.description
+          : description,
+      body: updated,
+    );
+  }
+
   Future<void> deleteSkill(String slug) async {
     final clean = slug.trim();
     if (!_slugPattern.hasMatch(clean) || clean.length > 64) {
@@ -1096,6 +1168,171 @@ class NotebookService {
       buffer.writeln('- ${skill.name}: $description');
     }
     return buffer.toString().trim();
+  }
+
+  Future<Map<String, SkillUsage>> skillUsage() async {
+    try {
+      final root = await _root();
+      final file = File(p.join(root.path, 'skills', '.skill_usage.json'));
+      if (!await file.exists()) return const {};
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map) return const {};
+      final result = <String, SkillUsage>{};
+      for (final entry in decoded.entries) {
+        final key = entry.key.toString();
+        final raw = entry.value;
+        if (raw is! Map) continue;
+        final uses = raw['uses'] is num
+            ? (raw['uses'] as num).toInt()
+            : int.tryParse(raw['uses']?.toString() ?? '') ?? 0;
+        final last = raw['lastUsed'] == null
+            ? null
+            : DateTime.tryParse(raw['lastUsed'].toString());
+        result[key] = SkillUsage(uses: uses, lastUsed: last);
+      }
+      return result;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Record that the model loaded a skill. Powers the skill curator.
+  Future<void> recordSkillUse(String slug, {DateTime? at}) async {
+    final clean = slug.trim();
+    if (clean.isEmpty) return;
+    final usage = Map<String, SkillUsage>.from(await skillUsage());
+    final previous = usage[clean];
+    usage[clean] = SkillUsage(
+      uses: (previous?.uses ?? 0) + 1,
+      lastUsed: at ?? _now(),
+    );
+    try {
+      final root = await _root();
+      final dir = await _skillsDirectory(root);
+      final file = File(p.join(dir.path, '.skill_usage.json'));
+      final temp = File(p.join(dir.path, '.skill_usage.json.tmp'));
+      await temp.writeAsString(
+        jsonEncode({for (final e in usage.entries) e.key: e.value.toJson()}),
+        flush: true,
+      );
+      await temp.rename(file.path);
+    } catch (_) {
+      // Usage stats are advisory; never fail a skill load over them.
+    }
+  }
+
+  /// Flag skills that have gone unused/stale and pairs with near-duplicate
+  /// names or descriptions. Advisory only — nothing is changed or deleted.
+  Future<List<SkillCuratorSuggestion>> curateSkills({DateTime? now}) async {
+    final skills = await listSkills();
+    if (skills.isEmpty) return const [];
+    final usage = await skillUsage();
+    final at = now ?? _now();
+    final root = await _root();
+    final result = <SkillCuratorSuggestion>[];
+    for (final skill in skills) {
+      final stats = usage[skill.slug];
+      DateTime? modified;
+      try {
+        final file = File(p.join(root.path, 'skills', skill.slug, 'SKILL.md'));
+        if (await file.exists()) modified = (await file.stat()).modified;
+      } catch (_) {}
+      final last = stats?.lastUsed ?? modified;
+      final days = last == null ? 0 : at.difference(last).inDays;
+      if ((stats == null || stats.uses == 0) && days >= 30) {
+        result.add(
+          SkillCuratorSuggestion(
+            kind: 'unused',
+            title: skill.name,
+            detail:
+                'Never loaded in $days days. Consider deleting or updating it.',
+          ),
+        );
+      } else if (stats != null && stats.uses > 0 && days >= 90) {
+        result.add(
+          SkillCuratorSuggestion(
+            kind: 'stale',
+            title: skill.name,
+            detail: 'Last used $days days ago (${stats.uses} total uses).',
+          ),
+        );
+      }
+    }
+
+    const stop = {
+      'this',
+      'that',
+      'with',
+      'from',
+      'into',
+      'when',
+      'then',
+      'they',
+      'them',
+      'have',
+      'will',
+      'your',
+      'about',
+      'using',
+      'make',
+      'more',
+      'over',
+      'and',
+      'the',
+      'for',
+      'you',
+      'are',
+      'not',
+      'can',
+      'all',
+      'any',
+      'use',
+      'uses',
+      'how',
+      'what',
+      'skill',
+      'skills',
+      'steps',
+      'task',
+      'tasks',
+      'should',
+      'each',
+      'their',
+      'before',
+      'after',
+      'every',
+      'daily',
+    };
+    Set<String> tokens(NotebookSkill skill) =>
+        '${skill.name} ${skill.description}'
+            .toLowerCase()
+            .split(RegExp(r'[^a-z0-9]+'))
+            .where((word) => word.length >= 4 && !stop.contains(word))
+            .toSet();
+    for (var i = 0; i < skills.length; i++) {
+      final a = tokens(skills[i]);
+      if (a.isEmpty) continue;
+      for (var j = i + 1; j < skills.length; j++) {
+        final b = tokens(skills[j]);
+        if (b.isEmpty) continue;
+        final shared = a.intersection(b);
+        if (shared.length < 2) continue;
+        final union = a.union(b).length;
+        final score = shared.length / union;
+        if (score >= 0.4) {
+          result.add(
+            SkillCuratorSuggestion(
+              kind: 'overlap',
+              title: '${skills[i].name} ↔ ${skills[j].name}',
+              detail:
+                  'Descriptions share ${shared.take(5).join(', ')}. Consider '
+                  'merging or sharpening when each applies.',
+            ),
+          );
+        }
+      }
+    }
+    return result;
   }
 
   static String _capSkillBody(String body) {

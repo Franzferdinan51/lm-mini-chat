@@ -23,7 +23,7 @@ The app is a thin client — inference performance is the server's. Budgets cove
 
 ## Test suite structure
 
-The `test/` directory holds 515 unit and widget tests:
+The `test/` directory holds 622 unit and widget tests:
 
 - `test/services/` — `inference_engine_test.dart`, `model_service_test.dart`, `remote_engine_test.dart`, `prompt_library_test.dart`, `system_profiles_test.dart`, `mcp_tools_test.dart`
 - `test/data/` — `chat_db_test.dart`, including schema migration tests (v1 → v3)
@@ -36,6 +36,7 @@ The `test/` directory holds 515 unit and widget tests:
 - `test/features/onboarding_test.dart` covers the four-step setup wizard, manual URL entry, multi-result selection, skip, replay close, and a short landscape viewport; `settings_discovery_test.dart` covers the Settings discovery sheet and wizard replay
 - `test/state/` — `mcp_provider_test.dart`, `onboarding_flag_test.dart` (fresh-install flag, mid-wizard restart, existing-install migration, completion and load-race persistence)
 - `test/utils/` — `time_format_test.dart`
+- Hermes-inspired agent features: `test/services/loop_service_test.dart` (loop cadence, LOOP_COMPLETE detection, reply digests), `test/services/moa_service_test.dart` (Mixture of Agents presets and synthesis), `test/services/context_reference_service_test.dart` (`@note:`/`@skill:`/`@url:`/`@chat:` parsing and resolution), `test/features/chat/agent_batch1_test.dart` and `agent_batch2_test.dart` (standing goals, compaction, `delegate_task`, routine runs, fallback only before first content, skill curator, `todo` plan tool, learning review), `test/widgets/agent_batch1_widgets_test.dart`, `agent_cards_test.dart` (goal/loop/plan cards, quick actions, routine sheet, curator dialog)
 - `test/widget_test.dart` — app-shell widget test
 
 ```bash

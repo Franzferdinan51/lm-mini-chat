@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -18,6 +20,8 @@ class ReminderWatcher extends ConsumerStatefulWidget {
 
 class _ReminderWatcherState extends ConsumerState<ReminderWatcher>
     with WidgetsBindingObserver {
+  Timer? _bannerTimer;
+
   @override
   void initState() {
     super.initState();
@@ -27,6 +31,7 @@ class _ReminderWatcherState extends ConsumerState<ReminderWatcher>
 
   @override
   void dispose() {
+    _bannerTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -51,26 +56,41 @@ class _ReminderWatcherState extends ConsumerState<ReminderWatcher>
           : '${fresh.length} reminders are due — ${first.task}…';
       final messenger = ScaffoldMessenger.maybeOf(context);
       if (messenger == null) return;
+      // A SnackBar floats over the bottom of the body and hides the composer
+      // in short landscape windows, so announce reminders in a top banner
+      // that pushes content down instead of covering the input field.
+      _bannerTimer?.cancel();
       messenger
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
+        ..hideCurrentMaterialBanner()
+        ..showMaterialBanner(
+          MaterialBanner(
+            leading: const Icon(Icons.notifications_active_outlined),
             content: Text(message),
-            duration: const Duration(seconds: 8),
-            action: SnackBarAction(
-              label: 'View',
-              onPressed: () {
-                if (!mounted) return;
-                showModalBottomSheet<void>(
-                  context: context,
-                  isScrollControlled: true,
-                  showDragHandle: true,
-                  builder: (_) => const NotebookSheet(initialTab: 1),
-                );
-              },
-            ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  messenger.hideCurrentMaterialBanner();
+                  if (!mounted) return;
+                  showModalBottomSheet<void>(
+                    context: context,
+                    isScrollControlled: true,
+                    showDragHandle: true,
+                    builder: (_) => const NotebookSheet(initialTab: 1),
+                  );
+                },
+                child: const Text('View'),
+              ),
+              TextButton(
+                onPressed: messenger.hideCurrentMaterialBanner,
+                child: const Text('Dismiss'),
+              ),
+            ],
           ),
         );
+      _bannerTimer = Timer(const Duration(seconds: 12), () {
+        if (!mounted) return;
+        ScaffoldMessenger.maybeOf(context)?.hideCurrentMaterialBanner();
+      });
     } catch (_) {
       // A reminder read failure must never interrupt the app.
     }

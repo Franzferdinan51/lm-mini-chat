@@ -15,6 +15,11 @@ import '../../services/model_service.dart';
 import '../../services/notebook_service.dart';
 import '../../services/pending_generation_store.dart';
 import '../../services/reflection_service.dart';
+import '../../services/routine_service.dart';
+import '../../services/loop_service.dart';
+import '../../services/moa_service.dart';
+import '../../services/context_reference_service.dart';
+import '../../services/conversation_extras.dart';
 import '../../services/system_profiles.dart';
 import '../../services/web_search_service.dart';
 import '../../state/mcp_provider.dart';
@@ -124,6 +129,57 @@ class QueuedMessage {
       QueuedMessage(id: id, text: text ?? this.text, attachments: attachments);
 }
 
+/// Proposed skill create from a background or `/refine` learning review.
+class LearningSkillCreate {
+  const LearningSkillCreate({
+    required this.name,
+    required this.description,
+    required this.instructions,
+  });
+
+  final String name;
+  final String description;
+  final String instructions;
+}
+
+/// Proposed skill update from a learning review. [oldText] is optional: when
+/// empty (or no longer unique) [newText] is appended as a lessons section.
+class LearningSkillPatch {
+  const LearningSkillPatch({
+    required this.name,
+    this.oldText = '',
+    required this.newText,
+  });
+
+  final String name;
+  final String oldText;
+  final String newText;
+}
+
+/// Reviewed output from the closed learning loop (`/refine` and periodic
+/// tool-turn nudges). Nothing is written until the user approves items.
+class LearningReviewProposal {
+  const LearningReviewProposal({
+    this.summary = '',
+    this.memoryFacts = const [],
+    this.userFacts = const [],
+    this.skillCreates = const [],
+    this.skillPatches = const [],
+  });
+
+  final String summary;
+  final List<String> memoryFacts;
+  final List<String> userFacts;
+  final List<LearningSkillCreate> skillCreates;
+  final List<LearningSkillPatch> skillPatches;
+
+  int get itemCount =>
+      memoryFacts.length +
+      userFacts.length +
+      skillCreates.length +
+      skillPatches.length;
+}
+
 class ChatState {
   const ChatState({
     this.conversationId,
@@ -137,6 +193,15 @@ class ChatState {
     this.queuedMessages = const [],
     this.paramsOverride,
     this.followUpSuggestions = const [],
+    this.goal,
+    this.goalPaused = false,
+    this.loop,
+    this.todos = const [],
+    this.agentNotice,
+    this.moaStatusNote,
+    this.pendingReview,
+    this.contextSummary,
+    this.summaryMessageCount = 0,
   });
 
   final int? conversationId;
@@ -170,6 +235,34 @@ class ChatState {
   /// cleared whenever a new send starts or the conversation changes.
   final List<String> followUpSuggestions;
 
+  /// Active persistent goal for this conversation (/goal). When set, the
+  /// controller auto-continues after a clean reply until a small judge says the
+  /// goal is complete or the turn cap is reached.
+  final String? goal;
+  final bool goalPaused;
+
+  /// Active `/loop` session loop (null when none).
+  final SessionLoop? loop;
+
+  /// Live agent plan maintained by the `todo` tool.
+  final List<AgentTodoItem> todos;
+
+  /// Non-error status note for agent automation (loop/goal completion, context warnings).
+  final String? agentNotice;
+
+  /// Last Mixture of Agents fan-out summary for the status pill.
+  final String? moaStatusNote;
+
+  /// Unapplied learning review awaiting user confirmation.
+  final LearningReviewProposal? pendingReview;
+
+  /// Compact summary of older turns, injected into future requests so trimming
+  /// does not silently lose context.
+  final String? contextSummary;
+
+  /// Number of visible messages covered by [contextSummary] when generated.
+  final int summaryMessageCount;
+
   ChatState copyWith({
     int? conversationId,
     bool clearConversationId = false,
@@ -185,6 +278,21 @@ class ChatState {
     GenerationParams? paramsOverride,
     bool clearParamsOverride = false,
     List<String>? followUpSuggestions,
+    String? goal,
+    bool clearGoal = false,
+    bool? goalPaused,
+    SessionLoop? loop,
+    bool clearLoop = false,
+    List<AgentTodoItem>? todos,
+    String? agentNotice,
+    bool clearAgentNotice = false,
+    String? moaStatusNote,
+    bool clearMoaStatusNote = false,
+    LearningReviewProposal? pendingReview,
+    bool clearPendingReview = false,
+    String? contextSummary,
+    bool clearContextSummary = false,
+    int? summaryMessageCount,
   }) {
     return ChatState(
       conversationId: clearConversationId
@@ -202,6 +310,23 @@ class ChatState {
           ? null
           : (paramsOverride ?? this.paramsOverride),
       followUpSuggestions: followUpSuggestions ?? this.followUpSuggestions,
+      goal: clearGoal ? null : (goal ?? this.goal),
+      goalPaused: clearGoal ? false : (goalPaused ?? this.goalPaused),
+      loop: clearLoop ? null : (loop ?? this.loop),
+      todos: todos ?? this.todos,
+      agentNotice: clearAgentNotice ? null : (agentNotice ?? this.agentNotice),
+      moaStatusNote: clearMoaStatusNote
+          ? null
+          : (moaStatusNote ?? this.moaStatusNote),
+      pendingReview: clearPendingReview
+          ? null
+          : (pendingReview ?? this.pendingReview),
+      contextSummary: clearContextSummary
+          ? null
+          : (contextSummary ?? this.contextSummary),
+      summaryMessageCount: clearContextSummary
+          ? 0
+          : (summaryMessageCount ?? this.summaryMessageCount),
     );
   }
 }
@@ -246,6 +371,20 @@ class ChatController extends StateNotifier<ChatState> {
 
   Timer? _promptDebounce;
 
+  /// Consecutive automatic continuation turns for the active goal. Reset by a
+  /// real user message, /goal set, /goal clear, or a new conversation.
+  int _goalAutoTurns = 0;
+  Timer? _loopTimer;
+  bool _runningLoopWakeup = false;
+  int _loopUnchangedStreak = 0;
+  int _toolTurnsSinceReview = 0;
+
+  /// Backstop run cap for session loops unless `--forever` (Hermes max_ticks).
+  static const int maxLoopBackstopTicks = 50;
+
+  /// Hard cap so a misbehaving model cannot keep a goal loop forever.
+  static const int maxGoalAutoTurns = 6;
+
   /// Real usage reported by the server for the in-flight generation (F1),
   /// plus when that generation started (for elapsed / tok/s). Reset at the
   /// start of every [_runGeneration].
@@ -271,6 +410,10 @@ class ChatController extends StateNotifier<ChatState> {
     if (_ref
         .read(mcpControllerProvider)
         .isToolApproved(request.serverId, request.toolName)) {
+      return true;
+    }
+    if (request.serverId == builtinServerId &&
+        (request.toolName == 'todo' || request.toolName == 'delegate_task')) {
       return true;
     }
     final handler = toolApprovalHandler;
@@ -636,6 +779,10 @@ class ChatController extends StateNotifier<ChatState> {
       _discardQueuedAttachments(state.queuedMessages);
     }
     _abandonInFlight();
+    _stopLoopTimer();
+    _loopUnchangedStreak = 0;
+    _toolTurnsSinceReview = 0;
+    _goalAutoTurns = 0;
     state = ChatState(
       incognito: state.incognito,
       systemPrompt: _ref.read(systemProfilesProvider).active.prompt,
@@ -651,6 +798,10 @@ class ChatController extends StateNotifier<ChatState> {
       _discardQueuedAttachments(state.queuedMessages);
     }
     _abandonInFlight();
+    _stopLoopTimer();
+    _loopUnchangedStreak = 0;
+    _toolTurnsSinceReview = 0;
+    _goalAutoTurns = 0;
     state = ChatState(
       incognito: value,
       systemPrompt: _ref.read(systemProfilesProvider).active.prompt,
@@ -713,14 +864,29 @@ class ChatController extends StateNotifier<ChatState> {
           ),
         );
       }
+      final extras = await _ref.read(conversationExtrasProvider).read(id);
+      if (!mounted || op != _opId) return;
+      _goalAutoTurns = 0;
       state = ChatState(
         paramsOverride: loadedOverride,
         conversationId: id,
         messages: loadedMessages,
+        goal: extras.hasGoal ? extras.goal : null,
+        goalPaused: extras.goalPaused,
+        loop: extras.loop != null ? SessionLoop.fromJson(extras.loop!) : null,
+        todos: [
+          for (final raw in extras.todos)
+            if (AgentTodoItem.fromJson(raw) != null) AgentTodoItem.fromJson(raw)!,
+        ],
+        contextSummary: extras.hasSummary ? extras.summary : null,
+        summaryMessageCount: extras.summaryMessageCount,
         systemPrompt:
             conversation.systemPrompt ??
             _ref.read(systemProfilesProvider).active.prompt,
       );
+      _loopUnchangedStreak = 0;
+      _toolTurnsSinceReview = 0;
+      _ensureLoopTimer();
       if (abandonedIncognito != null) {
         _discardAttachmentsFor(abandonedIncognito);
       }
@@ -793,18 +959,24 @@ class ChatController extends StateNotifier<ChatState> {
   Future<bool> send(
     String rawText, {
     List<ChatAttachment> attachments = const [],
+    bool goalContinuation = false,
+    MoaPreset? moaPresetOverride,
   }) async {
     final text = rawText.trim();
     if (text.isEmpty && attachments.isEmpty) {
       return false;
     }
+    if (!goalContinuation) _goalAutoTurns = 0;
 
     // F7: while a reply is streaming, plain messages join the queue and
     // fire in order when the reply completes. Slash commands are NOT
     // queued — they act on the current conversation, so they are
     // rejected while generating and the caller keeps the draft.
     if (state.isGenerating) {
-      if (attachments.isEmpty && text.startsWith('/')) return false;
+      if (attachments.isEmpty && text.startsWith('/')) {
+        if (_isControlSlashCommand(text)) return _handleSlashCommand(text);
+        return false;
+      }
       state = state.copyWith(
         queuedMessages: [
           ...state.queuedMessages,
@@ -936,7 +1108,82 @@ class ChatController extends StateNotifier<ChatState> {
     await _ref.read(assistantMemoryProvider.notifier).ready;
     if (!mounted || op != _opId) return true;
 
-    final history = _historyFrom(state.messages);
+    // Near the context budget, summarize older turns with the model before
+    // trimming so decisions/facts are not silently dropped.
+    await _autoCompactIfNeeded(op);
+    if (!mounted || op != _opId) return true;
+
+    // Resolve MoA preset for this turn (one-shot override or active setting).
+    final settings = _ref.read(settingsProvider);
+    MoaPreset? moaPreset = moaPresetOverride;
+    if (moaPreset == null) {
+      final activeMoaId = settings.moaActivePresetId;
+      if (activeMoaId != null && activeMoaId.isNotEmpty) {
+        try {
+          final presets = await _ref.read(moaPresetStoreProvider).list();
+          for (final p in presets) {
+            if (p.id == activeMoaId) moaPreset = p;
+          }
+        } catch (_) {}
+      }
+    }
+    if (!mounted || op != _opId) return true;
+    state = state.copyWith(clearMoaStatusNote: true);
+
+    var history = _historyFrom(state.messages);
+
+    // Hermes `@` context references (@url:, @note:, @skill:, @chat:). The
+    // visible chat bubble keeps the original text; only the model request
+    // gets the expanded `--- Attached Context ---` payload.
+    String? contextWarning;
+    final lastUserIdx = _lastUserMessageIndex(history);
+    if (lastUserIdx >= 0 && attachments.isEmpty) {
+      try {
+        final expander = _buildContextExpander();
+        final expansion = await expander.expand(history[lastUserIdx].content);
+        if (!mounted || op != _opId) return true;
+        if (expansion.refCount > 0 &&
+            expansion.expandedMessage != history[lastUserIdx].content) {
+          final next = [...history];
+          next[lastUserIdx] = next[lastUserIdx].copyWith(
+            content: expansion.expandedMessage,
+          );
+          history = next;
+        }
+        if (expansion.warnings.isNotEmpty) {
+          contextWarning = expansion.warnings.first;
+        }
+      } catch (_) {}
+    }
+
+    // Mixture of Agents: fan out independent reference model calls in
+    // parallel (no tools), then feed their perspectives to the aggregator.
+    String? aggregatorModelOverride;
+    if (moaPreset != null && moaPreset.referenceModelIds.isNotEmpty) {
+      final moaResult = await _runMoaAdvisorFanOut(
+        moaPreset,
+        history: history,
+        userPrompt: text,
+        op: op,
+      );
+      if (!mounted || op != _opId) return true;
+      if (moaResult.contextBlock.isNotEmpty) {
+        final anchorIdx = _lastUserMessageIndex(history);
+        if (anchorIdx >= 0) {
+          final next = [...history];
+          next[anchorIdx] = next[anchorIdx].copyWith(
+            content: '${moaResult.contextBlock}\n\n---\n\nUser request:\n'
+                '${next[anchorIdx].content}',
+          );
+          history = next;
+        }
+      }
+      aggregatorModelOverride = moaPreset.aggregatorModelId;
+      state = state.copyWith(moaStatusNote: moaResult.summaryNote);
+    }
+    if (contextWarning != null && mounted) {
+      state = state.copyWith(agentNotice: 'Context note: $contextWarning');
+    }
     // Placeholder assistant bubble that tokens stream into.
     state = state.copyWith(
       messages: [
@@ -949,7 +1196,13 @@ class ChatController extends StateNotifier<ChatState> {
       ],
     );
 
-    await _runGeneration(op: op, cid: cid, history: history, query: text);
+    await _runGeneration(
+      op: op,
+      cid: cid,
+      history: history,
+      query: text,
+      modelOverride: aggregatorModelOverride,
+    );
     return true;
   }
 
@@ -1306,12 +1559,18 @@ class ChatController extends StateNotifier<ChatState> {
 - /model [name] — show the active model or switch to a matching one
 - /profile [name] — show profiles or switch the active system prompt
 - /usage — show this chat's approximate context size
+- /goal [text | clear] — set, show, or clear a persistent goal; the model auto-continues until a judge marks it done
+- /compact [clear] — summarize older turns into durable context; /compact clear removes the summary
 - /memory — show persistent memory and user profile
 - /remember <fact> — save a durable fact to memory
 - /forget <text> — remove the memory entry containing that text
 - /user <fact> — save a fact about you to the user profile
 
-Commands run on this device only.''';
+Commands run on this device only./loop <interval> <prompt> — run a prompt on a timer or self-paced loop in this chat
+/loop pause|resume|stop — control the active session loop
+/moa <prompt> — one-shot Mixture of Agents fan-out using your default preset
+/refine — review this session for memory facts and skill updates to save
+''';
 
   Future<bool> _handleSlashCommand(String text) async {
     final match = RegExp(r'^/([A-Za-z][A-Za-z0-9_-]*)(?:\s+([\s\S]*))?$')
@@ -1344,6 +1603,21 @@ Commands run on this device only.''';
         return _profileCommand(text, args);
       case 'usage':
         return _usageCommand(text);
+      case 'loop':
+        return _loopCommand(text, args);
+      case 'heartbeat':
+        return _loopCommand(text, args, fromHeartbeat: true);
+      case 'moa':
+        return _moaCommand(text, args);
+      case 'refine':
+        return requestLearningReview(
+          focus: args,
+          commandText: text,
+        );
+      case 'goal':
+        return _goalCommand(text, args);
+      case 'compact':
+        return _compactCommand(text, args);
       case 'memory':
         return _memoryCommand(text);
       case 'remember':
@@ -1449,6 +1723,384 @@ Commands run on this device only.''';
     await _ref.read(systemProfilesProvider.notifier).setActive(profile.id);
     setSystemPrompt(profile.prompt);
     return _replyLocally(command, 'Switched profile to ${profile.name}.');
+  }
+
+  Future<bool> _goalCommand(String command, String args) async {
+    final text = args.trim();
+    if (text.isEmpty) {
+      return _goalStatusReply(command);
+    }
+    if (text.startsWith('-- ')) {
+      final literal = text.substring(3).trim();
+      if (literal.isEmpty) {
+        return _replyLocally(command, 'Goal text cannot be empty after `--`.');
+      }
+      return _setGoalText(command, literal);
+    }
+    final lower = text.toLowerCase();
+    if (lower == 'status' || lower == 'show') {
+      return _goalStatusReply(command);
+    }
+    if (lower == 'pause') {
+      if ((state.goal ?? '').trim().isEmpty) {
+        return _replyLocally(
+          command,
+          'No active goal to pause. Use /goal <text> to set one.',
+        );
+      }
+      state = state.copyWith(goalPaused: true);
+      await _persistGoalNow();
+      return _replyLocally(
+        command,
+        'Goal paused. Auto turns stop until /goal resume.',
+      );
+    }
+    if (lower == 'resume' || lower == 'unpause') {
+      if ((state.goal ?? '').trim().isEmpty) {
+        return _replyLocally(
+          command,
+          'No paused goal to resume. Use /goal <text> to set one.',
+        );
+      }
+      _goalAutoTurns = 0;
+      state = state.copyWith(goalPaused: false, clearAgentNotice: true);
+      await _persistGoalNow();
+      final goalCopy = state.goal;
+      final ok = await _replyLocally(command, 'Goal resumed: $goalCopy');
+      if (mounted) {
+        Future.microtask(() => _maybeContinueGoal(_opId));
+      }
+      return ok;
+    }
+    if (lower == 'clear' ||
+        lower == 'stop' ||
+        lower == 'off' ||
+        lower == 'done') {
+      _goalAutoTurns = 0;
+      state = state.copyWith(clearGoal: true, clearAgentNotice: true);
+      await _persistGoalNow();
+      return _replyLocally(command, 'Goal cleared.');
+    }
+    return _setGoalText(command, text);
+  }
+
+  Future<void> _persistGoalNow() async {
+    final cid = state.conversationId;
+    if (cid != null && cid >= 0 && !state.incognito) {
+      await _ref
+          .read(conversationExtrasProvider)
+          .writeGoal(cid, state.goal, paused: state.goalPaused);
+    }
+  }
+
+  bool _isControlSlashCommand(String text) {
+    final words = text.trim().toLowerCase().split(RegExp(r'\s+'));
+    if (words.isEmpty) return false;
+    if (words.first == '/loop' || words.first == '/heartbeat') {
+      return words.length > 1 &&
+          (words[1] == 'stop' || words[1] == 'off' || words[1] == 'pause');
+    }
+    if (words.first == '/goal') {
+      return words.length > 1 &&
+          (words[1] == 'pause' || words[1] == 'clear' || words[1] == 'stop');
+    }
+    return false;
+  }
+
+  Future<bool> _compactCommand(String command, String args) async {
+    final lower = args.trim().toLowerCase();
+    final cid = state.conversationId;
+    if (lower == 'clear') {
+      state = state.copyWith(clearContextSummary: true);
+      if (cid != null && cid >= 0) {
+        await _ref.read(conversationExtrasProvider).writeSummary(cid, null);
+      }
+      return _replyLocally(command, 'Compacted context summary cleared.');
+    }
+    final messages = state.messages
+        .where((m) => !m.isStreaming && m.content.trim().isNotEmpty)
+        .toList(growable: false);
+    if (messages.length < 4) {
+      return _replyLocally(
+        command,
+        'Need at least 4 non-empty messages before compacting. Keep chatting '
+        'first, then run /compact again.',
+      );
+    }
+    final active = _requireActiveModel();
+    if (active == null) return true;
+    final older = messages.sublist(0, messages.length - 2);
+    final op = ++_opId;
+    state = state.copyWith(isGenerating: true, clearError: true);
+    try {
+      final summary = await _summarizeConversation(older);
+      if (!mounted || op != _opId) return true;
+      state = state.copyWith(
+        contextSummary: summary,
+        summaryMessageCount: older.length,
+        isGenerating: false,
+      );
+      final convId = state.conversationId;
+      if (convId != null && convId >= 0) {
+        await _ref
+            .read(conversationExtrasProvider)
+            .writeSummary(convId, summary, messageCount: older.length);
+      }
+      if (!mounted) return true;
+      return await _replyLocally(
+        command,
+        'Compacted ${older.length} older messages into a ${summary.length}-'
+        'character context summary. Future prompts carry the summary while '
+        'the full transcript stays saved. Use /compact clear to remove it.',
+      );
+    } catch (e) {
+      if (mounted && op == _opId) {
+        state = state.copyWith(
+          isGenerating: false,
+          error: 'Could not compact the conversation: $e',
+        );
+      }
+      return true;
+    }
+  }
+
+  Future<String> _summarizeConversation(List<UiMessage> messages) async {
+    final buffer = StringBuffer();
+    final prior = state.contextSummary?.trim();
+    if (prior != null && prior.isNotEmpty) {
+      buffer.writeln(
+        'Previous summary:\n${prior.length > 2000 ? prior.substring(0, 2000) : prior}\n',
+      );
+    }
+    var used = 0;
+    for (final message in messages) {
+      final role = message.role == ChatRole.user ? 'User' : 'Assistant';
+      final raw = message.content.trim();
+      if (raw.isEmpty) continue;
+      final clipped = raw.length > 1200 ? '${raw.substring(0, 1200)}…' : raw;
+      final line = '$role: $clipped';
+      if (used + line.length > 12000) break;
+      buffer.writeln(line);
+      used += line.length;
+    }
+    final engine = _ref.read(engineProvider);
+    final raw = await _collectReflection(
+      engine,
+      ChatRequest(
+        messages: [
+          const ChatMessage(
+            role: ChatRole.system,
+            content:
+                'You compact a long conversation into a durable summary for '
+                'future context. Preserve the user goals, decisions, facts, '
+                'constraints, names, file paths, numbers, and open tasks. '
+                'Drop small talk. Write concise bullet points in at most 220 '
+                'words. Do not answer the conversation; only summarize it.',
+          ),
+          ChatMessage(role: ChatRole.user, content: buffer.toString().trim()),
+        ],
+        params: const GenerationParams(temperature: 0.2, maxTokens: 450),
+      ),
+      const Duration(seconds: 60),
+    );
+    final summary = raw.trim();
+    if (summary.isEmpty) {
+      throw const InferenceException('The model returned an empty summary.');
+    }
+    return summary.length > 4000 ? summary.substring(0, 4000) : summary;
+  }
+
+  Future<void> _autoCompactIfNeeded(int op) async {
+    final settings = _ref.read(settingsProvider);
+    if (!settings.contextCompaction) return;
+    final messages = state.messages
+        .where((m) => !m.isStreaming && m.content.trim().isNotEmpty)
+        .toList(growable: false);
+    if (messages.length < 10) return;
+    if (state.contextSummary != null &&
+        messages.length - state.summaryMessageCount < 8) {
+      return;
+    }
+    var estimated = 0;
+    for (final message in messages) {
+      estimated += estimateMessageTokens(
+        ChatMessage(role: message.role, content: message.content),
+      );
+    }
+    if (estimated <= (historyTokenBudget * 0.75).round()) return;
+    final older = messages.sublist(0, messages.length - 4);
+    if (older.length < 4) return;
+    try {
+      final summary = await _summarizeConversation(older);
+      if (!mounted || op != _opId) return;
+      state = state.copyWith(
+        contextSummary: summary,
+        summaryMessageCount: older.length,
+      );
+      final convId = state.conversationId;
+      if (convId != null && convId >= 0) {
+        await _ref
+            .read(conversationExtrasProvider)
+            .writeSummary(convId, summary, messageCount: older.length);
+      }
+    } catch (_) {
+      // Auto-compaction is best effort; trimming still keeps the request valid.
+    }
+  }
+
+  Future<String> _judgeGoal(String goal) async {
+    final turns = state.messages
+        .where((m) => !m.isStreaming && m.content.trim().isNotEmpty)
+        .toList(growable: false);
+    final recent = turns.length > 10 ? turns.sublist(turns.length - 10) : turns;
+    final transcript = recent
+        .map((m) {
+          final role = m.role == ChatRole.user ? 'User' : 'Assistant';
+          final text = m.content.trim();
+          return '$role: ${text.length > 1200 ? '${text.substring(0, 1200)}…' : text}';
+        })
+        .join('\n\n');
+    final engine = _ref.read(engineProvider);
+    final raw = await _collectReflection(
+      engine,
+      ChatRequest(
+        messages: [
+          const ChatMessage(
+            role: ChatRole.system,
+            content:
+                'You are a strict completion judge for an autonomous goal. '
+                'Based only on the recent conversation, decide whether the '
+                'goal is fully achieved. Reply with exactly one word: DONE if '
+                'the goal is complete, or CONTINUE if meaningful work remains. '
+                'If unsure, reply CONTINUE.',
+          ),
+          ChatMessage(
+            role: ChatRole.user,
+            content: 'Goal:\n$goal\n\nRecent conversation:\n$transcript',
+          ),
+        ],
+        params: const GenerationParams(temperature: 0, maxTokens: 16),
+      ),
+      const Duration(seconds: 20),
+    );
+    final upper = raw.toUpperCase();
+    if (RegExp(r'\bDONE\b').hasMatch(upper)) return 'done';
+    if (RegExp(r'\bCONTINUE\b').hasMatch(upper)) return 'continue';
+    return 'stop';
+  }
+
+  Future<void> _maybeContinueGoal(int op) async {
+    if (!mounted || op != _opId || state.isGenerating) return;
+    if (state.goalPaused) return;
+    if (state.loop != null && !state.loop!.paused) return;
+    final goal = state.goal?.trim();
+    if (goal == null || goal.isEmpty) return;
+    if (state.queuedMessages.isNotEmpty) return;
+    if (_goalAutoTurns >= maxGoalAutoTurns) {
+      state = state.copyWith(
+        goalPaused: true,
+        error:
+            'Goal paused after $maxGoalAutoTurns automatic turns. Send a '
+            'message or run /goal resume to continue.',
+      );
+      await _persistGoalNow();
+      return;
+    }
+    String verdict;
+    try {
+      verdict = await _judgeGoal(goal);
+    } catch (_) {
+      return;
+    }
+    if (!mounted || op != _opId) return;
+    if (verdict == 'done') {
+      _goalAutoTurns = 0;
+      state = state.copyWith(
+        clearGoal: true,
+        agentNotice: 'Goal achieved — automatic loop cleared.',
+      );
+      final cid = state.conversationId;
+      if (cid != null && cid >= 0) {
+        await _ref.read(conversationExtrasProvider).writeGoal(cid, null);
+      }
+      return;
+    }
+    if (verdict != 'continue') return;
+    _goalAutoTurns++;
+    await send(
+      '[Continuing toward your goal]\nGoal: $goal\nContinue working toward '
+      'this goal. Use tools when useful, then report progress.',
+      goalContinuation: true,
+    );
+  }
+
+  static const Set<String> _notebookToolNames = {
+    'jot_note',
+    'read_notes',
+    'list_notes',
+    'search_notes',
+    'load_skill',
+    'save_skill',
+    'skill_manage',
+    'add_reminder',
+    'complete_reminder',
+    'snooze_reminder',
+    'remove_reminder',
+  };
+
+  Future<bool> runRoutineNow(Routine routine) async {
+    if (state.isGenerating || state.incognito) return false;
+    final active = _ref.read(serverModelsProvider).activeModel;
+    if (active == null) return false;
+    final settings = _ref.read(settingsProvider);
+    await _ref.read(assistantMemoryProvider.notifier).ready;
+    final profile = _ref.read(systemProfilesProvider).active.prompt.trim();
+    final memoryPrompt = settings.memoryEnabled
+        ? buildAssistantMemoryPrompt(_ref.read(assistantMemoryProvider))
+        : '';
+    final system = [
+      if (profile.isNotEmpty) profile,
+      if (memoryPrompt.isNotEmpty) memoryPrompt,
+      if (settings.timeToolEnabled) formatTimeToolContext(DateTime.now()),
+      'This is a scheduled routine run. Complete the prompt directly and '
+          'return the useful result for the user.',
+    ].join('\n\n');
+    final engine = _ref.read(engineProvider);
+    try {
+      await engine.loadModel(active.toModelInfo());
+      final reply = (await _collectReflection(
+        engine,
+        ChatRequest(
+          messages: [
+            ChatMessage(role: ChatRole.system, content: system),
+            ChatMessage(role: ChatRole.user, content: routine.prompt),
+          ],
+          params: const GenerationParams(temperature: 0.4, maxTokens: 1200),
+        ),
+        const Duration(seconds: 150),
+      )).trim();
+      if (reply.isEmpty) return false;
+      final db = _ref.read(chatDbProvider);
+      final cid = await db.insertConversation(
+        title: 'Routine: ${routine.title}',
+        systemPrompt: profile.isEmpty ? null : profile,
+        modelId: active.id,
+      );
+      await db.insertMessage(
+        conversationId: cid,
+        role: ChatRole.user.wireName,
+        content: routine.prompt,
+      );
+      await db.insertMessage(
+        conversationId: cid,
+        role: ChatRole.assistant.wireName,
+        content: reply,
+      );
+      await db.touchConversation(cid);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<bool> _usageCommand(String command) async {
@@ -1563,8 +2215,6 @@ Commands run on this device only.''';
     );
   }
 
-  /// Append a local command + reply to the visible chat (and the DB unless
-  /// incognito). Never touches the network.
   Future<bool> _replyLocally(String command, String reply) async {
     if (!mounted) return false;
     final op = ++_opId;
@@ -1579,14 +2229,12 @@ Commands run on this device only.''';
           conversationId = -1;
         } else {
           final clean = command.replaceAll(RegExp(r'\s+'), ' ').trim();
-          final title = clean.length <= 60
-              ? clean
-              : '${clean.substring(0, 60)}…';
+          final title =
+              clean.length <= 60 ? clean : '${clean.substring(0, 60)}…';
           conversationId = await db.insertConversation(
             title: title.isEmpty ? 'Command' : title,
-            systemPrompt: state.systemPrompt.isEmpty
-                ? null
-                : state.systemPrompt,
+            systemPrompt:
+                state.systemPrompt.isEmpty ? null : state.systemPrompt,
           );
         }
       }
@@ -1618,20 +2266,17 @@ Commands run on this device only.''';
           id: userMessageId,
           role: ChatRole.user,
           content: command,
-          createdAt: DateTime.now(),
         ),
         UiMessage(
           id: replyId,
           role: ChatRole.assistant,
           content: reply,
-          createdAt: DateTime.now(),
         ),
       ],
     );
     return true;
   }
 
-  /// Runs the built-in [memory] tool against the persistent memory store.
   Future<String> _executeMemoryTool(Map<String, dynamic> arguments) async {
     final settings = _ref.read(settingsProvider);
     if (!settings.memoryEnabled || state.incognito) {
@@ -1642,10 +2287,8 @@ Commands run on this device only.''';
     final controller = _ref.read(assistantMemoryProvider.notifier);
     await controller.ready;
     final action = (arguments['action'] ?? '').toString().trim().toLowerCase();
-    final targetRaw = (arguments['target'] ?? 'memory')
-        .toString()
-        .trim()
-        .toLowerCase();
+    final targetRaw =
+        (arguments['target'] ?? 'memory').toString().trim().toLowerCase();
     final MemoryTarget target;
     if (targetRaw == 'memory') {
       target = MemoryTarget.memory;
@@ -1686,19 +2329,6 @@ Commands run on this device only.''';
     return 'Memory updated (${isUser ? 'user profile' : 'memory'}: '
         '$used/$limit characters).';
   }
-
-  static const Set<String> _notebookToolNames = {
-    'jot_note',
-    'read_notes',
-    'list_notes',
-    'search_notes',
-    'load_skill',
-    'save_skill',
-    'add_reminder',
-    'complete_reminder',
-    'snooze_reminder',
-    'remove_reminder',
-  };
 
   bool _isNotebookToolName(String name) => _notebookToolNames.contains(name);
 
@@ -1787,6 +2417,7 @@ Commands run on this device only.''';
                 ? 'No skills are saved yet.'
                 : 'Skill "$requested" was not found. Available skills: $names.';
           }
+          await service.recordSkillUse(skill.slug);
           return '# Skill: ${skill.name}\n\n${skill.body}';
         case 'save_skill':
           final name = (arguments['name'] ?? '').toString().trim();
@@ -1908,6 +2539,8 @@ Commands run on this device only.''';
             case ReminderMutationStatus.snoozed:
               return 'Unexpected reminder result in ${result.file}.';
           }
+        case 'skill_manage':
+          return await _executeSkillManageTool(arguments, service);
         default:
           throw BuiltinToolException('Unknown notebook tool "$name".');
       }
@@ -2099,9 +2732,20 @@ Commands run on this device only.''';
     final memoryPrompt = settings.memoryEnabled && !state.incognito
         ? buildAssistantMemoryPrompt(memory)
         : '';
+    final contextSummary = state.contextSummary?.trim() ?? '';
     final parts = <String>[
       if (custom.isNotEmpty) custom,
       if (memoryPrompt.isNotEmpty) memoryPrompt,
+      if (contextSummary.isNotEmpty)
+        '## Summary of earlier conversation\n$contextSummary\nUse this summary '
+            'for facts from earlier turns; newer messages are more recent and '
+            'take precedence.',
+      if (state.loop != null && !state.loop!.paused)
+        '## Active session loop\nA /loop is active (${state.loop!.cadenceLabel}, '
+            'run ${state.loop!.ticksFired}). When a user message starts with '
+            '[Loop wakeup, do the loop task against current state. When the loop '
+            'is finished or no longer needed, end your reply with '
+            '$loopCompleteToken on its own line to stop the loop.',
       if (settings.genUiEnabled &&
           !hasGenUiBlock &&
           !custom.contains(genUiSystemPrompt.trim()))
@@ -2211,6 +2855,7 @@ Commands run on this device only.''';
     required List<ChatMessage> history,
     required String query,
     String prefix = '',
+    String? modelOverride,
   }) async {
     final settings = _ref.read(settingsProvider);
     var requestHistory = history;
@@ -2285,6 +2930,7 @@ Commands run on this device only.''';
         memoryEnabled: settings.memoryEnabled && !state.incognito,
         notebookEnabled: settings.notebookEnabled && !state.incognito,
         searchToolsEnabled: connectorTools.isNotEmpty,
+        delegationEnabled: settings.delegationEnabled,
       ),
     ];
     if (mcpTools.isNotEmpty) {
@@ -2332,7 +2978,13 @@ Commands run on this device only.''';
       late final StreamSubscription<EngineEvent> subscription;
       try {
         subscription = engine
-            .generate(ChatRequest(messages: requestHistory, params: params))
+            .generate(
+              ChatRequest(
+                messages: requestHistory,
+                params: params,
+                modelOverride: modelOverride,
+              ),
+            )
             .listen(
               (event) {
                 if (op != _opId) return;
@@ -2565,12 +3217,17 @@ Commands run on this device only.''';
                       await startStream(params, 0, toolDepth: toolDepth + 1);
                       return;
                     }
+                    _toolTurnsSinceReview++;
                     try {
-                      final result = toolCall.serverId == builtinServerId
+                      final String result = (toolCall.serverId == builtinServerId
                           ? (toolCall.toolName == 'search_chat_history'
                                 ? await _searchChatHistory(toolCall.arguments)
                                 : toolCall.toolName == 'search_tools'
                                 ? _searchConnectorTools(toolCall.arguments)
+                                : toolCall.toolName == 'todo'
+                                ? await _executeTodoTool(toolCall.arguments)
+                                : toolCall.toolName == 'delegate_task'
+                                ? await _runDelegatedTask(toolCall.arguments)
                                 : toolCall.toolName == 'memory'
                                 ? await _executeMemoryTool(toolCall.arguments)
                                 : _isNotebookToolName(toolCall.toolName)
@@ -2600,7 +3257,7 @@ Commands run on this device only.''';
                                   toolCall.serverId,
                                   toolCall.toolName,
                                   toolCall.arguments,
-                                );
+                                )).toString();
                       if (!mounted || op != _opId) return;
                       toolTraces.add(
                         McpToolTrace(
@@ -2790,6 +3447,71 @@ Commands run on this device only.''';
       isSearching: false,
       error: message,
     );
+  }
+
+  /// Run a focused child generation without this conversation's history.
+  /// The report comes back as a tool result for the parent model.
+  Future<String> _runDelegatedTask(Map<String, dynamic> arguments) async {
+    final task = (arguments['task'] ?? '').toString().trim();
+    if (task.isEmpty) {
+      throw const BuiltinToolException('delegate_task needs a task.');
+    }
+    final context = (arguments['context'] ?? '').toString().trim();
+
+    String? modelOverride;
+    final requestedModel = (arguments['model'] ?? '').toString().trim();
+    if (requestedModel.isNotEmpty) {
+      final serverModels = _ref.read(serverModelsProvider).models;
+      final match = serverModels.where((m) => m.id == requestedModel).toList();
+      if (match.isEmpty) {
+        final available = serverModels.map((m) => m.id).take(12).join(', ');
+        return 'Subagent model "$requestedModel" is not on the current server. '
+            'Omit model to use the active model'
+            '${available.isEmpty ? '' : ', or pick one of: $available'}.';
+      }
+      modelOverride = requestedModel;
+    }
+    final engine = _ref.read(engineProvider);
+    final request = ChatRequest(
+      messages: [
+        const ChatMessage(
+          role: ChatRole.system,
+          content:
+              'You are a focused subagent working in an isolated context. You '
+              'cannot see the main conversation or use tools. Complete the '
+              'delegated task from the task and context provided. Be concise, '
+              'concrete, show your reasoning where useful, and clearly mark '
+              'anything uncertain. Return a complete report the parent can use.',
+        ),
+        ChatMessage(
+          role: ChatRole.user,
+          content: [
+            'Task:\n$task',
+            if (context.isNotEmpty) 'Context:\n$context',
+          ].join('\n\n'),
+        ),
+      ],
+      params: const GenerationParams(temperature: 0.2, maxTokens: 900),
+      modelOverride: modelOverride,
+    );
+    try {
+      final report = (await _collectReflection(
+        engine,
+        request,
+        const Duration(seconds: 90),
+      )).trim();
+      if (report.isEmpty) {
+        return 'The subagent returned an empty report.';
+      }
+      final capped = report.length > 8000
+          ? '${report.substring(0, 8000).trimRight()}…'
+          : report;
+      return 'Subagent report:\n$capped';
+    } on InferenceException catch (e) {
+      throw BuiltinToolException('Subagent failed: ${e.message}');
+    } catch (e) {
+      throw BuiltinToolException('Subagent failed: $e');
+    }
   }
 
   /// Search enabled connector tool schemas without running any connector tool.
@@ -3076,7 +3798,10 @@ Commands run on this device only.''';
       clearError: persistError == null,
     );
     // F7: a cleanly finished reply releases the next queued message.
-    if (persistError == null) _drainQueue();
+    if (persistError == null) {
+      _drainQueue();
+      unawaited(_postTurnAutomation(op, content));
+    }
   }
 
   /// Persist an assistant reply. Returns false (instead of throwing) when
@@ -3208,8 +3933,1201 @@ Commands run on this device only.''';
     }
   }
 
+  // ---------------------------------------------------------------------
+  // Session loops (/loop — Hermes loops.md port)
+  // ---------------------------------------------------------------------
+
+  void _stopLoopTimer() {
+    _loopTimer?.cancel();
+    _loopTimer = null;
+  }
+
+  void _ensureLoopTimer() {
+    final loop = state.loop;
+    final shouldRun =
+        mounted && loop != null && !loop.paused && !state.incognito;
+    if (!shouldRun) {
+      _stopLoopTimer();
+      return;
+    }
+    _loopTimer ??= Timer.periodic(const Duration(seconds: 2), (_) {
+      unawaited(_checkLoopTick());
+    });
+  }
+
+  Future<void> _persistLoop(SessionLoop? loop) async {
+    final cid = state.conversationId;
+    if (cid != null && cid >= 0 && !state.incognito) {
+      await _ref
+          .read(conversationExtrasProvider)
+          .writeLoop(cid, loop?.toJson());
+    }
+  }
+
+  String _loopStatusText() {
+    final loop = state.loop;
+    if (loop == null) {
+      return 'No active session loop.\n\n'
+          '- `/loop 5m <prompt>` — fixed interval\n'
+          '- `/loop <prompt>` — self-paced (1m–15m backoff, or LOOP_COMPLETE)\n'
+          '- Flags: `--times N`, `--until <condition>`, `--later`, `--forever`';
+    }
+    final next = loop.nextRunAt;
+    String nextLabel = 'not scheduled';
+    if (!loop.paused && next != null) {
+      final diff = next.difference(DateTime.now());
+      nextLabel = diff.isNegative
+          ? 'due (waits for current reply)'
+          : 'in ${_formatLoopDuration(diff)}';
+    }
+    final prompt = loop.prompt;
+    final until = loop.untilCondition;
+    final maxRuns = loop.maxRuns;
+    return [
+      'Session loop ${loop.paused ? 'paused' : 'active'} — ${loop.cadenceLabel}',
+      '- Prompt: $prompt',
+      '- Runs so far: ${loop.ticksFired}'
+          '${maxRuns != null ? ' of $maxRuns' : ''}'
+          '${loop.forever ? ' (--forever)' : ''}',
+      if (until != null) '- Stops when: $until (or LOOP_COMPLETE)',
+      '- Next wakeup: $nextLabel',
+      '- Use /loop pause, /loop resume, or /loop stop.',
+    ].join('\n');
+  }
+
+  static String _formatLoopDuration(Duration d) {
+    final secs = d.inSeconds;
+    if (secs < 60) return '${secs}s';
+    final mins = secs ~/ 60;
+    if (mins < 60) return '${mins}m ${secs % 60}s';
+    final hours = mins ~/ 60;
+    return '${hours}h ${mins % 60}m';
+  }
+
+  Future<bool> _loopCommand(
+    String command,
+    String args, {
+    bool fromHeartbeat = false,
+  }) async {
+    final trimmed = args.trim();
+    final firstWord = trimmed.isEmpty
+        ? null
+        : trimmed.split(RegExp(r'\s+')).first.toLowerCase();
+    final immediateStop = firstWord == 'stop' || firstWord == 'off';
+    final immediatePause = firstWord == 'pause';
+    if (immediateStop) {
+      if (state.loop == null) {
+        if (state.isGenerating) {
+          state = state.copyWith(agentNotice: 'No active loop to stop.');
+          return true;
+        }
+        return _replyLocally(command, 'No active session loop to stop.');
+      }
+      state = state.copyWith(
+        clearLoop: true,
+        agentNotice: state.isGenerating
+            ? 'Loop stopped — current reply will finish, no further wakeups.'
+            : 'Session loop stopped.',
+      );
+      await _persistLoop(null);
+      _ensureLoopTimer();
+      if (state.isGenerating) return true;
+      return _replyLocally(command, 'Session loop stopped.');
+    }
+    if (immediatePause && state.loop != null && !state.loop!.paused) {
+      final pausedLoop = state.loop!.copyWith(paused: true, clearNextRun: true);
+      state = state.copyWith(
+        loop: pausedLoop,
+        agentNotice: state.isGenerating ? 'Loop paused after this reply.' : null,
+      );
+      await _persistLoop(pausedLoop);
+      _ensureLoopTimer();
+      if (state.isGenerating) return true;
+      return _replyLocally(
+        command,
+        'Session loop paused. /loop resume restarts it.',
+      );
+    }
+
+    final parsed = parseLoopCommand(
+      args,
+      fromHeartbeat: fromHeartbeat,
+      now: DateTime.now(),
+    );
+    switch (parsed.action) {
+      case 'start':
+        final candidate = parsed.loop;
+        if (candidate == null) {
+          return _replyLocally(command, 'Could not start loop: ${parsed.message}');
+        }
+        if (state.incognito) {
+          return _replyLocally(
+            command,
+            'Session loops run in saved chats, not incognito. Turn off incognito '
+            'to start a loop.',
+          );
+        }
+        final baseDelay = candidate.interval ?? const Duration(minutes: 1);
+        final firstAt = candidate.runLater
+            ? DateTime.now().add(baseDelay)
+            : DateTime.now();
+        final loop = SessionLoop(
+          prompt: candidate.prompt,
+          interval: candidate.interval,
+          maxRuns: candidate.maxRuns,
+          runLater: candidate.runLater,
+          untilCondition: candidate.untilCondition,
+          forever: candidate.forever,
+          paused: false,
+          ticksFired: 0,
+          nextRunAtIso: firstAt.toIso8601String(),
+        );
+        _loopUnchangedStreak = 0;
+        final ok = await _replyLocally(command, parsed.message);
+        if (!mounted) return ok;
+        state = state.copyWith(loop: loop, clearAgentNotice: true);
+        await _persistLoop(loop);
+        if (!mounted) return ok;
+        _ensureLoopTimer();
+        if (!candidate.runLater) {
+          Future.microtask(() => _checkLoopTick());
+        }
+        return ok;
+      case 'pause':
+        if (state.loop == null) {
+          return _replyLocally(command, 'No active session loop to pause.');
+        }
+        final paused = state.loop!.copyWith(paused: true, clearNextRun: true);
+        state = state.copyWith(loop: paused);
+        await _persistLoop(paused);
+        _ensureLoopTimer();
+        return _replyLocally(
+          command,
+          'Session loop paused. /loop resume restarts it.',
+        );
+      case 'resume':
+        if (state.loop == null) {
+          return _replyLocally(
+            command,
+            'No session loop to resume. Start one with /loop.',
+          );
+        }
+        final resumed = state.loop!.copyWith(
+          paused: false,
+          nextRunAtIso: DateTime.now()
+              .add(state.loop!.interval ?? const Duration(minutes: 1))
+              .toIso8601String(),
+        );
+        _loopUnchangedStreak = 0;
+        state = state.copyWith(loop: resumed, clearAgentNotice: true);
+        await _persistLoop(resumed);
+        _ensureLoopTimer();
+        return _replyLocally(command, _loopStatusText());
+      case 'stop':
+        state = state.copyWith(clearLoop: true, clearAgentNotice: true);
+        await _persistLoop(null);
+        _ensureLoopTimer();
+        return _replyLocally(command, 'Session loop stopped.');
+      default:
+        final msg = parsed.action == 'status' ? _loopStatusText() : parsed.message;
+        return _replyLocally(command, msg);
+    }
+  }
+
+  /// Public controls for the live loop card above the composer.
+  void pauseLoop() {
+    final loop = state.loop;
+    if (loop == null || loop.paused) return;
+    final paused = loop.copyWith(paused: true, clearNextRun: true);
+    state = state.copyWith(loop: paused);
+    unawaited(_persistLoop(paused));
+    _ensureLoopTimer();
+  }
+
+  void resumeLoop() {
+    final loop = state.loop;
+    if (loop == null) return;
+    final resumed = loop.copyWith(
+      paused: false,
+      nextRunAtIso: DateTime.now()
+          .add(loop.interval ?? const Duration(minutes: 1))
+          .toIso8601String(),
+    );
+    _loopUnchangedStreak = 0;
+    state = state.copyWith(loop: resumed, clearAgentNotice: true);
+    unawaited(_persistLoop(resumed));
+    _ensureLoopTimer();
+  }
+
+  Future<void> stopLoop() async {
+    if (state.loop == null) return;
+    state = state.copyWith(
+      clearLoop: true,
+      agentNotice: 'Session loop stopped.',
+    );
+    await _persistLoop(null);
+    _ensureLoopTimer();
+  }
+
+  Future<void> _checkLoopTick() async {
+    if (!mounted) return;
+    final loop = state.loop;
+    if (loop == null || loop.paused || state.incognito) {
+      _stopLoopTimer();
+      return;
+    }
+    if (state.isGenerating ||
+        state.queuedMessages.isNotEmpty ||
+        _toolCallInFlight) {
+      return;
+    }
+    if (!loop.isDueAt(DateTime.now())) return;
+    await _fireLoopWakeup(loop);
+  }
+
+  Future<void> _fireLoopWakeup(SessionLoop loop) async {
+    if (!mounted || state.isGenerating || state.loop == null) return;
+    if (!loop.forever && loop.ticksFired >= maxLoopBackstopTicks) {
+      final paused = loop.copyWith(paused: true, clearNextRun: true);
+      state = state.copyWith(
+        loop: paused,
+        agentNotice: 'Loop paused after $maxLoopBackstopTicks runs (backstop limit). '
+            'Resume with /loop resume or start with --forever.',
+      );
+      await _persistLoop(paused);
+      _ensureLoopTimer();
+      return;
+    }
+    if (loop.maxRuns != null && loop.ticksFired >= loop.maxRuns!) {
+      state = state.copyWith(
+        clearLoop: true,
+        agentNotice:
+            'Loop finished after ${loop.ticksFired} runs (--times ${loop.maxRuns}).',
+      );
+      await _persistLoop(null);
+      _ensureLoopTimer();
+      return;
+    }
+
+    final now = DateTime.now();
+    final nextRun = loop.interval != null
+        ? now.add(loop.interval!)
+        : now.add(const Duration(minutes: 1));
+    final nextTick = loop.ticksFired + 1;
+    final updated = loop.copyWith(
+      ticksFired: nextTick,
+      nextRunAtIso: nextRun.toIso8601String(),
+      runLater: true,
+    );
+    state = state.copyWith(loop: updated, clearAgentNotice: true);
+    await _persistLoop(updated);
+    if (!mounted || state.isGenerating) return;
+
+    _runningLoopWakeup = true;
+    await send(
+      '[Loop wakeup #$nextTick] ${loop.prompt}',
+      goalContinuation: true,
+    );
+    if (mounted && !state.isGenerating && _runningLoopWakeup) {
+      _runningLoopWakeup = false;
+    }
+  }
+
+  Future<void> _postTurnAutomation(int op, String content) async {
+    if (!mounted || op != _opId) return;
+    final loop = state.loop;
+    final wasLoopWakeup = _runningLoopWakeup;
+    _runningLoopWakeup = false;
+
+    if (loop != null) {
+      if (loopReplyIsComplete(content)) {
+        state = state.copyWith(
+          clearLoop: true,
+          agentNotice: 'Loop complete — model reported $loopCompleteToken.',
+        );
+        await _persistLoop(null);
+        _ensureLoopTimer();
+        if (!mounted || op != _opId) return;
+      } else {
+        if (loop.interval == null && wasLoopWakeup) {
+          final digest = digestLoopReply(content);
+          _loopUnchangedStreak = digest == loop.lastDigest
+              ? (_loopUnchangedStreak + 1).clamp(0, 5)
+              : 0;
+          final delaySecs = (60 * (1 << _loopUnchangedStreak)).clamp(60, 900);
+          final updated = loop.copyWith(
+            lastDigest: digest,
+            nextRunAtIso: DateTime.now()
+                .add(Duration(seconds: delaySecs))
+                .toIso8601String(),
+          );
+          state = state.copyWith(loop: updated);
+          await _persistLoop(updated);
+          if (!mounted || op != _opId) return;
+        }
+        final currentLoop = state.loop;
+        final until = currentLoop?.untilCondition;
+        if (until != null && until.isNotEmpty && wasLoopWakeup) {
+          final met = await _judgeLoopCondition(until, content);
+          if (!mounted || op != _opId) return;
+          if (met) {
+            state = state.copyWith(
+              clearLoop: true,
+              agentNotice: 'Loop stopped — condition met: $until',
+            );
+            await _persistLoop(null);
+            _ensureLoopTimer();
+            return;
+          }
+        }
+      }
+      _ensureLoopTimer();
+    }
+
+    // Periodic learning nudge (Hermes memory/skills nudge interval), after
+    // tool-using turns, surfacing a review banner instead of silent writes.
+    final interval = _ref.read(settingsProvider).learningReviewInterval;
+    if (interval > 0 && _toolTurnsSinceReview >= interval) {
+      _toolTurnsSinceReview = 0;
+      final st = _ref.read(settingsProvider);
+      if (st.memoryEnabled || st.notebookEnabled) {
+        unawaited(_runBackgroundLearningReview(op));
+      }
+    }
+
+    await _maybeContinueGoal(op);
+  }
+
+  Future<bool> _judgeLoopCondition(String condition, String reply) async {
+    try {
+      final verdict = await _collectReflection(
+        _ref.read(engineProvider),
+        ChatRequest(
+          messages: [
+            const ChatMessage(
+              role: ChatRole.system,
+              content:
+                  'You are a strict loop stop-condition judge. Reply with '
+                  'exactly MET if the condition has been met by the latest '
+                  'result, or NOT_MET if not. Never reply with anything else.',
+            ),
+            ChatMessage(
+              role: ChatRole.user,
+              content: 'Stop condition: $condition\n\nLatest result:\n$reply',
+            ),
+          ],
+          params: const GenerationParams(temperature: 0, maxTokens: 12),
+        ),
+        const Duration(seconds: 60),
+      );
+      final v = verdict.trim().toUpperCase();
+      return v.contains('NOT_MET') ? false : v.contains('MET');
+    } catch (_) {
+      // Fail-open on judge errors so a transient blip never stops a loop.
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Mixture of Agents (/moa — Hermes mixture-of-agents.md port)
+  // ---------------------------------------------------------------------
+
+  Future<bool> _moaCommand(String command, String args) async {
+    final store = _ref.read(moaPresetStoreProvider);
+    List<MoaPreset> presets = const [];
+    try {
+      presets = await store.list();
+    } catch (_) {}
+    if (!mounted) return false;
+
+    final trimmed = args.trim();
+    final lower = trimmed.toLowerCase();
+    if (lower == 'list') {
+      if (presets.isEmpty) {
+        return _replyLocally(
+          command,
+          'No Mixture of Agents presets saved yet. Open Settings → Mixture of '
+          'Agents to add 1–4 reference models from your LM Studio server.',
+        );
+      }
+      final activeId = _ref.read(settingsProvider).moaActivePresetId;
+      String activeName = 'off';
+      if (activeId != null) {
+        for (final p in presets) {
+          if (p.id == activeId) activeName = p.name;
+        }
+      }
+      final lines = [
+        'Mixture of Agents presets (active mode: $activeName):',
+        for (final p in presets)
+          '- ${p.name}: ${p.referenceModelIds.length} advisors → '
+              '${p.aggregatorModelId ?? 'active chat model'}',
+        '',
+        'Use `/moa <prompt>` with the active preset or `/moa <preset name>: <prompt>` to choose one.',
+      ];
+      return _replyLocally(command, lines.join('\n'));
+    }
+    if (trimmed.isEmpty) {
+      return _replyLocally(
+        command,
+        'Mixture of Agents consults several models in parallel, then your '
+        'chat model synthesizes their answers and keeps full tool access.\n\n'
+        '- `/moa <prompt>` — run once with your active/default preset\n'
+        '- `/moa <preset name>: <prompt>` — pick a preset for this prompt\n'
+        '- `/moa list` — list saved presets\n'
+        '- Settings → Mixture of Agents creates presets and toggles MoA for '
+        'every turn.',
+      );
+    }
+
+    MoaPreset? preset;
+    var prompt = trimmed;
+    for (final p in presets) {
+      final pName = p.name.toLowerCase();
+      if (lower.startsWith('$pName: ')) {
+        preset = p;
+        prompt = trimmed.substring(p.name.length + 2).trim();
+        break;
+      }
+    }
+    if (preset == null) {
+      final activeId = _ref.read(settingsProvider).moaActivePresetId;
+      if (activeId != null) {
+        for (final p in presets) {
+          if (p.id == activeId) preset = p;
+        }
+      }
+      preset ??= presets.isNotEmpty ? presets.first : null;
+    }
+
+    if (preset == null) {
+      return _replyLocally(
+        command,
+        'No Mixture of Agents presets configured yet. Open Settings → Mixture '
+        'of Agents, create a preset with 1–4 reference models, then run /moa <prompt>.',
+      );
+    }
+    if (preset.referenceModelIds.isEmpty) {
+      return _replyLocally(
+        command,
+        'Preset "${preset.name}" has no reference models. Add reference models '
+        'in Settings → Mixture of Agents first.',
+      );
+    }
+    if (prompt.isEmpty) {
+      return _replyLocally(command, 'Add a prompt after /moa.');
+    }
+    return send(prompt, moaPresetOverride: preset);
+  }
+
+  int _lastUserMessageIndex(List<ChatMessage> history) {
+    for (var i = history.length - 1; i >= 0; i--) {
+      if (history[i].role == ChatRole.user) return i;
+    }
+    return -1;
+  }
+
+  Future<({String contextBlock, String summaryNote})> _runMoaAdvisorFanOut(
+    MoaPreset preset, {
+    required List<ChatMessage> history,
+    required String userPrompt,
+    required int op,
+  }) async {
+    final anchorIdx = _lastUserMessageIndex(history);
+    final prior = anchorIdx >= 0 ? history.sublist(0, anchorIdx) : history;
+    final refMessages = buildMoaReferenceMessages(
+      conversation: filterConversationForMoa(prior),
+      userPrompt: userPrompt,
+    );
+    final refIds = preset.referenceModelIds
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .take(4)
+        .toList(growable: false);
+    final engine = _ref.read(engineProvider);
+    const timeout = Duration(seconds: 120);
+    final results = await Future.wait([
+      for (final id in refIds) () async {
+        try {
+          final text = await _collectReflection(
+            engine,
+            ChatRequest(
+              messages: refMessages,
+              params: GenerationParams(
+                temperature: preset.referenceTemperature ?? 0.5,
+                maxTokens: 700,
+              ),
+              modelOverride: id,
+            ),
+            timeout,
+          );
+          final clean = text.trim();
+          return MapEntry(id, clean.isEmpty ? null : clean);
+        } catch (_) {
+          return MapEntry(id, null);
+        }
+      }(),
+    ]);
+    if (!mounted || op != _opId) {
+      return (contextBlock: '', summaryNote: 'MoA cancelled');
+    }
+    final outputs = <String, String>{};
+    for (final e in results) {
+      final v = e.value;
+      if (v != null) outputs[e.key] = v;
+    }
+    final agg = preset.aggregatorModelId;
+    final note = 'MoA ${preset.name}: ${outputs.length}/${refIds.length} '
+        'advisor perspectives used${agg == null ? '' : ' → $agg'}';
+    return (
+      contextBlock: buildMoaAdvisorContext(
+        userPrompt: userPrompt,
+        referenceOutputs: outputs,
+      ),
+      summaryNote: note,
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // `todo` agent plan tool
+  // ---------------------------------------------------------------------
+
+  Future<void> _persistTodos() async {
+    final cid = state.conversationId;
+    if (cid != null && cid >= 0 && !state.incognito) {
+      await _ref
+          .read(conversationExtrasProvider)
+          .writeTodos(cid, [for (final t in state.todos) t.toJson()]);
+    }
+  }
+
+  static String _formatTodos(List<AgentTodoItem> items) {
+    final buffer = StringBuffer();
+    for (var i = 0; i < items.length; i++) {
+      final t = items[i];
+      final mark = switch (t.status) {
+        'completed' => 'x',
+        'in_progress' => '>',
+        'cancelled' => '-',
+        _ => ' ',
+      };
+      buffer.writeln('${i + 1}. [$mark] ${t.content}');
+    }
+    return buffer.toString().trim();
+  }
+
+  Future<String> _executeTodoTool(Map<String, dynamic> arguments) async {
+    final rawItems = arguments['items'];
+    var action = (arguments['action'] ?? '').toString().trim().toLowerCase();
+    if (action.isEmpty) action = rawItems is List ? 'set' : 'view';
+
+    switch (action) {
+      case 'view':
+        return state.todos.isEmpty
+            ? 'Agent plan is empty. Use action "set" with items to create a plan.'
+            : 'Current agent plan (${state.todos.length} steps):\n${_formatTodos(state.todos)}';
+      case 'clear':
+        state = state.copyWith(todos: const []);
+        await _persistTodos();
+        return 'Agent plan cleared.';
+      case 'set':
+        if (rawItems is! List || rawItems.isEmpty) {
+          throw const BuiltinToolException(
+            'todo set needs a non-empty items array of steps.',
+          );
+        }
+        final parsed = <AgentTodoItem>[];
+        for (final raw in rawItems) {
+          if (raw is String) {
+            if (raw.trim().isNotEmpty) {
+              parsed.add(AgentTodoItem(content: raw.trim()));
+            }
+          } else if (raw is Map) {
+            final text = (raw['content'] ?? raw['text'] ?? raw['title'] ?? '')
+                .toString()
+                .trim();
+            if (text.isNotEmpty) {
+              parsed.add(
+                AgentTodoItem(
+                  content: text,
+                  status: AgentTodoItem.normalizeStatus(raw['status']),
+                ),
+              );
+            }
+          }
+          if (parsed.length >= 30) break;
+        }
+        if (parsed.isEmpty) {
+          throw const BuiltinToolException('todo set steps cannot all be empty.');
+        }
+        state = state.copyWith(todos: parsed);
+        await _persistTodos();
+        return 'Agent plan set (${parsed.length} steps):\n${_formatTodos(parsed)}';
+      case 'update':
+        final list = [...state.todos];
+        if (list.isEmpty) {
+          throw const BuiltinToolException(
+            'Agent plan is empty — create one with todo action "set" first.',
+          );
+        }
+        void updateOne(Map<String, dynamic> argsMap) {
+          final rawIndex = argsMap['index'] ?? argsMap['id'];
+          int? idx;
+          if (rawIndex is num) {
+            idx = rawIndex.toInt() - 1;
+          } else if (rawIndex != null) {
+            final parsedIdx = int.tryParse(rawIndex.toString());
+            if (parsedIdx != null) idx = parsedIdx - 1;
+          }
+          if (idx == null || idx < 0 || idx >= list.length) {
+            throw BuiltinToolException(
+              'No plan step at index $rawIndex. Valid 1-based range is 1..${list.length}.',
+            );
+          }
+          final current = list[idx];
+          final newText = argsMap['content']?.toString().trim() ?? '';
+          final newStatus = argsMap['status'] != null
+              ? AgentTodoItem.normalizeStatus(argsMap['status'])
+              : current.status;
+          list[idx] = current.copyWith(
+            content: newText.isEmpty ? null : newText,
+            status: newStatus,
+          );
+        }
+
+        if (rawItems is List && rawItems.isNotEmpty) {
+          for (final raw in rawItems) {
+            if (raw is Map) {
+              updateOne(Map<String, dynamic>.from(raw));
+            }
+          }
+        } else {
+          updateOne(arguments);
+        }
+        state = state.copyWith(todos: list);
+        await _persistTodos();
+        return 'Agent plan updated:\n${_formatTodos(list)}';
+      default:
+        throw BuiltinToolException('Unknown todo action "$action".');
+    }
+  }
+
+  void cycleTodoItem(int index) {
+    if (index < 0 || index >= state.todos.length) return;
+    final list = [...state.todos];
+    final nextStatus = switch (list[index].status) {
+      'pending' => 'in_progress',
+      'in_progress' => 'completed',
+      _ => 'pending',
+    };
+    list[index] = list[index].copyWith(status: nextStatus);
+    state = state.copyWith(todos: list);
+    unawaited(_persistTodos());
+  }
+
+  Future<void> clearTodos() async {
+    state = state.copyWith(todos: const []);
+    await _persistTodos();
+  }
+
+  // ---------------------------------------------------------------------
+  // `skill_manage` (Hermes skill self-management) and `/refine` review loop
+  // ---------------------------------------------------------------------
+
+  Future<String> _executeSkillManageTool(
+    Map<String, dynamic> arguments,
+    NotebookService service,
+  ) async {
+    final action = (arguments['action'] ?? '').toString().trim().toLowerCase();
+    final name = (arguments['name'] ?? '').toString().trim();
+    if (name.isEmpty) {
+      throw const BuiltinToolException('skill_manage needs a skill name.');
+    }
+    final desc = (arguments['description'] ?? '').toString().trim();
+    final instructions = (arguments['instructions'] ?? arguments['content'] ?? '')
+        .toString();
+    final overwrite = arguments['overwrite'] == true;
+    final existing = await service.loadSkill(name);
+
+    switch (action) {
+      case 'view':
+        if (existing == null) return 'Skill "$name" was not found.';
+        await service.recordSkillUse(existing.slug);
+        return 'Skill: ${existing.name} (${existing.slug})\n'
+            '${existing.description}\n\n${existing.body}';
+      case 'create':
+        if (desc.isEmpty || instructions.trim().isEmpty) {
+          throw const BuiltinToolException(
+            'skill_manage create needs description and instructions.',
+          );
+        }
+        if (existing != null && !overwrite) {
+          return 'A skill named "${existing.slug}" already exists. Use action '
+              '"patch" to improve it, or pass overwrite=true to replace it.';
+        }
+        final saved = await service.saveSkill(
+          slug: existing?.slug,
+          name: name,
+          description: desc,
+          body: instructions,
+        );
+        return 'Created skill "${saved.name}" (${saved.slug}). Keep it focused '
+            'on reusable steps and pitfalls.';
+      case 'patch':
+        if (existing == null) {
+          return 'Skill "$name" does not exist — cannot patch. Use action "create" first.';
+        }
+        final oldText = (arguments['old_text'] ?? '').toString();
+        final newText = (arguments['new_text'] ?? '').toString();
+        if (oldText.isEmpty) {
+          if (instructions.trim().isEmpty || !overwrite) {
+            throw const BuiltinToolException(
+              'skill_manage patch needs old_text and new_text, or '
+              'overwrite=true with full instructions.',
+            );
+          }
+          await service.saveSkill(
+            slug: existing.slug,
+            name: existing.name,
+            description: desc.isEmpty ? existing.description : desc,
+            body: instructions,
+          );
+          return 'Replaced instructions of skill "${existing.name}" '
+              '(${existing.slug}).';
+        }
+        await service.patchSkill(
+          name: name,
+          oldText: oldText,
+          newText: newText,
+          description: desc.isEmpty ? null : desc,
+        );
+        return 'Patched skill "${existing.name}" (${existing.slug}). Future '
+            'load_skill calls get the updated steps.';
+      case 'delete':
+        if (existing == null) return 'Skill "$name" was not found.';
+        await service.deleteSkill(existing.slug);
+        return 'Deleted skill "${existing.name}" (${existing.slug}).';
+      default:
+        throw BuiltinToolException(
+          'Unknown skill_manage action "$action". Use create, patch, delete, or view.',
+        );
+    }
+  }
+
+  void dismissAgentNotice() {
+    state = state.copyWith(clearAgentNotice: true);
+  }
+
+  void dismissPendingReview() {
+    state = state.copyWith(clearPendingReview: true);
+  }
+
+  Future<bool> _setGoalText(String command, String text) async {
+    _goalAutoTurns = 0;
+    final accepted = await _replyLocally(
+      command,
+      'Goal set: $text\n\nAfter each clean reply a small judge decides whether '
+      'the goal is done. If not, the model automatically continues (up to '
+      '$maxGoalAutoTurns turns). Pause with /goal pause or stop with /goal clear.',
+    );
+    if (!mounted) return accepted;
+    state = state.copyWith(
+      goal: text,
+      goalPaused: false,
+      clearAgentNotice: true,
+    );
+    await _persistGoalNow();
+    return accepted;
+  }
+
+  Future<bool> _goalStatusReply(String command) {
+    final active = state.goal?.trim() ?? '';
+    return _replyLocally(
+      command,
+      active.isEmpty
+          ? 'No active goal. Use /goal <what to accomplish> to set one.'
+          : 'Active goal: $active\n\n'
+              '- Automatic turns used: $_goalAutoTurns of $maxGoalAutoTurns\n'
+              '- Status: ${state.goalPaused ? 'paused' : 'running'}\n'
+              '- Use /goal pause, /goal resume, or /goal clear.',
+    );
+  }
+
+  ContextReferenceExpander _buildContextExpander() {
+    final settings = _ref.read(settingsProvider);
+    final executor = _ref.read(builtinToolExecutorProvider);
+    return ContextReferenceExpander(
+      fetchUrlText: (url) => executor.execute(
+        name: 'fetch',
+        arguments: {'url': url, 'max_chars': 20000},
+        searchProvider: settings.searchProvider,
+        searxngUrl: settings.searxngUrl,
+        searchApiKey: switch (settings.searchProvider) {
+          WebSearchProvider.tavily => settings.tavilyApiKey,
+          WebSearchProvider.brave => settings.braveApiKey,
+          _ => null,
+        },
+      ),
+      loadNote: _loadNoteForReference,
+      loadSkillBody: _loadSkillForReference,
+      searchChatContext: (q) => _searchChatHistory({'query': q, 'limit': 8}),
+    );
+  }
+
+  Future<String?> _loadNoteForReference(String query) async {
+    final settings = _ref.read(settingsProvider);
+    if (!settings.notebookEnabled) return null;
+    try {
+      final service = _ref.read(notebookServiceProvider);
+      final lower = query.trim().toLowerCase();
+      if (lower == 'reminders' || lower == 'reminders.md') {
+        final text = await service.readRemindersDocument();
+        return text.trim().isEmpty ? null : text;
+      }
+      final doc = await service.readNote(query.trim());
+      if (!doc.isEmpty) return '${doc.file}\n\n${doc.content}';
+      final hits = await service.searchNotes(query.trim(), limit: 5);
+      if (hits.isEmpty) return null;
+      return [
+        'Notebook search matches for "$query":',
+        for (final h in hits) '- ${h.file} (line ${h.line}): ${h.text}',
+      ].join('\n');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _loadSkillForReference(String query) async {
+    final settings = _ref.read(settingsProvider);
+    if (!settings.notebookEnabled) return null;
+    try {
+      final service = _ref.read(notebookServiceProvider);
+      final skill = await service.loadSkill(query.trim());
+      if (skill == null) return null;
+      await service.recordSkillUse(skill.slug);
+      return '# Skill: ${skill.name}\n${skill.description}\n\n${skill.body}';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> requestLearningReview({
+    String focus = '',
+    String commandText = '',
+  }) async {
+    if (state.isGenerating) return false;
+    if (state.incognito) {
+      return _replyLocally(
+        commandText.isEmpty ? '/refine' : commandText,
+        'Session review saves memory facts and skills, which are off in '
+        'incognito chats. Turn off incognito to use /refine.',
+      );
+    }
+    final active = _requireActiveModel();
+    if (active == null) return true;
+    final fromSlash = commandText.trim().isNotEmpty;
+    final op = ++_opId;
+    state = state.copyWith(isGenerating: true, clearError: true);
+    try {
+      await _ref.read(engineProvider).loadModel(active.toModelInfo());
+      if (!mounted || op != _opId) return true;
+      final proposal = await buildLearningReview(
+        focus: focus.trim().isEmpty ? null : focus.trim(),
+      );
+      if (!mounted || op != _opId) return true;
+      _toolTurnsSinceReview = 0;
+      if (!fromSlash) {
+        state = state.copyWith(
+          isGenerating: false,
+          pendingReview: proposal.itemCount > 0 ? proposal : null,
+          clearPendingReview: proposal.itemCount == 0,
+          agentNotice: proposal.itemCount > 0
+              ? 'Learning review found ${proposal.itemCount} suggestion(s).'
+              : 'Learning review found nothing new to save yet.',
+        );
+        return true;
+      }
+      final summary = proposal.itemCount == 0
+          ? 'Reviewed this session — nothing durable enough to save right now. '
+              'Memory, profile, and skills were left unchanged.'
+          : 'Session review found ${proposal.itemCount} candidate update(s) '
+              '(summary: ${proposal.summary.isEmpty ? 'review complete' : proposal.summary}).\n\n'
+              '- Memory facts: ${proposal.memoryFacts.length}\n'
+              '- Profile facts: ${proposal.userFacts.length}\n'
+              '- Skill creates: ${proposal.skillCreates.length}\n'
+              '- Skill patches: ${proposal.skillPatches.length}\n\n'
+              'Tap "Review suggestions" above the composer to choose what to save. '
+              'Nothing has been written yet.';
+      final ok = await _replyLocally(commandText, summary);
+      if (mounted) {
+        state = state.copyWith(
+          pendingReview: proposal.itemCount > 0 ? proposal : null,
+          clearPendingReview: proposal.itemCount == 0,
+        );
+      }
+      return ok;
+    } catch (e) {
+      if (mounted && op == _opId) {
+        state = state.copyWith(
+          isGenerating: false,
+          error: 'Could not run session review: $e',
+        );
+      }
+      return true;
+    }
+  }
+
+  Future<void> _runBackgroundLearningReview(int op) async {
+    if (!mounted || op != _opId || state.isGenerating || state.incognito) {
+      return;
+    }
+    try {
+      final proposal = await buildLearningReview(focus: null);
+      if (!mounted || op != _opId || state.isGenerating) return;
+      if (proposal.itemCount > 0) {
+        state = state.copyWith(
+          pendingReview: proposal,
+          agentNotice: 'Background review found ${proposal.itemCount} memory/skill '
+              'suggestion(s) — tap Review to inspect.',
+        );
+      }
+    } catch (_) {
+      // Background nudges are best-effort and silent on failure.
+    }
+  }
+
+  Future<LearningReviewProposal> buildLearningReview({String? focus}) async {
+    final engine = _ref.read(engineProvider);
+    final settings = _ref.read(settingsProvider);
+    final recent = state.messages
+        .where((m) => !m.isStreaming && m.content.trim().isNotEmpty)
+        .toList();
+    final tail = recent.length > 14 ? recent.sublist(recent.length - 14) : recent;
+    final transcript = StringBuffer();
+    var totalChars = 0;
+    for (final m in tail) {
+      var text = m.content.trim();
+      if (text.length > 1500) text = '${text.substring(0, 1500)}…';
+      if (totalChars + text.length > 18000) break;
+      totalChars += text.length;
+      transcript.writeln('${m.role.name.toUpperCase()}: $text\n');
+    }
+
+    var skillsSection = '';
+    if (settings.notebookEnabled) {
+      try {
+        final skills = await _ref.read(notebookServiceProvider).listSkills();
+        if (skills.isNotEmpty) {
+          final b = StringBuffer(
+            '\n\nExisting skills (prefer patching over creating near-duplicates):',
+          );
+          for (final s in skills.take(30)) {
+            b.writeln('- ${s.name} (${s.slug}): ${s.description}');
+            final snippet = s.body.length > 600
+                ? s.body.substring(0, 600)
+                : s.body;
+            b.writeln('  Current steps excerpt: $snippet');
+          }
+          skillsSection = b.toString();
+        }
+      } catch (_) {}
+    }
+
+    final raw = await _collectReflection(
+      engine,
+      ChatRequest(
+        messages: [
+          const ChatMessage(
+            role: ChatRole.system,
+            content: 'You are Hermes\'s background self-improvement reviewer. '
+                'Review the session for DURABLE, cross-session lessons worth saving. '
+                'Rules:\n'
+                '- Lessons, not logs: generalizable rules with the why, never '
+                'PR/issue numbers, dates, or one-off task narration.\n'
+                '- userFacts: stable facts about the user (preferences, setup, '
+                'hardware, working style).\n'
+                '- memoryFacts: project/environment facts (servers, ports, '
+                'conventions, recurring pitfalls).\n'
+                '- skillCreates: only for a non-trivial multi-step procedure '
+                'that worked well or a pitfall that cost several attempts.\n'
+                '- skillPatches: improve an EXISTING skill when a new pitfall '
+                'or user correction applies to it; old_text may be an exact '
+                'substring from its excerpt or empty to append a lesson.\n'
+                '- Only propose items with clear evidence in the transcript. '
+                'Empty arrays are a good answer when nothing durable happened.\n'
+                'Reply with ONLY a JSON object with keys: summary (string), '
+                'userFacts (string array), memoryFacts (string array), '
+                'skillCreates (array of {name, description, instructions}), '
+                'skillPatches (array of {name, old_text, new_text}).',
+          ),
+          ChatMessage(
+            role: ChatRole.user,
+            content: '${focus != null ? 'Review focus from user: $focus\n\n' : ''}'
+                'Recent transcript:\n$transcript$skillsSection',
+          ),
+        ],
+        params: const GenerationParams(temperature: 0.1, maxTokens: 1800),
+      ),
+      const Duration(seconds: 120),
+    );
+
+    Map<String, dynamic>? obj;
+    final start = raw.indexOf('{');
+    final stop = raw.lastIndexOf('}');
+    if (start >= 0 && stop > start) {
+      try {
+        final decoded = jsonDecode(raw.substring(start, stop + 1));
+        if (decoded is Map<String, dynamic>) obj = decoded;
+      } catch (_) {}
+    }
+    if (obj == null) {
+      return const LearningReviewProposal(
+        summary: 'Model did not return structured review JSON',
+      );
+    }
+
+    List<String> strList(Object? v, {int max = 6}) {
+      if (v is! List) return const [];
+      final out = <String>[];
+      for (final e in v) {
+        final t = e?.toString().trim() ?? '';
+        if (t.isEmpty) continue;
+        out.add(t.length > 220 ? '${t.substring(0, 220)}…' : t);
+        if (out.length >= max) break;
+      }
+      return out;
+    }
+
+    final creates = <LearningSkillCreate>[];
+    final rawCreates = obj['skillCreates'];
+    if (rawCreates is List && settings.notebookEnabled) {
+      for (final c in rawCreates) {
+        if (c is! Map || creates.length >= 3) continue;
+        final n = c['name']?.toString().trim() ?? '';
+        final d = c['description']?.toString().trim() ?? '';
+        final inst = c['instructions']?.toString().trim() ?? '';
+        if (n.isEmpty || d.isEmpty || inst.isEmpty) continue;
+        creates.add(
+          LearningSkillCreate(
+            name: n,
+            description: d.length > 200 ? d.substring(0, 200) : d,
+            instructions: inst.length > 7500 ? inst.substring(0, 7500) : inst,
+          ),
+        );
+      }
+    }
+
+    final patches = <LearningSkillPatch>[];
+    final rawPatches = obj['skillPatches'];
+    if (rawPatches is List && settings.notebookEnabled) {
+      for (final p in rawPatches) {
+        if (p is! Map || patches.length >= 3) continue;
+        final n = p['name']?.toString().trim() ?? '';
+        final nt = (p['new_text'] ?? p['instructions'] ?? '').toString().trim();
+        if (n.isEmpty || nt.isEmpty) continue;
+        patches.add(
+          LearningSkillPatch(
+            name: n,
+            oldText: (p['old_text'] ?? '').toString(),
+            newText: nt.length > 4000 ? nt.substring(0, 4000) : nt,
+          ),
+        );
+      }
+    }
+
+    return LearningReviewProposal(
+      summary: obj['summary']?.toString().trim() ?? '',
+      userFacts: strList(obj['userFacts']),
+      memoryFacts: strList(obj['memoryFacts']),
+      skillCreates: creates,
+      skillPatches: patches,
+    );
+  }
+
+  Future<String> applyLearningReviewSelection({
+    List<String> memoryFacts = const [],
+    List<String> userFacts = const [],
+    List<LearningSkillCreate> skillCreates = const [],
+    List<LearningSkillPatch> skillPatches = const [],
+  }) async {
+    final memoryController = _ref.read(assistantMemoryProvider.notifier);
+    final notebook = _ref.read(notebookServiceProvider);
+    var saved = 0;
+    final warnings = <String>[];
+
+    for (final fact in memoryFacts) {
+      try {
+        await memoryController.addEntry(MemoryTarget.memory, fact);
+        saved++;
+      } catch (e) {
+        warnings.add('memory fact skipped: $e');
+      }
+    }
+    for (final fact in userFacts) {
+      try {
+        await memoryController.addEntry(MemoryTarget.user, fact);
+        saved++;
+      } catch (e) {
+        warnings.add('profile fact skipped: $e');
+      }
+    }
+    for (final create in skillCreates) {
+      try {
+        final existing = await notebook.loadSkill(create.name);
+        await notebook.saveSkill(
+          slug: existing?.slug,
+          name: create.name,
+          description: create.description,
+          body: create.instructions,
+        );
+        saved++;
+      } on NotebookException catch (e) {
+        warnings.add('skill "${create.name}" skipped: ${e.message}');
+      }
+    }
+    for (final patch in skillPatches) {
+      try {
+        final existing = await notebook.loadSkill(patch.name);
+        if (existing == null) {
+          warnings.add('skill "${patch.name}" no longer exists');
+          continue;
+        }
+        final String nextBody;
+        final oldT = patch.oldText;
+        if (oldT.isNotEmpty &&
+            existing.body.contains(oldT) &&
+            existing.body.indexOf(oldT) == existing.body.lastIndexOf(oldT)) {
+          nextBody = existing.body.replaceFirst(oldT, patch.newText);
+        } else if (existing.body.contains(patch.newText)) {
+          nextBody = existing.body;
+        } else {
+          nextBody =
+              '${existing.body}\n\n## Lessons from review\n- ${patch.newText}';
+        }
+        await notebook.saveSkill(
+          slug: existing.slug,
+          name: existing.name,
+          description: existing.description,
+          body: nextBody,
+        );
+        saved++;
+      } on NotebookException catch (e) {
+        warnings.add('skill patch "${patch.name}" skipped: ${e.message}');
+      }
+    }
+
+    dismissPendingReview();
+    _toolTurnsSinceReview = 0;
+    final base = 'Applied $saved selected update(s) (reviewed by you).';
+    return warnings.isEmpty
+        ? base
+        : '$base\n\nSkipped:\n${warnings.map((w) => '- $w').join('\n')}';
+  }
+
   @override
   void dispose() {
+    _stopLoopTimer();
     _promptDebounce?.cancel();
     _subscription?.cancel();
     super.dispose();

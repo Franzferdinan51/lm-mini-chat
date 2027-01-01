@@ -19,6 +19,10 @@ import '../services/server_discovery.dart';
 import '../services/server_profiles.dart';
 import '../services/web_search_service.dart';
 import '../services/notebook_service.dart';
+import '../services/conversation_extras.dart';
+import '../services/fallback_engine.dart';
+import '../services/routine_service.dart';
+import '../services/moa_service.dart';
 
 /// Placeholder default — the user's own LM Studio address on a dev machine.
 /// Users replace it in Settings (LM Link URL or LAN address). Not a real
@@ -44,6 +48,11 @@ class SettingsState {
     this.timeToolEnabled = true,
     this.memoryEnabled = true,
     this.notebookEnabled = true,
+    this.delegationEnabled = true,
+    this.contextCompaction = true,
+    this.fallbackEnabled = true,
+    this.learningReviewInterval = 8,
+    this.moaActivePresetId,
     this.toolCallLimit = 10,
     this.favoriteModels = const {},
     this.appLockEnabled = false,
@@ -82,6 +91,25 @@ class SettingsState {
   /// Offer the local Markdown notebook and on-demand skills tools. On by
   /// default; incognito chats always skip them.
   final bool notebookEnabled;
+
+  /// Offer the `delegate_task` builtin so a focused subagent can work in an
+  /// isolated context and return a report.
+  final bool delegationEnabled;
+
+  /// Summarize older turns into a compact durable context when history nears
+  /// the send budget, instead of only dropping the oldest messages.
+  final bool contextCompaction;
+
+  /// Retry a failed request on another saved server (same model id) before
+  /// surfacing the error.
+  final bool fallbackEnabled;
+
+  /// After this many tool-calling turns, run a background review proposing
+  /// memory/skill updates for user confirmation (0 = off, Hermes nudge loop).
+  final int learningReviewInterval;
+
+  /// Active Mixture of Agents preset id for normal sends (null = off).
+  final String? moaActivePresetId;
 
   /// Maximum tool-call rounds per reply. 0 means unlimited.
   final int toolCallLimit;
@@ -129,6 +157,12 @@ class SettingsState {
     bool? timeToolEnabled,
     bool? memoryEnabled,
     bool? notebookEnabled,
+    bool? delegationEnabled,
+    bool? contextCompaction,
+    bool? fallbackEnabled,
+    int? learningReviewInterval,
+    String? moaActivePresetId,
+    bool clearMoaActivePresetId = false,
     int? toolCallLimit,
     Set<String>? favoriteModels,
     bool? appLockEnabled,
@@ -152,6 +186,13 @@ class SettingsState {
       timeToolEnabled: timeToolEnabled ?? this.timeToolEnabled,
       memoryEnabled: memoryEnabled ?? this.memoryEnabled,
       notebookEnabled: notebookEnabled ?? this.notebookEnabled,
+      delegationEnabled: delegationEnabled ?? this.delegationEnabled,
+      contextCompaction: contextCompaction ?? this.contextCompaction,
+      fallbackEnabled: fallbackEnabled ?? this.fallbackEnabled,
+      learningReviewInterval: learningReviewInterval ?? this.learningReviewInterval,
+      moaActivePresetId: clearMoaActivePresetId
+          ? null
+          : (moaActivePresetId ?? this.moaActivePresetId),
       toolCallLimit: toolCallLimit ?? this.toolCallLimit,
       favoriteModels: favoriteModels ?? this.favoriteModels,
       appLockEnabled: appLockEnabled ?? this.appLockEnabled,
@@ -186,6 +227,11 @@ class SettingsController extends StateNotifier<SettingsState> {
   static const _kTimeTool = 'settings.timeToolEnabled';
   static const _kMemory = 'settings.memoryEnabled.v1';
   static const _kNotebook = 'settings.notebookEnabled.v1';
+  static const _kDelegation = 'settings.delegationEnabled.v1';
+  static const _kContextCompaction = 'settings.contextCompaction.v1';
+  static const _kFallback = 'settings.fallbackEnabled.v1';
+  static const _kLearningReviewInterval = 'settings.learningReviewInterval.v1';
+  static const _kMoaActivePreset = 'settings.moaActivePreset.v1';
   static const _kToolCallLimit = 'settings.toolCallLimit.v1';
   static const _kFavorites = 'settings.favoriteModels.v1';
   static const _kAppLock = 'settings.appLock.v1';
@@ -210,6 +256,11 @@ class SettingsController extends StateNotifier<SettingsState> {
       final timeToolStored = await _storage.read(key: _kTimeTool);
       final memoryStored = await _storage.read(key: _kMemory);
       final notebookStored = await _storage.read(key: _kNotebook);
+      final delegationStored = await _storage.read(key: _kDelegation);
+      final compactionStored = await _storage.read(key: _kContextCompaction);
+      final fallbackStored = await _storage.read(key: _kFallback);
+      final learningIntervalStored = await _storage.read(key: _kLearningReviewInterval);
+      final moaActiveStored = await _storage.read(key: _kMoaActivePreset);
       final toolCallLimitStored = await _storage.read(key: _kToolCallLimit);
       final favoritesStored = await _storage.read(key: _kFavorites);
       final appLockStored = await _storage.read(key: _kAppLock);
@@ -292,6 +343,15 @@ class SettingsController extends StateNotifier<SettingsState> {
       final notebook = cur.notebookEnabled != start.notebookEnabled
           ? cur.notebookEnabled
           : (notebookStored != 'false');
+      final delegation = cur.delegationEnabled != start.delegationEnabled
+          ? cur.delegationEnabled
+          : (delegationStored != 'false');
+      final contextCompaction = cur.contextCompaction != start.contextCompaction
+          ? cur.contextCompaction
+          : (compactionStored != 'false');
+      final fallbackEnabled = cur.fallbackEnabled != start.fallbackEnabled
+          ? cur.fallbackEnabled
+          : (fallbackStored != 'false');
       final webSearchAsTool = cur.webSearchAsTool != start.webSearchAsTool
           ? cur.webSearchAsTool
           : (webSearchAsToolStored != 'false');
@@ -309,6 +369,15 @@ class SettingsController extends StateNotifier<SettingsState> {
         timeToolEnabled: timeTool,
         memoryEnabled: memory,
         notebookEnabled: notebook,
+        delegationEnabled: delegation,
+        contextCompaction: contextCompaction,
+        fallbackEnabled: fallbackEnabled,
+        learningReviewInterval: cur.learningReviewInterval != start.learningReviewInterval
+            ? cur.learningReviewInterval
+            : (int.tryParse(learningIntervalStored ?? '') ?? 8).clamp(0, 100),
+        moaActivePresetId: cur.moaActivePresetId != start.moaActivePresetId
+            ? cur.moaActivePresetId
+            : (moaActiveStored == null || moaActiveStored.isEmpty ? null : moaActiveStored),
         toolCallLimit: toolCallLimit,
         webSearchAsTool: webSearchAsTool,
         serverProfiles: cur.serverProfiles.isNotEmpty
@@ -519,6 +588,53 @@ class SettingsController extends StateNotifier<SettingsState> {
     } catch (_) {}
   }
 
+  Future<void> setLearningReviewInterval(int turns) async {
+    final clean = turns.clamp(0, 100);
+    state = state.copyWith(learningReviewInterval: clean);
+    try {
+      await _storage.write(key: _kLearningReviewInterval, value: '$clean');
+    } catch (_) {}
+  }
+
+  Future<void> setMoaActivePresetId(String? id) async {
+    final clean = id?.trim() ?? '';
+    if (clean.isEmpty) {
+      state = state.copyWith(clearMoaActivePresetId: true);
+    } else {
+      state = state.copyWith(moaActivePresetId: clean);
+    }
+    try {
+      await _storage.write(key: _kMoaActivePreset, value: clean);
+    } catch (_) {}
+  }
+
+  Future<void> setDelegationEnabled(bool enabled) async {
+    state = state.copyWith(delegationEnabled: enabled);
+    try {
+      await _storage.write(
+        key: _kDelegation,
+        value: enabled ? 'true' : 'false',
+      );
+    } catch (_) {}
+  }
+
+  Future<void> setContextCompaction(bool enabled) async {
+    state = state.copyWith(contextCompaction: enabled);
+    try {
+      await _storage.write(
+        key: _kContextCompaction,
+        value: enabled ? 'true' : 'false',
+      );
+    } catch (_) {}
+  }
+
+  Future<void> setFallbackEnabled(bool enabled) async {
+    state = state.copyWith(fallbackEnabled: enabled);
+    try {
+      await _storage.write(key: _kFallback, value: enabled ? 'true' : 'false');
+    } catch (_) {}
+  }
+
   Future<void> setToolCallLimit(int limit) async {
     final normalized = limit < 0 ? 0 : limit;
     state = state.copyWith(toolCallLimit: normalized);
@@ -573,8 +689,28 @@ final engineProvider = Provider<InferenceEngine>((ref) {
     settingsProvider.select((s) => (s.baseUrl, s.apiKey)),
     (_, next) => engine.configure(baseUrl: next.$1, apiKey: next.$2),
   );
+  final fallbackEngine = FallbackEngine(
+    primary: engine,
+    candidates: () {
+      final current = ref.read(settingsProvider);
+      if (!current.fallbackEnabled) return const [];
+      return [
+        for (final profile in current.serverProfiles)
+          if (profile.baseUrl.trim().isNotEmpty &&
+              !profile.matches(
+                baseUrl: current.baseUrl,
+                apiKey: current.apiKey,
+              ))
+            FallbackCandidate(
+              name: profile.name,
+              baseUrl: profile.baseUrl,
+              apiKey: profile.apiKey,
+            ),
+      ];
+    },
+  );
   ref.onDispose(engine.dispose);
-  return engine;
+  return fallbackEngine;
 });
 
 final modelServiceProvider = Provider<ModelService>((ref) {
@@ -591,6 +727,18 @@ final serverDiscoveryProvider = Provider<ServerDiscoveryService>((ref) {
 
 final notebookServiceProvider = Provider<NotebookService>((ref) {
   return NotebookService();
+});
+
+final conversationExtrasProvider = Provider<ConversationExtrasStore>((ref) {
+  return ConversationExtrasStore();
+});
+
+final routineServiceProvider = Provider<RoutineService>((ref) {
+  return RoutineService();
+});
+
+final moaPresetStoreProvider = Provider<MoaPresetStore>((ref) {
+  return MoaPresetStore();
 });
 
 final webSearchServiceProvider = Provider<WebSearchService>((ref) {

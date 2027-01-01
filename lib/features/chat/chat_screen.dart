@@ -24,6 +24,7 @@ import '../../state/providers.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/time_format.dart';
 import '../../widgets/reflection_dialog.dart';
+import '../../widgets/agent_cards.dart';
 import '../../widgets/rich_message.dart';
 import '../../widgets/system_profile_sheets.dart';
 import 'chat_controller.dart';
@@ -729,6 +730,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       builder: (context, outerConstraints) {
         final tightLandscape = outerConstraints.maxHeight < 240 &&
             media.size.width > media.size.height;
+        // A landscape phone still has the app bar, composer and follow-up
+        // suggestions on screen; the quick-action chip row would squeeze the
+        // message list to a sliver there, so keep it to portrait.
+        final denseLandscape = outerConstraints.maxHeight < 560 &&
+            media.size.width > media.size.height;
         // F2: estimated context fill for this chat (same chars/4 heuristic
         // the send budget uses), shown as a slim meter under the app bar.
         final contextTokens = state.messages
@@ -1022,7 +1028,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                             deleteAttachments: false);
                   },
                 ),
-              if (state.followUpSuggestions.isNotEmpty)
+              if (state.followUpSuggestions.isNotEmpty && !denseLandscape)
                 _FollowUpChips(
                   suggestions: state.followUpSuggestions,
                   onPick: (text) {
@@ -1037,7 +1043,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       .read(chatControllerProvider.notifier)
                       .clearFollowUpSuggestions(),
                 )
-              else if (!state.isGenerating &&
+              else if (!denseLandscape &&
+                  !state.isGenerating &&
                   state.messages.isNotEmpty &&
                   state.messages.last.role == ChatRole.assistant &&
                   !state.messages.last.isStreaming &&
@@ -1065,6 +1072,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     _pendingDocument = null;
                     _pendingChunks = const [];
                   }),
+                ),
+              if (state.pendingReview != null) const AgentReviewBanner(),
+              if (state.agentNotice != null && state.agentNotice!.isNotEmpty)
+                const AgentNoticeBar(),
+              if (!tightLandscape)
+                const AgentGoalCard(),
+              const AgentLoopCard(),
+              const AgentPlanCard(),
+              if (!tightLandscape &&
+                  !denseLandscape &&
+                  !state.isGenerating &&
+                  state.messages.isNotEmpty)
+                AgentQuickActionsBar(
+                  composer: _composer,
+                  onInsertToken: (token) => AgentQuickActionsBar.insertIntoComposer(
+                    _composer,
+                    token,
+                  ),
                 ),
               _Composer(
                 controller: _composer,

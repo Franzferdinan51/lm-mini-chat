@@ -10,6 +10,7 @@ import 'state/providers.dart';
 import 'theme/app_theme.dart';
 import 'widgets/app_lock.dart';
 import 'widgets/reminder_watcher.dart';
+import 'widgets/routine_watcher.dart';
 
 /// Root widget: theme from [settingsProvider], four-tab shell
 /// (Chat / Models / Connectors / Settings) with an [IndexedStack] so each tab
@@ -112,7 +113,9 @@ class _HomeShellState extends State<_HomeShell> {
   Widget build(BuildContext context) {
     return Scaffold(
       body: ReminderWatcher(
-        child: IndexedStack(index: _index, children: _pages),
+        child: RoutineWatcher(
+          child: IndexedStack(index: _index, children: _pages),
+        ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,

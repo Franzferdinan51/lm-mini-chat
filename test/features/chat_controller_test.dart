@@ -1867,6 +1867,18 @@ void main() {
       final notebook = NotebookService(directoryProvider: () async => tempDir);
       make(overrides: [notebookServiceProvider.overrideWithValue(notebook)]);
 
+      // Real file I/O in the temp dir can lag behind a fixed microtask pump
+      // when the full suite runs many isolates at once, so wait for the follow
+      // up model request before asserting on it.
+      Future<void> settle(int expectedRequests) async {
+        final sw = Stopwatch()..start();
+        while (engine.requests.length < expectedRequests &&
+            sw.elapsed < const Duration(seconds: 10)) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        await pumpEventQueue(times: 40);
+      }
+
       expect(await controller.send('Save this workflow as a skill'), isTrue);
       final system = engine.requests.single.messages.first.content;
       expect(system, contains('tool="save_skill"'));
@@ -1876,7 +1888,7 @@ void main() {
         '"instructions":"1. Run tests\\n2. Build both phones"}}\n```',
       );
       await engine.finish();
-      await pumpEventQueue(times: 40);
+      await settle(2);
 
       final saved = await notebook.loadSkill('Release checklist');
       expect(saved, isNotNull);
@@ -1893,7 +1905,7 @@ void main() {
         '"instructions":"Different body"}}\n```',
       );
       await engine.finish();
-      await pumpEventQueue(times: 40);
+      await settle(3);
       expect(
         engine.requests.last.messages.last.content,
         contains('already exists'),

@@ -95,7 +95,8 @@ class RemoteEngine implements InferenceEngine {
     Future<void> run() async {
       final model = _currentModel;
       try {
-        if (model == null) {
+        final overrideId = request.modelOverride?.trim() ?? '';
+        if (model == null && overrideId.isEmpty) {
           throw const InferenceException(
             'No model selected. Pick a model in the Models tab first.',
           );
@@ -119,7 +120,7 @@ class RemoteEngine implements InferenceEngine {
           httpRequest.headers['Authorization'] = 'Bearer $key';
         }
         httpRequest.body = jsonEncode({
-          'model': model.id,
+          'model': overrideId.isNotEmpty ? overrideId : model!.id,
           'messages': await _messagesPayload(request.messages),
           'stream': true,
           'temperature': request.params.temperature,

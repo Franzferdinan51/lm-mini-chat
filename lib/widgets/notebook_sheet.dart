@@ -22,6 +22,7 @@ class _NotebookSheetState extends ConsumerState<NotebookSheet> {
   String? _error;
   List<NoteSummary> _notes = const [];
   List<NotebookSkill> _skills = const [];
+  Map<String, SkillUsage> _skillUsage = const {};
   List<NotebookReminder> _reminders = const [];
 
   NotebookService get _service => ref.read(notebookServiceProvider);
@@ -36,11 +37,13 @@ class _NotebookSheetState extends ConsumerState<NotebookSheet> {
     try {
       final notes = await _service.listNotes();
       final skills = await _service.listSkills();
+      final usage = await _service.skillUsage();
       final reminders = await _service.listReminders();
       if (!mounted) return;
       setState(() {
         _notes = notes;
         _skills = skills;
+        _skillUsage = usage;
         _reminders = reminders;
         _error = null;
         _loading = false;
@@ -555,6 +558,67 @@ class _NotebookSheetState extends ConsumerState<NotebookSheet> {
     );
   }
 
+  Future<void> _showCurator() async {
+    final suggestions = await _service.curateSkills();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Skill curator'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: suggestions.isEmpty
+              ? const Text(
+                  'No unused, stale, or overlapping skills found. The curator '
+                  'only flags suggestions and never edits or deletes a skill.',
+                )
+              : ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: suggestions.length,
+                  separatorBuilder: (_, __) => const Divider(height: 16),
+                  itemBuilder: (context, index) {
+                    final item = suggestions[index];
+                    final icon = item.kind == 'overlap'
+                        ? Icons.merge_type_rounded
+                        : item.kind == 'stale'
+                        ? Icons.history_toggle_off_rounded
+                        : Icons.inbox_outlined;
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(icon, size: 20),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                item.title,
+                                style: Theme.of(context).textTheme.titleSmall,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                item.detail,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSkills(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return ListView(
@@ -579,6 +643,14 @@ class _NotebookSheetState extends ConsumerState<NotebookSheet> {
           ],
         ),
         const SizedBox(height: 10),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: _showCurator,
+            icon: const Icon(Icons.auto_fix_high_rounded),
+            label: const Text('Curator check'),
+          ),
+        ),
         if (_skills.isEmpty)
           Card(
             child: Padding(
@@ -615,8 +687,9 @@ class _NotebookSheetState extends ConsumerState<NotebookSheet> {
                 leading: Icon(Icons.menu_book_outlined, color: scheme.primary),
                 title: Text(skill.name),
                 subtitle: Text(
-                  skill.description,
-                  maxLines: 2,
+                  '${skill.description}'
+                  '${_skillUsage[skill.slug] != null && _skillUsage[skill.slug]!.uses > 0 ? '\n${_skillUsage[skill.slug]!.uses} uses${_skillUsage[skill.slug]!.lastUsed == null ? '' : ' · last used ${_skillUsage[skill.slug]!.lastUsed!.toLocal().month}/${_skillUsage[skill.slug]!.lastUsed!.toLocal().day}'}' : ''}',
+                  maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                 ),
                 trailing: Row(
